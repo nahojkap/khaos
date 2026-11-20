@@ -46,6 +46,9 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec -u admin ctl khaos-nodes node list
 	@echo "--- controller -> khaos node over SSH (host key and Host entry from --ssh-config)"
 	docker exec -u admin ctl ssh -o StrictHostKeyChecking=yes web.h1 hostname
+	@echo "--- a terminal session logs in and out cleanly (utmp present)"
+	docker exec -u admin ctl ssh -tt web.h1 true >/dev/null
+	! docker logs web 2>&1 | grep -q syslogin_perform_logout
 	@echo "--- herdr-core: hc in the node's SSH sessions, not in the controller or node manager"
 	docker exec -u admin ctl ssh web.h1 'command -v hc && hc --version'
 	docker exec ctl sh -c '! command -v hc && ! command -v herdr-core'

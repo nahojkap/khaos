@@ -17,6 +17,11 @@ warn() { printf '!! %s\n' "$*" >&2; }
 KEYS_DIR=/etc/ssh/keys
 AK_DIR=/etc/ssh/authorized_keys
 mkdir -p "$KEYS_DIR" "$AK_DIR" /run/sshd
+# login records: without utmp, sshd logs "syslogin_perform_logout: logout() returned an
+# error" at the end of every terminal session (e.g. each 'hc' terminal)
+if [[ ! -e /var/run/utmp ]]; then
+  install -m 664 -o root -g utmp /dev/null /var/run/utmp
+fi
 chmod 700 "$KEYS_DIR"
 if [[ -w $AK_DIR ]]; then chmod 755 "$AK_DIR"; fi
 
