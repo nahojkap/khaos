@@ -3,14 +3,19 @@
 Bash + Docker tooling for a three-tier Docker network that can span several hosts.
 
 ## Invariants — don't break these
+- Each host has exactly one controller: `ctl` at `<CTRL_PREFIX>.<ID>.3`, created only by
+  `khaos-nodes.sh controller apply` (docs/adr/0003). Nothing else on the controller
+  network but the node manager (.4) and CoreDNS (.2); `ctl` is a reserved name.
 - Khaos never reaches the internet, never initiates to controllers, never is advertised
-  on Tailscale. Only controllers run Tailscale; a gateway refuses to start on khaos.
-- Controller → khaos is governed by `CTRL_TO_KHAOS` only; remote access hops through a
-  controller.
-- Nothing remote may manage controllers, gateways or the node manager — only khaos
-  nodes (enforced in `nodemgr-run` and by `khaos-nodes.sh`).
-- CoreDNS never resolves outside names (answers SERVFAIL); only the Tailscale gateway
-  has public resolvers after it. Khaos reaches the internet only through the proxy.
+  on Tailscale. Only a host's `ctl` (or an off-host remote client) runs Tailscale; a
+  gateway refuses to start on khaos.
+- Controller → khaos is governed by `CTRL_TO_KHAOS` only, and only from `ctl`'s address;
+  remote access hops through a host's `ctl`.
+- Nothing remote may manage the controller or the node manager — only khaos nodes
+  (enforced in `nodemgr-run` and by `khaos-nodes.sh`).
+- CoreDNS never resolves outside names (answers SERVFAIL); only `ctl` as a Tailscale
+  gateway with direct internet has public resolvers after it. Khaos reaches the
+  internet only through the proxy.
 - The proxy never connects to private/link-local/CGNAT addresses, whatever the mode.
 - Proxy domains: global list = state file (domain, add|del, 20-digit ns time, host id);
   merge = newest per domain (ties: higher host id); tombstones are kept. Sync is
