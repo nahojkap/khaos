@@ -155,6 +155,34 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	    stat -c '%U %n' /workspace /workspace/vol /workspace/vol/f 2>/dev/null); \
 	  sudo rm -rf $$d; echo "$$out"; \
 	  [ "$$out" = "$$(printf 'admin /workspace\nroot /workspace/vol\nroot /workspace/vol/f')" ]
+	@echo "--- home and /workspace are kept on the host: root-only there, the login user's in the node"
+	[ "$$(sudo stat -c %a:%U $(STATE)/nodes/web/data)" = 700:root ]
+	docker exec -u admin ctl ssh web.h1 'test -O ~ && test -f ~/.bashrc && [ "$$(stat -c %a ~)" = 700 ]'
+	$(SUDO) ./khaos-nodes.sh node info web | grep -q '^data: .*/nodes/web/data'
+	! docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' ctl | grep -qx -e /workspace -e /home/admin
+	@echo "--- ...and survive --replace: /workspace, ~/.claude, ~/.claude.json, ~/.copilot"
+	docker exec -u admin ctl ssh web.h1 'echo w >/workspace/m && mkdir -p ~/.claude ~/.copilot && echo c >~/.claude/m && echo "{}" >~/.claude.json && echo "{}" >~/.copilot/config.json'
+	docker exec -u admin ctl khaos-nodes node add web --replace
+	docker exec -u admin ctl ssh web.h1 'cat /workspace/m ~/.claude/m ~/.claude.json ~/.copilot/config.json >/dev/null && test -O /workspace/m && test -O ~/.claude/m'
+	@echo "--- another login user takes them over (--user dev), and back"
+	$(SUDO) ./khaos-nodes.sh node add web --replace --user dev
+	[ "$$(docker exec web stat -c %U /home/dev /home/dev/.claude/m /home/dev/.bashrc /workspace /workspace/m | sort -u)" = dev ]
+	$(SUDO) ./khaos-nodes.sh node add web --replace
+	docker exec -u admin ctl ssh web.h1 'test -O ~/.claude/m && test -O /workspace/m'
+	@echo "--- a node from before persistent homes: its home is copied out on the first --replace"
+	docker run -d --name old --label khaos.node=khaos --label khaos.ssh-user=admin --network khaos khaos-node >/dev/null
+	docker exec old sh -c 'echo o >/home/admin/oldfile && chown admin: /home/admin/oldfile'
+	out=$$($(SUDO) ./khaos-nodes.sh node add old --replace --key-file $(KEY).pub); rc=$$?; \
+	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q "copied old's home"
+	[ "$$(docker exec old stat -c %U /home/admin/oldfile)" = admin ]
+	docker exec old grep -qx o /home/admin/oldfile && docker exec old test -f /home/admin/.bashrc
+	@echo "--- node remove keeps home and /workspace; --purge deletes them"
+	out=$$($(SUDO) ./khaos-nodes.sh node remove old); rc=$$?; \
+	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'kept .*/nodes/old/data'
+	sudo test -f $(STATE)/nodes/old/data/home/oldfile
+	out=$$($(SUDO) ./khaos-nodes.sh node remove old --purge 2>/dev/null); rc=$$?; \
+	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'home and /workspace'
+	! sudo test -e $(STATE)/nodes/old
 	@echo "--- refused: the controller's name, through the node manager (DENIED in its log)"
 	before=$$($(SUDO) ./khaos-nodes.sh manager logs 99999 | wc -l); \
 	  ! docker exec -u admin ctl khaos-nodes node remove ctl --purge && \
@@ -242,6 +270,7 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	out=$$(docker run --rm --network khaos-controller -e TS_MODE=remote khaos-controller 2>&1); rc=$$?; \
 	  echo "$$out"; [ $$rc != 0 ] && echo "$$out" | grep -q 'a remote client runs off-host'
 	docker exec -u admin ctl khaos-nodes node remove web --purge --ssh-config
+	! sudo test -e $(STATE)/nodes/web
 	@echo "--- no khaos nodes left: the controller can be removed (keys kept without --purge)"
 	$(SUDO) ./khaos-nodes.sh controller remove --ssh-config
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
