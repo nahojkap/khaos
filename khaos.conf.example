@@ -8,9 +8,7 @@
 HOST_ID=
 
 # Rule format "proto:ip:port"; empty ip = whole target network, empty port = any port.
-# khaos-nodes.sh adds what its commands need (appended at the end, then applied):
-# the proxy rules ('proxy start'), published controller ports ('node add --publish'),
-# a Tailscale gateway's IP ('node add --tailscale --ip').
+# 'khaos-nodes.sh proxy start' adds the proxy rules it needs (appended at the end, then applied).
 
 # Local edge services that local khaos containers may reach
 KHAOS_TO_EDGE=()            # 'proxy start' adds the edge proxy, khaos's only way out
@@ -20,7 +18,7 @@ EDGE_TO_KHAOS=(
   "tcp:10.20.1.20:8080"     # e.g. reverse proxy -> backend on this host
 )
 
-# What controller containers (on any host) may reach on khaos (on any host)
+# What the controller (ctl, on any host) may reach on khaos (on any host)
 CTRL_TO_KHAOS=(
   "tcp::22"                 # ssh to every khaos node
   "icmp::"                  # ping
@@ -30,14 +28,16 @@ CTRL_TO_KHAOS=(
 # Controller -> local edge (default: everything)
 CTRL_TO_EDGE=( "all::" )
 
-# Published ports allowed into controller containers from outside, e.g. an SSH bastion
-# published with "2222:22" (the rule uses the container port; 'node add --publish' adds it)
-PUBLISHED_TO_CTRL=()
-
-# Direct internet for controller containers (needs a network re-create to change)
-CTRL_INTERNET=0
-# ...or only for these pinned controller IPs ('node add --tailscale --ip' adds the gateway's)
-CTRL_INTERNET_IPS=()
+# The host's one controller, ctl at 10.21.<HOST_ID>.3 — 'khaos-nodes.sh controller apply'
+# creates it from these, and re-applies the firewall when CONTROLLER_INTERNET changed.
+CONTROLLER_USER=admin       # login user
+CONTROLLER_SUDO=1           # passwordless sudo for it
+CONTROLLER_PUBLISH=""       # e.g. 2222: its SSH on that host port (a bastion)
+CONTROLLER_INTERNET=0       # 1 = direct internet for ctl (else only through the edge proxy)
+CONTROLLER_TAILSCALE=0      # 1 = also this host's Tailscale gateway (advertises the controller
+                            # subnet, never khaos); needs CONTROLLER_INTERNET=1 or the proxy
+CONTROLLER_TS_ROUTES=""     # advertise these controller subnets instead (default: this host's)
+CONTROLLER_TS_SSH=0         # 1 = Tailscale SSH as well
 
 # The other hosts. Easiest: leave this empty and use './khaos-setup.sh peer add ...' (as root)
 # (stored in /etc/khaos/peers). Peers listed here work too, but can't be changed
@@ -50,11 +50,11 @@ WG_PEERS=(
 
 # --- used by khaos-nodes.sh
 NODE_IMAGE=khaos-node:latest
-NODE_CTRL_IMAGE=khaos-controller:latest # image for controller nodes (--controller / --tailscale)
+CONTROLLER_IMAGE=khaos-controller:latest # the controller ('khaos-nodes.sh controller apply')
 NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('khaos-nodes.sh manager start')
-TS_AUTHKEY=""                       # default Tailscale auth key for --tailscale (keep this file root-only)
+TS_AUTHKEY=""                       # Tailscale auth key for the controller's first login (keep this file root-only)
 NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets it
 PROXY_MODE=allowlist                # edge proxy: allowlist (only listed domains) or open
 SYNC_INTERVAL=30                    # seconds between proxy-domain syncs with the other hosts
-TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"    # public resolvers for a Tailscale gateway with direct internet
+TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"    # public resolvers for the controller as a Tailscale gateway with direct internet
 # (the jump host for outside access is set where you connect from: KHAOS_JUMP or -J)

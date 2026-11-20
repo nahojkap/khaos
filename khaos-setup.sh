@@ -5,10 +5,13 @@
 #                                         host (same subnet on every host).
 #   khaos       10.20.<ID>.0/24 (br-khaos) No internet. Talks freely to khaos on every host
 #                                         (via WireGuard), plus only the edge IP:ports you allow.
-#   controller  10.21.<ID>.0/24 (br-ctrl)  Management. Reaches khaos (default: ssh + ping, on
-#                                         every host) and local edge. Nothing can connect in,
-#                                         except published ports you allow. No internet
-#                                         unless CTRL_INTERNET=1.
+#   controller  10.21.<ID>.0/24 (br-ctrl)  Management: the host's one controller, ctl at .3
+#                                         (khaos-nodes.sh controller apply), the node manager
+#                                         (.4) and CoreDNS (.2). ctl reaches khaos (default:
+#                                         ssh + ping, on every host) and local edge. Nothing can
+#                                         connect in, except ctl's published SSH port
+#                                         (CONTROLLER_PUBLISH). No internet unless
+#                                         CONTROLLER_INTERNET=1 (ctl only).
 #
 #   DNS: each host runs CoreDNS at 10.20.<ID>.2 (khaos) and 10.21.<ID>.2 (controller).
 #     <name>.h<ID>.khaos.internal       khaos containers on host <ID>
@@ -63,9 +66,7 @@ KHAOS_TO_HOST=()              # local khaos -> this host itself
 CTRL_TO_KHAOS=("tcp::22" "icmp::")   # controller (any host) -> khaos (any host)
 CTRL_TO_EDGE=("all::")        # local controller -> local edge
 CTRL_TO_HOST=()               # local controller -> this host itself
-PUBLISHED_TO_CTRL=()          # published ports into controller, e.g. "tcp::22" for a bastion
-CTRL_INTERNET=0               # 1 = controller containers get direct internet access
-CTRL_INTERNET_IPS=()          # ...or only these controller IPs (pinned, .3-.127), e.g. a Tailscale node
+CONTROLLER_INTERNET=0         # 1 = the controller (ctl) gets direct internet access
 
 LOG_DROPS=1                   # log dropped packets (rate limited) with prefix "khaos-drop: "
 
@@ -127,12 +128,10 @@ KHAOS_DNS_IP=$KHAOS_PREFIX.$HOST_ID.2     KHAOS_IP_RANGE=$KHAOS_PREFIX.$HOST_ID.
 CTRL_SUBNET=$CTRL_PREFIX.$HOST_ID.0/24    CTRL_GW=$CTRL_PREFIX.$HOST_ID.1
 CTRL_DNS_IP=$CTRL_PREFIX.$HOST_ID.2       CTRL_IP_RANGE=$CTRL_PREFIX.$HOST_ID.128/25
 CTRL_ALL=$CTRL_PREFIX.0.0/16              # controller subnets of all hosts
+CTRL_NAME=ctl CTRL_IP=$CTRL_PREFIX.$HOST_ID.3   # the host's one controller (docs/adr/0003)
 # Docker auto-assigns .128-.254 on khaos and controller; pin your own IPs in .3-.127
 [[ $KHAOS_SUBNET != "$EDGE_SUBNET" ]] || die "khaos subnet collides with edge subnet"
-for _ip in "${CTRL_INTERNET_IPS[@]}"; do
-  [[ $_ip =~ ^${CTRL_PREFIX//./\\.}\.${HOST_ID}\.([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
-    || die "CTRL_INTERNET_IPS: $_ip must be $CTRL_PREFIX.$HOST_ID.3-127 (a pinned controller IP on this host)"
-done
+[[ $CONTROLLER_INTERNET =~ ^[01]$ ]] || die "CONTROLLER_INTERNET must be 0 or 1 (got '$CONTROLLER_INTERNET' from $CONF)"
 WG_KEY=$STATE_DIR/wg.key
 SYNC_KEY=$STATE_DIR/sync_key
 SYNC_DIR=$STATE_DIR/sync
@@ -230,14 +229,15 @@ create_net() {   # name bridge subnet gateway ip-range masquerade(true|false) mt
 }
 
 create_networks() {
-  local cm=false; [[ $CTRL_INTERNET == 1 ]] && cm=true
+  # No masquerading on khaos and controller: the controller's internet access (if any)
+  # is its own MASQUERADE rule in $NAT_CHAIN, for ctl's address only.
   # Docker >= 28 drops packets routed into a "nat" network from anywhere but its own
   # bridge (raw PREROUTING), which would block controller -> khaos, khaos/controller ->
   # the edge proxy, and the tunnel. "nat-unprotected" leaves filtering to KHAOS-FWD,
   # which runs first in DOCKER-USER (and drops what Docker would have: see edge guard).
   create_net "$EDGE_NET"  "$EDGE_BR"  "$EDGE_SUBNET"  "$EDGE_GW"  ""                true  ""        nat-unprotected
   create_net "$KHAOS_NET" "$KHAOS_BR" "$KHAOS_SUBNET" "$KHAOS_GW" "$KHAOS_IP_RANGE" false "$WG_MTU" nat-unprotected
-  create_net "$CTRL_NET"  "$CTRL_BR"  "$CTRL_SUBNET"  "$CTRL_GW"  "$CTRL_IP_RANGE"  "$cm" "$WG_MTU" nat-unprotected
+  create_net "$CTRL_NET"  "$CTRL_BR"  "$CTRL_SUBNET"  "$CTRL_GW"  "$CTRL_IP_RANGE"  false "$WG_MTU" nat-unprotected
 }
 
 remove_networks() {
@@ -393,10 +393,9 @@ apply_rules() {
   for r in "${CTRL_TO_EDGE[@]}";  do add_allow "$F" "$r" -i "$CTRL_BR" -o "$EDGE_BR"; done
   for r in "${CTRL_TO_KHAOS[@]}"; do add_allow "$F" "$r" -i "$CTRL_BR" -o "$KHAOS_BR"; done
 
-  # published ports into controller (only DNAT'ed traffic from outside, never from other bridges)
-  for r in "${PUBLISHED_TO_CTRL[@]}"; do
-    add_allow "$F" "$r" ! -i "br-+" -o "$CTRL_BR" -m conntrack --ctstate DNAT
-  done
+  # ctl's published SSH (CONTROLLER_PUBLISH): only DNAT'ed traffic from outside, never
+  # from other bridges. Without a published port no such DNAT exists, so nothing matches.
+  add_allow "$F" "tcp:$CTRL_IP:22" ! -i "br-+" -o "$CTRL_BR" -m conntrack --ctstate DNAT
 
   # across the tunnel
   if wg_enabled; then
@@ -432,7 +431,7 @@ apply_rules() {
     iptables -A "$F" -i "$WG_IF" -j DROP
     iptables -A "$F" -o "$WG_IF" -j DROP
   fi
-  # controller -> anything else: internet only if enabled (for all, or for listed IPs)
+  # controller -> anything else: internet only for ctl, if enabled
   iptables -A "$F" -i "$CTRL_BR" -o "$EDGE_BR" -j DROP
   # edge guard: edge is nat-unprotected (see create_networks), so do what Docker's
   # protection did — nothing outside the edge bridge (LAN, other Docker networks)
@@ -440,20 +439,13 @@ apply_rules() {
   # (DNAT) get in. khaos/controller -> edge were decided above.
   iptables -A "$F" ! -i "$EDGE_BR" -o "$EDGE_BR" -m conntrack --ctstate ESTABLISHED,RELATED,DNAT -j RETURN
   iptables -A "$F" ! -i "$EDGE_BR" -o "$EDGE_BR" -j DROP
-  if [[ $CTRL_INTERNET == 1 ]]; then
-    iptables -A "$F" -i "$CTRL_BR" -j RETURN
-  else
-    if (( ${#CTRL_INTERNET_IPS[@]} )); then
-      # never to other Docker networks, only out of the host
-      iptables -A "$F" -i "$CTRL_BR" -o "br-+" -j DROP
-      iptables -A "$F" -i "$CTRL_BR" -o docker0 -j DROP
-      local cip
-      for cip in "${CTRL_INTERNET_IPS[@]}"; do
-        iptables -A "$F" -i "$CTRL_BR" -s "$cip" -j ACCEPT
-      done
-    fi
-    iptables -A "$F" -i "$CTRL_BR" -j DROP
+  if [[ $CONTROLLER_INTERNET == 1 ]]; then
+    # never to other Docker networks, only out of the host
+    iptables -A "$F" -i "$CTRL_BR" -o "br-+" -j DROP
+    iptables -A "$F" -i "$CTRL_BR" -o docker0 -j DROP
+    iptables -A "$F" -i "$CTRL_BR" -s "$CTRL_IP" -j ACCEPT
   fi
+  iptables -A "$F" -i "$CTRL_BR" -j DROP
 
   iptables -C DOCKER-USER -j "$F" 2>/dev/null || iptables -I DOCKER-USER 1 -j "$F"
 
@@ -488,15 +480,15 @@ apply_rules() {
   # Only to controller networks — the host gets no way into other hosts' khaos.
   iptables -t nat -A "$NAT_CHAIN" -o "$WG_IF" -d "$CTRL_ALL" ! -s "$CTRL_SUBNET" \
     -m addrtype --src-type LOCAL -j SNAT --to-source "$CTRL_GW"
-  # controller network has no NAT of its own; masquerade the IPs allowed out
-  if [[ $CTRL_INTERNET != 1 ]]; then
-    local nip
-    for nip in "${CTRL_INTERNET_IPS[@]}"; do
-      iptables -t nat -A "$NAT_CHAIN" -s "$nip" ! -o "$CTRL_BR" -j MASQUERADE
-    done
+  # controller network has no NAT of its own; masquerade ctl if it may go out
+  if [[ $CONTROLLER_INTERNET == 1 ]]; then
+    iptables -t nat -A "$NAT_CHAIN" -s "$CTRL_IP" ! -o "$CTRL_BR" -j MASQUERADE
   fi
   iptables -t nat -C POSTROUTING -j "$NAT_CHAIN" 2>/dev/null || iptables -t nat -I POSTROUTING 1 -j "$NAT_CHAIN"
 
+  # what 'khaos-nodes.sh controller apply' checks, to re-apply when CONTROLLER_INTERNET changed
+  mkdir -p "$STATE_DIR"
+  echo "CONTROLLER_INTERNET=$CONTROLLER_INTERNET" >"$STATE_DIR/controller.rules"
   log "rules applied"
 }
 
@@ -511,6 +503,7 @@ remove_rules() {
   done
   iptables -t nat -F "$NAT_CHAIN" 2>/dev/null || true
   iptables -t nat -X "$NAT_CHAIN" 2>/dev/null || true
+  rm -f "$STATE_DIR/controller.rules"
 }
 
 # ---------------------------------------------------------------------- dns --
@@ -646,7 +639,17 @@ run_test() {
   docker run -d --rm --name khaos-t-k1   --network "$KHAOS_NET" "$img" sleep 300 >/dev/null
   docker run -d --rm --name khaos-t-k2   --network "$KHAOS_NET" "$img" sleep 300 >/dev/null
   docker run -d --rm --name khaos-t-c1   --network "$CTRL_NET"  "$img" sleep 300 >/dev/null
-  trap 'docker rm -f khaos-t-edge khaos-t-k1 khaos-t-k2 khaos-t-c1 >/dev/null 2>&1 || true' RETURN
+  # from the controller's address: in ctl's network namespace when it runs, else a
+  # stand-in at its IP (none while ctl exists but is stopped)
+  local c0=1
+  if [[ $(docker inspect -f '{{.State.Running}}' "$CTRL_NAME" 2>/dev/null) == true ]]; then
+    docker run -d --rm --name khaos-t-c0 --network "container:$CTRL_NAME" "$img" sleep 300 >/dev/null
+  elif ! docker container inspect "$CTRL_NAME" >/dev/null 2>&1; then
+    docker run -d --rm --name khaos-t-c0 --network "$CTRL_NET" --ip "$CTRL_IP" "$img" sleep 300 >/dev/null
+  else
+    c0=0
+  fi
+  trap 'docker rm -f khaos-t-edge khaos-t-k1 khaos-t-k2 khaos-t-c1 khaos-t-c0 >/dev/null 2>&1 || true' RETURN
 
   ipof() { docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}" "$1"; }
   local k2 edge c1
@@ -656,7 +659,7 @@ run_test() {
   docker exec -d khaos-t-k2 nc -l -p 8080
   docker exec -d khaos-t-edge nc -l -p 8080
   sleep 1
-  local K=(docker exec khaos-t-k1) C=(docker exec khaos-t-c1) E=(docker exec khaos-t-edge)
+  local K=(docker exec khaos-t-k1) C=(docker exec khaos-t-c1) E=(docker exec khaos-t-edge) C0=(docker exec khaos-t-c0)
 
   echo " edge / khaos"
   check "edge -> internet"            0 "${E[@]}" nc -z -w3 1.1.1.1 443
@@ -672,7 +675,12 @@ run_test() {
   check "controller -> khaos ping"    "$(expect ctrl_allows icmp '')" "${C[@]}" ping -c1 -W2 "$k2"
   check "controller -> khaos :22"     "$(expect ctrl_allows tcp 22)"   "${C[@]}" nc -z -w3 "$k2" 22
   check "controller -> khaos :8080"   "$(expect ctrl_allows tcp 8080)" "${C[@]}" nc -z -w3 "$k2" 8080
-  check "controller -> internet"      "$( [[ $CTRL_INTERNET == 1 ]] && echo 0 || echo 1)" "${C[@]}" nc -z -w3 1.1.1.1 443
+  check "controller network (not ctl) -> internet" 1 "${C[@]}" nc -z -w3 1.1.1.1 443
+  if [[ $c0 == 1 ]]; then
+    check "ctl -> internet"           "$( [[ $CONTROLLER_INTERNET == 1 ]] && echo 0 || echo 1)" "${C0[@]}" nc -z -w3 1.1.1.1 443
+  else
+    echo "  ($CTRL_NAME exists but isn't running — nothing checked from its address)"
+  fi
   check "khaos -> controller"         1 "${K[@]}" ping -c1 -W2 "$c1"
   check "edge -> controller"          1 "${E[@]}" ping -c1 -W2 "$c1"
   check "controller -> host"          1 "${C[@]}" nc -z -w3 "$CTRL_GW" 22
