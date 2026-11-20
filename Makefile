@@ -4,6 +4,7 @@
 CONF ?= $(CURDIR)/.devcontainer/khaos.dev.conf
 export CONF
 SUDO  = sudo env CONF=$(CONF)
+STATE := $(shell bash -c '. "$$1" && echo "$$STATE_DIR"' _ $(CONF))
 # the invoking user's key, also under sudo
 KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id_ed25519
 
@@ -61,8 +62,18 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec -u admin ctl ssh web.h1 'mkdir -p ~/.claude ~/.copilot && test -w ~/.claude && test -w ~/.copilot'
 	docker exec ctl sh -c '! command -v claude && ! command -v copilot'
 	docker exec nodemgr sh -c '! command -v claude && ! command -v copilot'
-	@echo "--- refused: managing a controller through the node manager"
-	-docker exec -u admin ctl khaos-nodes node remove ctl
+	@echo "--- refused: the controller's name, through the node manager (DENIED in its log)"
+	before=$$($(SUDO) ./khaos-nodes.sh manager logs 99999 | wc -l); \
+	  ! docker exec -u admin ctl khaos-nodes node remove ctl --purge && \
+	  ! docker exec -u admin ctl khaos-nodes node add ctl --key-file /home/admin/.ssh/id_ed25519.pub && \
+	  ! docker exec -u admin ctl khaos-nodes node keys ctl --key-file /home/admin/.ssh/id_ed25519.pub && \
+	  [ "$$($(SUDO) ./khaos-nodes.sh manager logs 99999 | tail -n +$$((before + 1)) | grep -c 'DENIED: ctl is the host')" = 3 ]
+	@echo "--- refused: 'ctl' as an alias or as a khaos node's name, also on the host"
+	! docker exec -u admin ctl khaos-nodes node add x --alias ctl --key-file /home/admin/.ssh/id_ed25519.pub
+	! docker container inspect x >/dev/null 2>&1
+	! $(SUDO) ./khaos-nodes.sh node add y --alias nodemgr --key-file $(KEY).pub
+	! $(SUDO) ./khaos-nodes.sh node add ctl --replace --key-file $(KEY).pub
+	[ "$$(docker inspect -f '{{index .Config.Labels "khaos.node"}}' ctl)" = controller ]
 	@echo "--- from outside (this container, not root): KHAOS_JUMP through ctl, for -H and --ssh-config"
 	ssh-keygen -R 10.21.1.10 >/dev/null 2>&1 || true
 	ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes admin@10.21.1.10 true
@@ -119,6 +130,13 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	-docker exec web curl -sS -o /dev/null --max-time 10 https://example.org
 	docker exec -u admin ctl khaos-nodes proxy domains remove .example.com
 	docker exec -u admin ctl khaos-nodes node remove web --purge --ssh-config
+	@echo "--- with ctl's container gone, remote callers still can't touch its name or its keys"
+	sum=$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum); \
+	  docker container stop ctl >/dev/null && docker container rm ctl >/dev/null && \
+	  ! ./khaos-nodes.sh -H 1 --via 10.21.1.4 node remove ctl --purge && \
+	  ! ./khaos-nodes.sh -H 1 --via 10.21.1.4 node add ctl --key-file $(KEY).pub && \
+	  ! docker container inspect ctl >/dev/null 2>&1 && \
+	  [ "$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum)" = "$$sum" ]
 
 down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	-$(SUDO) ./khaos-nodes.sh proxy stop

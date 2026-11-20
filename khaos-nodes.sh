@@ -277,6 +277,12 @@ cmd_add() {
   fi
   [[ $name != nodemgr ]] || die "'nodemgr' is reserved for the node manager — use '$0 manager start'"
   if [[ $tailscale == 1 ]]; then controller=1; fi
+  [[ $name != ctl || $controller == 1 ]] || die "'ctl' is reserved for this host's controller"
+  local a
+  for a in ${aliases//,/ }; do
+    valid_name "$a"
+    [[ $a != ctl && $a != nodemgr ]] || die "--alias: '$a' is reserved"
+  done
   # controllers get the controller image (Tailscale off unless --tailscale)
   if [[ $controller == 1 && $image_set == 0 ]]; then image=$NODE_CTRL_IMAGE; fi
   if [[ $controller == 0 && ( $image == "$NODE_CTRL_IMAGE" || $image == "$NODE_MGR_IMAGE" ) ]]; then

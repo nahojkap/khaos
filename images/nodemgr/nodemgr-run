@@ -118,6 +118,9 @@ if [[ $sub != list ]]; then
   name=${args[2]:-}
   [[ -n $name && $name != -* ]] || deny "missing node name"
   [[ $name != nodemgr ]] || deny "the node manager can only be changed on its host"
+  # by name, not by its container's label: with the container gone, its keys and host
+  # key are still there, and a node created under its name would get to keep them
+  [[ $name != ctl ]] || deny "ctl is the host's controller — it can only be changed on its host"
   role=$(docker container inspect -f '{{index .Config.Labels "khaos.node"}}' "$name" 2>/dev/null || true)
   if [[ -n $role && $role != khaos ]]; then
     deny "$name is a $role node — only khaos nodes can be managed remotely"
