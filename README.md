@@ -404,6 +404,7 @@ down, nothing is reachable from outside (see
 │   │   ├── Dockerfile
 │   │   ├── entrypoint.sh
 │   │   ├── sshd_config       key-only; allows ssh -J through it, no agent forwarding
+│   │   ├── workspace.sh      /etc/profile.d: interactive logins start in /workspace
 │   │   └── compose.yaml      plain-Compose example
 │   ├── controller-node/      khaos-controller image: khaos-base + khaos-nodes + Tailscale
 │   │   ├── Dockerfile
@@ -510,9 +511,9 @@ sequenceDiagram
 # on a host (as root) — this host
 sudo ./khaos-nodes.sh node add web --key-file id.pub --from 10.21.0.0/16 --alias www -- my-app
 sudo ./khaos-nodes.sh node keys web --append --github alice # live, no restart
-sudo ./khaos-nodes.sh node add web --replace -- my-app:v2    # keeps host key + keys
+sudo ./khaos-nodes.sh node add web --replace -- my-app:v2    # keeps host key, keys, home, /workspace
 sudo ./khaos-nodes.sh node info web                          # known_hosts line, ssh config
-sudo ./khaos-nodes.sh node remove web --purge
+sudo ./khaos-nodes.sh node remove web --purge                # deletes keys, home and /workspace too
 
 # from a host's controller (ssh ctl.h1) — through a host's node manager
 khaos-nodes node list                    # its own host (default)
@@ -540,6 +541,26 @@ sudo --preserve-env=SSH_AUTH_SOCK ./khaos-nodes.sh -H 2 node add web --key-file 
 Node data is kept on the host in `/etc/khaos/nodes/<name>/`. The node's authorized
 keys are mounted read-only, so you can change them while the node runs. Its SSH host
 key is kept too, so recreating a node doesn't change its identity.
+
+A khaos node's **home and `/workspace`** live there as well, in `data/home` and
+`data/workspace`, so they survive `--replace`, image updates and `node remove` (only
+`--purge` deletes them, together with the keys). Interactive SSH sessions start in
+`/workspace`; `ssh node cmd`, scp and sftp start in the home folder, where
+`~/workspace` links to it. Details:
+
+- **On the host, `data/` is root-only (0700).** The files inside belong to the node's
+  login user (UID 1000 for `admin`), which on the host is some other user: the 0700
+  keeps them, and the agents' logins in the home, away from that user. Root on the
+  host and node-manager key holders can read them, as they can everything else.
+- **Ownership is fixed by the node.** At start-up it gives home and `/workspace` to its
+  login user when they aren't theirs yet (a new node, `--user` changed), and a new home
+  gets the usual skeleton files. Mounts below them are left alone.
+- **A node from before this change** has its home copied out once, on its first
+  `--replace` (best effort: a warning if it fails).
+- **Disk use grows** with what you keep there (repositories, agent transcripts, the VS
+  Code server): `sudo du -sh /etc/khaos/nodes/*/data`.
+- **Custom images** that put files in `/home/<user>` won't see them, as the home is
+  mounted over it: use `/etc/skel` (copied into a new, empty home) or a system path.
 
 ## Allowing domains
 
@@ -612,7 +633,20 @@ sequenceDiagram
 `images/khaos-node/Dockerfile`. They're standalone binaries, with no Node.js needed.
 Controllers and the node manager don't have them. Their self-updates are off: to update,
 change the pinned versions and rebuild. Each keeps its login and settings in the login
-user's home (`~/.claude`, `~/.copilot`), so they're lost when the node is recreated.
+user's home (`~/.claude` and `~/.claude.json`, `~/.copilot`), which is kept on the host
+(see [Managing nodes](#managing-nodes)): you sign in once per node, and the login
+survives `--replace` and image updates. Only `node remove --purge` deletes it.
+
+- **Start them in `/workspace`** (interactive sessions start there) or a repository
+  inside it. Both remember which folders you trust: say yes once for `/workspace` and
+  once for each repository you clone into it. Claude Code never remembers trust for the
+  home folder itself, so it would ask every time there.
+- **Copilot asks whether to store its token in plain text**: the node has no keychain,
+  so answer yes, or it asks you to sign in again in every session. The token ends up in
+  `~/.copilot/config.json`, on the host in the node's root-only `data/` folder.
+- **`ssh node 'claude -p …'`** starts in the home folder: use
+  `ssh node 'cd /workspace && claude -p …'`.
+- Logins aren't shared between nodes: one compromised node would expose them all.
 
 Like everything in khaos, they reach the internet only through the edge proxy
 (`HTTPS_PROXY` is set in SSH sessions; both CLIs use it). Allow their domains once,
@@ -710,9 +744,9 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 
 | Command | |
 |---|---|
-| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`); needs the host's controller |
+| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
 | `node keys NAME` | replace (`--append`, `--clear`) authorized keys, live |
-| `node remove NAME [--purge] [--ssh-config]` | remove a node, optionally with its keys and host key |
+| `node remove NAME [--purge] [--ssh-config]` | remove a node; its home and `/workspace` are kept. `--purge` deletes them too, with its keys and host key |
 | `node info NAME` / `node list` | details, known_hosts line, ssh config / all nodes |
 | `--ssh-config` on `node add`, `node remove`, `controller apply`, `controller remove`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`), else on a host that host's `ctl` (its host key pinned too); none in a controller, and none for `ctl`'s own entry (its fixed address). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
 | `controller apply [key options] [--ts-authkey KEY \| --ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
