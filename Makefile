@@ -30,10 +30,10 @@ images: ## build khaos-base, khaos-node, khaos-controller, khaos-nodemgr, khaos-
 	docker build -t khaos-wg images/wg-tools/
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
-	./khaos-setup.sh up
+	$(SUDO) ./khaos-setup.sh up
 
 test: up ## run khaos-setup.sh's isolation/DNS tests
-	./khaos-setup.sh test
+	$(SUDO) ./khaos-setup.sh test
 
 demo: up images ## start the node manager, then add/list/remove a khaos node through it
 	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
@@ -124,7 +124,7 @@ down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	-$(SUDO) ./khaos-nodes.sh proxy stop
 	-$(SUDO) ./khaos-nodes.sh node remove ctl --purge
 	-$(SUDO) ./khaos-nodes.sh manager stop
-	./khaos-setup.sh down
+	$(SUDO) ./khaos-setup.sh down
 
 clean: down ## also delete sandbox state and images
 	sudo rm -rf /etc/khaos-dev
