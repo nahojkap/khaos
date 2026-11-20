@@ -13,7 +13,8 @@
 # Remote controllers reach khaos nodes by hopping through a local controller
 # (ssh -J), so CTRL_TO_KHAOS in khaos.conf still decides what is reachable.
 #
-# Build (after khaos-node), from the folder holding khaos-nodes.sh:
+# Build (after khaos-base, the khaos-node image without its agent CLIs: see
+# images/khaos-node/Dockerfile), from the folder holding khaos-nodes.sh:
 #   docker build -f images/controller-node/Dockerfile -t khaos-controller .
 # Gateway:  sudo ./khaos-nodes.sh node add gw --tailscale --ip 10.21.<ID>.5 --ts-authkey tskey-... --key-file ~/.ssh/id_ed25519.pub
 # Remote:   see images/controller-node/remote-controller.compose.yaml
@@ -22,7 +23,7 @@
 # a state volume on /var/lib/tailscale, internet access, and for a gateway also
 # --sysctl net.ipv4.ip_forward=1 (khaos-nodes.sh --tailscale sets all of this).
 
-ARG BASE_IMAGE=khaos-node:latest
+ARG BASE_IMAGE=khaos-base:latest
 ARG TAILSCALE_IMAGE=tailscale/tailscale:stable
 
 FROM ${TAILSCALE_IMAGE} AS tailscale

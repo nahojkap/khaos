@@ -13,10 +13,11 @@
 # reads the other hosts' lists (as nodemgr@10.21.<id>.4, with this host's sync key)
 # and merges them. A sync key can only read that list.
 #
-# Build from the folder holding khaos-setup.sh and khaos-nodes.sh (after khaos-node):
+# Build from the folder holding khaos-setup.sh and khaos-nodes.sh (after khaos-base,
+# the khaos-node image without its agent CLIs: see images/khaos-node/Dockerfile):
 #   docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
 
-ARG BASE_IMAGE=khaos-node:latest
+ARG BASE_IMAGE=khaos-base:latest
 ARG DOCKER_CLI_IMAGE=docker:28-cli
 
 FROM ${DOCKER_CLI_IMAGE} AS dockercli

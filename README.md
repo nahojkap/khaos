@@ -42,6 +42,7 @@ All of it is plain Bash, iptables, Docker, WireGuard and CoreDNS. No orchestrato
 - [Adding hosts](#adding-hosts)
 - [Managing nodes](#managing-nodes)
 - [Allowing domains](#allowing-domains)
+  - [Coding agents: Claude Code and Copilot CLI](#coding-agents-claude-code-and-copilot-cli)
 - [Remote controllers via Tailscale](#setting-up-tailscale)
 - [Configuration reference](#configuration-reference)
 - [Command reference](#command-reference)
@@ -354,12 +355,13 @@ outside (see [ADR 0002](docs/adr/0002-one-bastion-client-side-jump.md)).
 ├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
 ├── images/                   Docker images (build them with `make images`)
-│   ├── khaos-node/           base image: Debian + sshd (key-only) + login user + hc (herdr-core)
+│   ├── khaos-node/           node image: Debian + sshd (key-only) + login user + hc (herdr-core)
+│   │                         + claude, copilot; its 'base' stage (khaos-base) is without those two
 │   │   ├── Dockerfile
 │   │   ├── entrypoint.sh
 │   │   ├── sshd_config       key-only; allows ssh -J through it, no agent forwarding
 │   │   └── compose.yaml      plain-Compose example
-│   ├── controller-node/      khaos-controller image: khaos-node + khaos-nodes + Tailscale
+│   ├── controller-node/      khaos-controller image: khaos-base + khaos-nodes + Tailscale
 │   │   ├── Dockerfile
 │   │   ├── ts-entrypoint.sh  TS_MODE=off | gateway | remote
 │   │   └── remote-controller.compose.yaml
@@ -398,7 +400,8 @@ outside (see [ADR 0002](docs/adr/0002-one-bastion-client-side-jump.md)).
 cp khaos.conf.example khaos.conf        # allow-lists etc.; `up` asks for the HOST_ID
 
 # 2. images
-docker build -t khaos-node images/khaos-node/
+docker build --target base -t khaos-base images/khaos-node/   # controller + manager base
+docker build -t khaos-node images/khaos-node/                 # + claude, copilot
 docker build -f images/controller-node/Dockerfile -t khaos-controller .
 docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
 docker build -t khaos-proxy images/edge-proxy/
@@ -552,6 +555,40 @@ sequenceDiagram
 - **Bad input changes nothing.** If any domain in a command is invalid, nothing is
   changed. If the proxy rejects a new list, the previous one is restored.
 - **Starting and stopping the proxy, and its mode,** are set on the host only.
+
+### Coding agents: Claude Code and Copilot CLI
+
+`khaos-node` comes with [Claude Code](https://code.claude.com/docs) (`claude`) and
+[GitHub Copilot CLI](https://github.com/github/copilot-cli) (`copilot`), pinned in
+`images/khaos-node/Dockerfile`. They're standalone binaries, with no Node.js needed.
+Controllers and the node manager don't have them. Their self-updates are off: to update,
+change the pinned versions and rebuild. Each keeps its login and settings in the login
+user's home (`~/.claude`, `~/.copilot`), so they're lost when the node is recreated.
+
+Like everything in khaos, they reach the internet only through the edge proxy
+(`HTTPS_PROXY` is set in SSH sessions; both CLIs use it). Allow their domains once,
+for all hosts:
+
+```bash
+# Claude Code: API, sign-in (claude.ai or Console account)
+khaos-nodes proxy domains add api.anthropic.com claude.ai platform.claude.com
+# Copilot CLI: sign-in (device flow), API
+khaos-nodes proxy domains add github.com api.github.com .githubcopilot.com \
+  copilot-proxy.githubusercontent.com origin-tracker.githubusercontent.com
+```
+
+Sign in from an SSH session (`claude`, or `copilot` then `/login`): each prints a URL
+to open in a browser on your own machine, which doesn't need the proxy.
+
+Not in the list above, add them if you want what they're for: for Claude Code,
+`http-intake.logs.us5.datadoghq.com` (telemetry; off with `DISABLE_TELEMETRY=1`),
+`raw.githubusercontent.com` (`/release-notes`), `mcp-proxy.anthropic.com` (claude.ai
+connectors), `registry.npmjs.org` and `github.com` (plugins); for Copilot,
+`collector.github.com`, `copilot-telemetry.githubusercontent.com` and
+`default.exp-tas.com` (telemetry, experiments). The lists come from
+[Claude Code's network requirements](https://code.claude.com/docs/en/network-config#network-access-requirements)
+and [GitHub's Copilot allowlist](https://docs.github.com/en/copilot/reference/copilot-allowlist-reference);
+if something is still refused, `khaos-nodes proxy logs` shows what was asked for.
 
 ## Setting up Tailscale
 

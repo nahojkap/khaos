@@ -21,7 +21,8 @@ lint: ## shellcheck all scripts, hadolint all Dockerfiles
 	shellcheck -x $(SCRIPTS)
 	@for f in $(DOCKERFILES); do echo "hadolint $$f"; docker run --rm -i hadolint/hadolint < $$f || exit 1; done
 
-images: ## build khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
+images: ## build khaos-base, khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
+	docker build --target base -t khaos-base images/khaos-node/
 	docker build -t khaos-node images/khaos-node/
 	docker build -f images/controller-node/Dockerfile -t khaos-controller .
 	docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
@@ -53,6 +54,13 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec -u admin ctl ssh web.h1 'command -v hc && hc --version'
 	docker exec ctl sh -c '! command -v hc && ! command -v herdr-core'
 	docker exec nodemgr sh -c '! command -v hc && ! command -v herdr-core'
+	@echo "--- agent CLIs: claude and copilot in the node's SSH sessions, self-updates off; not in the controller or node manager"
+	docker exec -u admin ctl ssh web.h1 'claude --version && copilot --version'
+	@echo "    (login shells, as interactive sessions: they get the proxy and the update switches)"
+	docker exec -u admin ctl ssh web.h1 'bash -lc '\''[ -n "$$HTTPS_PROXY" ] && [ "$$DISABLE_AUTOUPDATER" = 1 ] && [ "$$COPILOT_AUTO_UPDATE" = false ]'\'
+	docker exec -u admin ctl ssh web.h1 'mkdir -p ~/.claude ~/.copilot && test -w ~/.claude && test -w ~/.copilot'
+	docker exec ctl sh -c '! command -v claude && ! command -v copilot'
+	docker exec nodemgr sh -c '! command -v claude && ! command -v copilot'
 	@echo "--- refused: managing a controller through the node manager"
 	-docker exec -u admin ctl khaos-nodes node remove ctl
 	@echo "--- from outside (this container, not root): KHAOS_JUMP through ctl, for -H and --ssh-config"
