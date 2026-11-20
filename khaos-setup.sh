@@ -389,9 +389,10 @@ apply_rules() {
   for r in "${KHAOS_TO_EDGE[@]}"; do add_allow "$F" "$r" -i "$KHAOS_BR" -o "$EDGE_BR"; done
   for r in "${EDGE_TO_KHAOS[@]}"; do add_allow "$F" "$r" -i "$EDGE_BR"  -o "$KHAOS_BR"; done
 
-  # controller -> edge / khaos (local)
-  for r in "${CTRL_TO_EDGE[@]}";  do add_allow "$F" "$r" -i "$CTRL_BR" -o "$EDGE_BR"; done
-  for r in "${CTRL_TO_KHAOS[@]}"; do add_allow "$F" "$r" -i "$CTRL_BR" -o "$KHAOS_BR"; done
+  # controller -> edge / khaos (local): from ctl's address only — not the node manager,
+  # nor anything else that ends up on the controller network
+  for r in "${CTRL_TO_EDGE[@]}";  do add_allow "$F" "$r" -i "$CTRL_BR" -s "$CTRL_IP" -o "$EDGE_BR"; done
+  for r in "${CTRL_TO_KHAOS[@]}"; do add_allow "$F" "$r" -i "$CTRL_BR" -s "$CTRL_IP" -o "$KHAOS_BR"; done
 
   # ctl's published SSH (CONTROLLER_PUBLISH): only DNAT'ed traffic from outside, never
   # from other bridges. Without a published port no such DNAT exists, so nothing matches.
@@ -401,16 +402,19 @@ apply_rules() {
   if wg_enabled; then
     for id in $(peer_ids); do
       rk=$KHAOS_PREFIX.$id.0/24; rc=$CTRL_PREFIX.$id.0/24
-      # outgoing (the receiving host enforces controller -> khaos ports)
+      # outgoing (the receiving host enforces controller -> khaos ports): to khaos only
+      # from ctl; controller network -> controller network (node managers, -H, the
+      # proxy-domain sync) from all of it
       iptables -A "$F" -i "$KHAOS_BR" -o "$WG_IF" -d "$rk" -j ACCEPT
-      iptables -A "$F" -i "$CTRL_BR"  -o "$WG_IF" -d "$rk" -j ACCEPT
+      iptables -A "$F" -i "$CTRL_BR"  -o "$WG_IF" -s "$CTRL_IP" -d "$rk" -j ACCEPT
       iptables -A "$F" -i "$CTRL_BR"  -o "$WG_IF" -d "$rc" -j ACCEPT
       # incoming khaos -> khaos and controller -> controller
       iptables -A "$F" -i "$WG_IF" -o "$KHAOS_BR" -s "$rk" -j ACCEPT
       iptables -A "$F" -i "$WG_IF" -o "$CTRL_BR"  -s "$rc" -j ACCEPT
+      # incoming: that host's controller (its ctl, always at .3) -> local khaos, same allow-list
+      for r in "${CTRL_TO_KHAOS[@]}"; do add_allow "$F" "$r" -i "$WG_IF" -o "$KHAOS_BR" -s "$CTRL_PREFIX.$id.3"; done
     done
-    # incoming remote controller -> local khaos: same allow-list, plus DNS between CoreDNS servers
-    for r in "${CTRL_TO_KHAOS[@]}"; do add_allow "$F" "$r" -i "$WG_IF" -o "$KHAOS_BR" -s "$CTRL_ALL"; done
+    # DNS between CoreDNS servers
     add_allow "$F" "udp:$KHAOS_DNS_IP:53" -i "$WG_IF" -o "$KHAOS_BR" -s "$CTRL_ALL"
     add_allow "$F" "tcp:$KHAOS_DNS_IP:53" -i "$WG_IF" -o "$KHAOS_BR" -s "$CTRL_ALL"
   fi
@@ -455,7 +459,7 @@ apply_rules() {
     iptables -A "$IN_CHAIN" -i "$br" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
   done
   for r in "${KHAOS_TO_HOST[@]}"; do add_allow "$IN_CHAIN" "$r" -i "$KHAOS_BR"; done
-  for r in "${CTRL_TO_HOST[@]}";  do add_allow "$IN_CHAIN" "$r" -i "$CTRL_BR"; done
+  for r in "${CTRL_TO_HOST[@]}";  do add_allow "$IN_CHAIN" "$r" -i "$CTRL_BR" -s "$CTRL_IP"; done
   iptables -A "$IN_CHAIN" -i "$KHAOS_BR" -j DROP
   iptables -A "$IN_CHAIN" -i "$CTRL_BR"  -j DROP
   if wg_enabled; then   # remote hosts can't reach this host's own services through the tunnel
@@ -602,9 +606,9 @@ dns_watch() {
 }
 
 # ---------------------------------------------------------------------- test --
-ctrl_allows() {   # ctrl_allows PROTO PORT -> does CTRL_TO_KHAOS allow it to any khaos IP?
-  local want_p=$1 want_port=$2 r p ip port
-  for r in "${CTRL_TO_KHAOS[@]}"; do
+any_allows() {   # any_allows PROTO PORT RULE... -> does a rule allow PROTO:PORT to any address?
+  local want_p=$1 want_port=$2 r p ip port; shift 2
+  for r in "$@"; do
     IFS=: read -r p ip port <<<"$r"
     [[ -z $ip ]] || continue
     [[ $p == all || $p == "$want_p" ]] || continue
@@ -672,18 +676,26 @@ run_test() {
   check "khaos -> host"               1 "${K[@]}" nc -z -w3 "$KHAOS_GW" 22
 
   echo " controller"
-  check "controller -> khaos ping"    "$(expect ctrl_allows icmp '')" "${C[@]}" ping -c1 -W2 "$k2"
-  check "controller -> khaos :22"     "$(expect ctrl_allows tcp 22)"   "${C[@]}" nc -z -w3 "$k2" 22
-  check "controller -> khaos :8080"   "$(expect ctrl_allows tcp 8080)" "${C[@]}" nc -z -w3 "$k2" 8080
-  check "controller network (not ctl) -> internet" 1 "${C[@]}" nc -z -w3 1.1.1.1 443
+  # the rest of the controller network first: a connection wrongly let through would use
+  # up the one-shot listener the ctl checks below expect
+  check "controller network (not ctl) -> khaos :22"  1 "${C[@]}" nc -z -w3 "$k2" 22
+  check "controller network (not ctl) -> khaos ping" 1 "${C[@]}" ping -c1 -W2 "$k2"
+  check "controller network (not ctl) -> edge ping"  1 "${C[@]}" ping -c1 -W2 "$edge"
+  check "controller network (not ctl) -> internet"   1 "${C[@]}" nc -z -w3 1.1.1.1 443
+  check "controller network (not ctl) -> host"       1 "${C[@]}" nc -z -w3 "$CTRL_GW" 22
   if [[ $c0 == 1 ]]; then
-    check "ctl -> internet"           "$( [[ $CONTROLLER_INTERNET == 1 ]] && echo 0 || echo 1)" "${C0[@]}" nc -z -w3 1.1.1.1 443
+    check "ctl -> khaos ping"   "$(expect any_allows icmp '' "${CTRL_TO_KHAOS[@]}")" "${C0[@]}" ping -c1 -W2 "$k2"
+    check "ctl -> khaos :22"    "$(expect any_allows tcp 22 "${CTRL_TO_KHAOS[@]}")"  "${C0[@]}" nc -z -w3 "$k2" 22
+    check "ctl -> khaos :8080"  "$(expect any_allows tcp 8080 "${CTRL_TO_KHAOS[@]}")" "${C0[@]}" nc -z -w3 "$k2" 8080
+    check "ctl -> edge ping"    "$(expect any_allows icmp '' "${CTRL_TO_EDGE[@]}")"  "${C0[@]}" ping -c1 -W2 "$edge"
+    check "ctl -> internet"     "$( [[ $CONTROLLER_INTERNET == 1 ]] && echo 0 || echo 1)" "${C0[@]}" nc -z -w3 1.1.1.1 443
+    check "ctl -> host :22"     "$(expect any_allows tcp 22 "${CTRL_TO_HOST[@]}")"   "${C0[@]}" nc -z -w3 "$CTRL_GW" 22
+    check "khaos -> ctl"        1 "${K[@]}" ping -c1 -W2 "$CTRL_IP"
   else
     echo "  ($CTRL_NAME exists but isn't running — nothing checked from its address)"
   fi
-  check "khaos -> controller"         1 "${K[@]}" ping -c1 -W2 "$c1"
-  check "edge -> controller"          1 "${E[@]}" ping -c1 -W2 "$c1"
-  check "controller -> host"          1 "${C[@]}" nc -z -w3 "$CTRL_GW" 22
+  check "khaos -> controller network" 1 "${K[@]}" ping -c1 -W2 "$c1"
+  check "edge -> controller network"  1 "${E[@]}" ping -c1 -W2 "$c1"
 
   # the edge proxy (if running) is tested in its own section below
   local r proto ip port id px pip=${PROXY_IP:-${EDGE_SUBNET%.*}.10}

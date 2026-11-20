@@ -104,6 +104,10 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  | grep -q "'controller' is not allowed"
 	docker exec -u admin ctl khaos-nodes node add web --key-file /home/admin/.ssh/id_ed25519.pub --ssh-config
 	docker exec -u admin ctl khaos-nodes node list
+	@echo "--- only ctl reaches khaos: not the node manager, on the same controller network"
+	wip=$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos").IPAddress}}' web); \
+	  ! docker exec nodemgr timeout 5 bash -c "exec 3<>/dev/tcp/$$wip/22" && \
+	  docker exec ctl timeout 5 bash -c "exec 3<>/dev/tcp/$$wip/22"
 	@echo "--- refused: removing the controller while the host has khaos nodes"
 	$(SUDO) ./khaos-nodes.sh controller remove 2>&1 | grep -q 'khaos nodes still exist (web)'
 	[ "$$(docker inspect -f '{{.State.Running}}' ctl)" = true ]
