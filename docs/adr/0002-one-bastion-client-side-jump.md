@@ -52,6 +52,13 @@ That went wrong in practice:
    reachable from outside via a Tailscale gateway or a published port. Its host must
    have a working WireGuard tunnel to every other host.
 
+**Amended 2026-11-20:** on a host, `KHAOS_JUMP` is still ignored for `-H`, but it is
+used for the `ProxyJump` of `--ssh-config` entries. The entries are for the invoking
+user's own `ssh` on the host, which doesn't use CoreDNS: without the bastion the
+`HostName` doesn't even resolve. sudo resets the environment, so `KHAOS_JUMP` needs
+`sudo --preserve-env=KHAOS_JUMP` (or `-J`); `--ssh-config` under sudo without a jump warns
+about that.
+
 ### -H on a host
 
 Unchanged: a host goes to `<CTRL_PREFIX>.<id>.4` through the tunnel, with no jump.
@@ -81,7 +88,9 @@ Unchanged: a host goes to `<CTRL_PREFIX>.<id>.4` through the tunnel, with no jum
     works;
   - without `KHAOS_JUMP`, the entry has no `ProxyJump` and no example address;
   - `-J` overrides `KHAOS_JUMP`.
-- Run as root on the host, and in a controller, `KHAOS_JUMP` is ignored.
+- In a controller, `KHAOS_JUMP` is ignored.
+- As root on the host, `-H` ignores `KHAOS_JUMP`; `--ssh-config` with
+  `sudo --preserve-env=KHAOS_JUMP` writes its `ProxyJump`, and plain sudo warns.
 - A `khaos.conf` with `SSH_JUMP` set warns that it's ignored.
 - Not testable here: a real second host behind the bastion. The jump path to another
   host's node is the same as `-H` from a host (verified on the real hosts) plus

@@ -62,6 +62,17 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.10$$'
 	ssh -o BatchMode=yes out.h1 hostname
 	KHAOS_JUMP=admin@10.21.1.10 ./khaos-nodes.sh -H 1 node remove out --purge --ssh-config
+	@echo "--- as root on the host: KHAOS_JUMP (kept through sudo) is the ProxyJump of --ssh-config"
+	KHAOS_JUMP=admin@10.21.1.10 sudo --preserve-env=KHAOS_JUMP env CONF=$(CONF) \
+	  ./khaos-nodes.sh node add out --key-file $(KEY).pub --ssh-config
+	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.10$$'
+	ssh -o BatchMode=yes out.h1 hostname
+	@echo "--- as root on the host: plain sudo drops KHAOS_JUMP, so no ProxyJump and a warning"
+	KHAOS_JUMP=admin@10.21.1.10 $(SUDO) ./khaos-nodes.sh node remove out --ssh-config
+	out=$$(KHAOS_JUMP=admin@10.21.1.10 $(SUDO) ./khaos-nodes.sh node add out --key-file $(KEY).pub --ssh-config 2>&1); \
+	  rc=$$?; echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'sudo drops KHAOS_JUMP'
+	! sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump'
+	$(SUDO) ./khaos-nodes.sh node remove out --purge --ssh-config
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"

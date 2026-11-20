@@ -19,9 +19,11 @@
 #   -i FILE        SSH identity for the node manager (default: ssh config / agent)
 #   -J JUMP        SSH jump host [user@]host[:port], e.g. a bastion controller — for the
 #                  node managers (-H) and the ProxyJump of --ssh-config entries.
-#                  Default: KHAOS_JUMP from the environment, outside khaos only (not in a
-#                  controller, not on a host). Set it where you connect from (e.g. a
-#                  laptop): every host is reached through that one bastion (docs/adr/0002).
+#                  Default: KHAOS_JUMP from the environment, never in a controller; on a
+#                  host only for --ssh-config (-H goes through the tunnel there). Set it
+#                  where you connect from (e.g. a laptop): every host is reached through
+#                  that one bastion (docs/adr/0002). sudo drops it: use
+#                  'sudo --preserve-env=KHAOS_JUMP', or -J.
 #   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)
 #   Through a node manager only khaos nodes can be managed (no --controller, --tailscale,
 #   --publish, manager); --key-file and --github are read on this side and sent as keys.
@@ -34,7 +36,7 @@
 #                 ~/.ssh/config and its host key in ~/.ssh/known_hosts — or take them out
 #                 again (replacing old entries for its names and IP: Docker reuses IPs).
 #                 Done where you type it; under sudo, in the invoking user's files. Jump:
-#                 -J / KHAOS_JUMP (see -J); none in a controller or on a host
+#                 -J / KHAOS_JUMP (see -J), on a host too; none in a controller
 #   node keys NAME [key options]     replace its authorized keys (live, no restart)
 #                [--append]          ...or add to them
 #                [--clear]           ...or remove them all
@@ -152,7 +154,7 @@ CONF="${CONF:-$SELF_DIR/khaos.conf}"
 # shellcheck source=/dev/null
 [[ -f "$CONF" ]] && source "$CONF"
 if [[ -n $SSH_JUMP && -z ${NODEMGR:-} ]]; then
-  warn "SSH_JUMP in $CONF is no longer used — set KHAOS_JUMP=<bastion> (or -J) where you connect from"
+  warn "SSH_JUMP in $CONF is no longer used — remove it; set KHAOS_JUMP=<bastion> (or -J) where you connect from (under sudo: sudo --preserve-env=KHAOS_JUMP)"
 fi
 NODES_DIR=$STATE_DIR/nodes
 PROXY_DIR=$STATE_DIR/proxy
@@ -492,9 +494,9 @@ ssh_snippet() {
     echo "  # $from reaches it directly; this jump through the bastion is for outside"
     echo "  ProxyJump $jump"
   else
-    echo "  # $from reaches it directly. From outside khaos, set KHAOS_JUMP (your"
-    echo "  # bastion controller) where you run khaos-nodes.sh --ssh-config, or add a"
-    echo "  # ProxyJump line here yourself."
+    echo "  # $from reaches it directly. From outside khaos or a host, set KHAOS_JUMP"
+    echo "  # (your bastion controller) where you run khaos-nodes.sh --ssh-config"
+    echo "  # (under sudo: --preserve-env=KHAOS_JUMP), or add a ProxyJump line yourself."
   fi
 }
 
@@ -504,12 +506,15 @@ jump_name() {   # USER@HOST[:PORT] -> its known_hosts name: HOST, or [HOST]:PORT
   if [[ $port == 22 ]]; then echo "$h"; else echo "[$h]:$port"; fi
 }
 
-# client_jump — the jump host for this client: -J, else KHAOS_JUMP outside khaos
-# (a controller reaches nodes and managers directly; a host goes through the tunnel)
+# client_jump mgr|ssh — the jump host for this client: -J, else KHAOS_JUMP, never in a
+# controller (it reaches nodes and managers directly).
+#   mgr: to reach node managers (-H). Not on a host: it goes through the tunnel.
+#   ssh: the ProxyJump of --ssh-config entries. On a host too: your own ssh there
+#        doesn't resolve khaos names, so it needs the bastion like any outside client.
 client_jump() {
   if [[ -n $REMOTE_JUMP ]]; then echo "$REMOTE_JUMP"; return; fi
   [[ -n ${KHAOS_JUMP:-} && -z ${KHAOS_HOST:-} ]] || return 0
-  if on_host; then return 0; fi
+  if [[ $1 == mgr ]] && on_host; then return 0; fi
   echo "$KHAOS_JUMP"
 }
 valid_jump() {   # [user@]host[:port] — it ends up in ~/.ssh/config, so nothing else
@@ -562,7 +567,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   fi
   echo
   echo "# ~/.ssh/config  (--ssh-config on 'node add' writes both):"
-  ssh_snippet "$role" "$short" "$fqdn" "$user" "$(client_jump)" "$pubport"
+  ssh_snippet "$role" "$short" "$fqdn" "$user" "$(client_jump ssh)" "$pubport"
 }
 
 cmd_list() {
@@ -1021,7 +1026,7 @@ remote_run() {
 
   local ssh_opts=(-T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
   [[ -n $REMOTE_ID ]]   && ssh_opts+=(-i "$REMOTE_ID")
-  local jump; jump=$(client_jump)
+  local jump; jump=$(client_jump mgr)
   [[ -n $jump ]] && ssh_opts+=(-J "$jump")
 
   local ids id target rc=0
@@ -1115,7 +1120,11 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
     [[ -n ${f[fqdn]:-} ]] || die "no details for $name from host $host"
     [[ -n ${f[hostkey]:-} ]] || die "$name has no host key yet — check 'docker logs $name' on host $host"
     host=${f[host]}
-    jump=$(client_jump)
+    jump=$(client_jump ssh)
+    # sudo resets the environment, so a KHAOS_JUMP from your shell profile is gone here
+    if [[ -z $jump && -n ${SUDO_USER:-} && -z ${KHAOS_HOST:-} && -z ${f[pubport]:-} ]]; then
+      warn "no jump host: sudo drops KHAOS_JUMP — run: sudo --preserve-env=KHAOS_JUMP $0 ...  (or pass -J)"
+    fi
   fi
 
   local dir
