@@ -678,6 +678,24 @@ run_test() {
   check "other network -> edge :8080" 1 docker run --rm --network bridge "$img" nc -z -w3 "$edge" 8080
   check "khaos -> host"               1 "${K[@]}" nc -z -w3 "$KHAOS_GW" 22
 
+  echo " the controller (exactly one: $CTRL_NAME at $CTRL_IP)"
+  local ctls strays="" n st cip
+  ctls=$(docker ps -a --filter label=khaos.node=controller --format '{{.Names}}' | sort | tr '\n' ' '); ctls=${ctls% }
+  for n in $(docker ps -a --filter "network=$CTRL_NET" --format '{{.Names}}'); do
+    case $n in "$CTRL_NAME"|nodemgr|"$DNS_CONTAINER"|khaos-t-*) ;; *) strays+="$n " ;; esac
+  done
+  if [[ -z $ctls ]] && ! docker container inspect nodemgr >/dev/null 2>&1; then
+    echo "  (no node manager and no controller yet — 'khaos-nodes.sh manager start', then 'controller apply')"
+  else
+    st=$(docker inspect -f '{{.State.Status}}' "$CTRL_NAME" 2>/dev/null || true)
+    cip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$CTRL_NET\"}}{{with .IPAMConfig}}{{.IPv4Address}}{{end}}{{end}}" \
+            "$CTRL_NAME" 2>/dev/null || true)
+    check "exactly one controller, $CTRL_NAME${ctls:+ (found: $ctls)}" 0 test "$ctls" = "$CTRL_NAME"
+    check "$CTRL_NAME is at $CTRL_IP"                                  0 test "$cip" = "$CTRL_IP"
+    check "$CTRL_NAME is running${st:+ ($st)}"                         0 test "$st" = running
+  fi
+  check "nothing else on the controller network${strays:+ (found: ${strays% })}" 0 test -z "$strays"
+
   echo " controller"
   # the rest of the controller network first: a connection wrongly let through would use
   # up the one-shot listener the ctl checks below expect
@@ -776,6 +794,7 @@ run_test() {
     check "this host -> host $id khaos DNS"        1 timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/53"' _ "$KHAOS_PREFIX.$id.2"
   done
   log "result: $pass passed, $fail failed"
+  (( fail == 0 ))
 }
 
 # -------------------------------------------------------------------- peers --

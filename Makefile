@@ -205,6 +205,20 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	@echo "--- refused: a domain that isn't listed"
 	-docker exec web curl -sS -o /dev/null --max-time 10 https://example.org
 	docker exec -u admin ctl khaos-nodes proxy domains remove .example.com
+	@echo "--- khaos-setup.sh test with the controller up: its section passes, checks run from ctl's address"
+	$(SUDO) ./khaos-setup.sh test
+	@echo "--- ...and fails (non-zero) with a second controller and ctl stopped, naming them"
+	docker run -d --name khaos-fake --label khaos.node=controller --network khaos-controller alpine:3 sleep 300 >/dev/null
+	docker stop ctl >/dev/null
+	out=$$($(SUDO) ./khaos-setup.sh test 2>&1); rc=$$?; docker container rm -f khaos-fake >/dev/null; docker start ctl >/dev/null; \
+	  echo "$$out" | grep -E 'FAIL|result'; [ $$rc != 0 ] && \
+	  echo "$$out" | grep -q 'FAIL.*exactly one controller, ctl (found: ctl khaos-fake)' && \
+	  echo "$$out" | grep -q 'FAIL.*ctl is running (exited)' && \
+	  echo "$$out" | grep -q 'FAIL.*nothing else on the controller network (found: khaos-fake)'
+	for i in $$(seq 1 20); do ssh -o BatchMode=yes -o ConnectTimeout=2 admin@10.21.1.3 true 2>/dev/null && break; sleep 1; done
+	@echo "--- refused: a remote client (TS_MODE=remote) on a khaos host's network"
+	out=$$(docker run --rm --network khaos-controller -e TS_MODE=remote khaos-controller 2>&1); rc=$$?; \
+	  echo "$$out"; [ $$rc != 0 ] && echo "$$out" | grep -q 'a remote client runs off-host'
 	docker exec -u admin ctl khaos-nodes node remove web --purge --ssh-config
 	@echo "--- no khaos nodes left: the controller can be removed (keys kept without --purge)"
 	$(SUDO) ./khaos-nodes.sh controller remove --ssh-config

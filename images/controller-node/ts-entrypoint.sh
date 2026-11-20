@@ -49,6 +49,15 @@ if [[ $MODE == gateway ]]; then
     || warn "no controller address ($CTRL_PREFIX.x.x) found — is this on the controller network?"
 fi
 
+# --- a remote client runs off-host: never on a khaos host's networks, where the only
+#     Tailscale is the host's controller (CONTROLLER_TAILSCALE=1, docs/adr/0003)
+if [[ $MODE == remote ]]; then
+  addrs=$(ip -4 -o addr show scope global | awk '{print $4}')
+  if grep -qE "^(${KHAOS_PREFIX//./\\.}|${CTRL_PREFIX//./\\.})\." <<<"$addrs"; then
+    die "attached to a khaos host's network ($KHAOS_PREFIX.x.x / $CTRL_PREFIX.x.x) — a remote client runs off-host. Refusing to start."
+  fi
+fi
+
 mkdir -p "$STATE" /var/run/tailscale
 chmod 700 "$STATE"
 
