@@ -331,11 +331,14 @@ ssh web.h2                                # its entry jumps through the same bas
 
 `-J` overrides it for one command. In a controller it's ignored: controllers reach
 nodes directly. On a host, `-H` reaches node managers through the tunnel without it, but
-`--ssh-config` does use it: your own `ssh` on the host doesn't resolve khaos names, so
-its entries need the bastion too. sudo drops it, so pass it through:
+`--ssh-config` does need a jump: your own `ssh` on the host doesn't resolve khaos
+names. Without `-J` or `KHAOS_JUMP` (which sudo drops unless you pass
+`--preserve-env=KHAOS_JUMP`), it jumps through a running controller of that host, the
+first by name, and pins that controller's host key in your `known_hosts` too:
 
 ```bash
-sudo --preserve-env=KHAOS_JUMP khaos-nodes.sh node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
+sudo khaos-nodes.sh node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
+ssh web.h1                                # ProxyJump admin@<the controller's IP>
 ```
  Requirement: the bastion's
 host has a working tunnel to every other host; if it's down, nothing is reachable from
@@ -619,7 +622,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `node keys NAME` | replace (`--append`, `--clear`) authorized keys, live |
 | `node remove NAME [--purge] [--ssh-config]` | remove a node, optionally with its keys and host key |
 | `node info NAME` / `node list` | details, known_hosts line, ssh config / all nodes |
-| `--ssh-config` on `node add`, `node remove`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`); none in a controller. Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
+| `--ssh-config` on `node add`, `node remove`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`), else on a host a running controller of that host (its host key pinned too); none in a controller. Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
 | `manager start` / `manager stop` | the node manager (host only) |
 | `manager logs [N]` | the node manager's audit log: every node and proxy command, the host's own too (host only; also in `docker logs nodemgr`) |
 | `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |

@@ -57,8 +57,14 @@ That went wrong in practice:
 used for the `ProxyJump` of `--ssh-config` entries. The entries are for the invoking
 user's own `ssh` on the host, which doesn't use CoreDNS: without the bastion the
 `HostName` doesn't even resolve. sudo resets the environment, so `KHAOS_JUMP` needs
-`sudo --preserve-env=KHAOS_JUMP` (or `-J`); `--ssh-config` under sudo without a jump warns
-about that.
+`sudo --preserve-env=KHAOS_JUMP` (or `-J`).
+
+**Amended 2026-11-20 (2):** on a host, with neither `-J` nor `KHAOS_JUMP`,
+`--ssh-config` jumps through a running controller of that host (the first by name, never
+the node being added). The host reaches its own controllers directly, and they reach
+every host's nodes. Its host key comes from the host's own node state, so it's pinned in
+`known_hosts` as well. With no running controller there, the entry has no `ProxyJump`
+and a warning says so. Outside khaos (a laptop) nothing changes: set `KHAOS_JUMP`.
 
 ### -H on a host
 
@@ -91,7 +97,9 @@ Unchanged: a host goes to `<CTRL_PREFIX>.<id>.4` through the tunnel, with no jum
   - `-J` overrides `KHAOS_JUMP`.
 - In a controller, `KHAOS_JUMP` is ignored.
 - As root on the host, `-H` ignores `KHAOS_JUMP`; `--ssh-config` with
-  `sudo --preserve-env=KHAOS_JUMP` writes its `ProxyJump`, and plain sudo warns.
+  `sudo --preserve-env=KHAOS_JUMP` writes its `ProxyJump`, and `-J` too. Without either
+  it uses the host's controller and pins its key; with that controller stopped, no
+  `ProxyJump` and a warning.
 - Not testable here: a real second host behind the bastion. The jump path to another
   host's node is the same as `-H` from a host (verified on the real hosts) plus
   `CTRL_TO_KHAOS` across the tunnel.

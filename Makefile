@@ -63,16 +63,33 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	ssh -o BatchMode=yes out.h1 hostname
 	KHAOS_JUMP=admin@10.21.1.10 ./khaos-nodes.sh -H 1 node remove out --purge --ssh-config
 	@echo "--- as root on the host: KHAOS_JUMP (kept through sudo) is the ProxyJump of --ssh-config"
-	KHAOS_JUMP=admin@10.21.1.10 sudo --preserve-env=KHAOS_JUMP env CONF=$(CONF) \
+	KHAOS_JUMP=admin@10.21.1.10:22 sudo --preserve-env=KHAOS_JUMP env CONF=$(CONF) \
 	  ./khaos-nodes.sh node add out --key-file $(KEY).pub --ssh-config
-	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.10$$'
+	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.10:22$$'
 	ssh -o BatchMode=yes out.h1 hostname
-	@echo "--- as root on the host: plain sudo drops KHAOS_JUMP, so no ProxyJump and a warning"
-	KHAOS_JUMP=admin@10.21.1.10 $(SUDO) ./khaos-nodes.sh node remove out --ssh-config
-	out=$$(KHAOS_JUMP=admin@10.21.1.10 $(SUDO) ./khaos-nodes.sh node add out --key-file $(KEY).pub --ssh-config 2>&1); \
-	  rc=$$?; echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'sudo drops KHAOS_JUMP'
+	$(SUDO) ./khaos-nodes.sh node remove out --ssh-config
+	@echo "--- as root on the host, no jump given: a controller of this host, its key pinned"
+	ssh-keygen -R 10.21.1.10 >/dev/null 2>&1
+	out=$$($(SUDO) ./khaos-nodes.sh node add out --key-file $(KEY).pub --ssh-config 2>&1); \
+	  rc=$$?; echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'jump host: admin@10.21.1.10, a controller on this host'
+	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.10$$'
+	ssh -o StrictHostKeyChecking=yes -o BatchMode=yes admin@10.21.1.10 true
+	ssh -o BatchMode=yes out.h1 hostname
+	$(SUDO) ./khaos-nodes.sh -J nobody@10.21.1.10 node remove out --ssh-config
+	@echo "--- -J still wins over the controller"
+	$(SUDO) ./khaos-nodes.sh -J nobody@10.21.1.10 node add out --key-file $(KEY).pub --ssh-config
+	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump nobody@10.21.1.10$$'
+	$(SUDO) ./khaos-nodes.sh node remove out --ssh-config
+	@echo "--- as root on the host, no jump and no running controller: no ProxyJump, a warning"
+	docker stop ctl >/dev/null
+	out=$$($(SUDO) ./khaos-nodes.sh node add out --key-file $(KEY).pub --ssh-config 2>&1); \
+	  rc=$$?; docker start ctl >/dev/null; echo "$$out"; \
+	  [ $$rc = 0 ] && echo "$$out" | grep -q 'no jump host: no running controller on this host'
 	! sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump'
 	$(SUDO) ./khaos-nodes.sh node remove out --purge --ssh-config
+	@echo "--- the controller is back for the rest of the demo"
+	for i in $$(seq 1 20); do ssh -o BatchMode=yes -o ConnectTimeout=2 admin@10.21.1.10 true 2>/dev/null && break; sleep 1; done
+	docker exec -u admin ctl ssh -o BatchMode=yes web.h1 true
 	@echo "--- a leftover SSH_JUMP in khaos.conf is silently ignored (no compatibility warning)"
 	t=$$(mktemp); { cat $(CONF); echo 'SSH_JUMP=admin@old.example'; } >$$t; \
 	  out=$$(sudo env CONF=$$t ./khaos-nodes.sh node list 2>&1); rc=$$?; rm -f $$t; \

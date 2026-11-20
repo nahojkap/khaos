@@ -23,7 +23,8 @@
 #                  host only for --ssh-config (-H goes through the tunnel there). Set it
 #                  where you connect from (e.g. a laptop): every host is reached through
 #                  that one bastion (docs/adr/0002). sudo drops it: use
-#                  'sudo --preserve-env=KHAOS_JUMP', or -J.
+#                  'sudo --preserve-env=KHAOS_JUMP', or -J. On a host without either,
+#                  --ssh-config jumps through a running controller of that host.
 #   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)del
 #   Through a node manager only khaos nodes can be managed (no --controller, --tailscale,
 #   --publish, manager); --key-file and --github are read on this side and sent as keys.
@@ -36,7 +37,8 @@
 #                 ~/.ssh/config and its host key in ~/.ssh/known_hosts — or take them out
 #                 again (replacing old entries for its names and IP: Docker reuses IPs).
 #                 Done where you type it; under sudo, in the invoking user's files. Jump:
-#                 -J / KHAOS_JUMP (see -J), on a host too; none in a controller
+#                 -J / KHAOS_JUMP (see -J), on a host too, else a controller of
+#                 that host (its key is pinned too); none in a controller
 #   node keys NAME [key options]     replace its authorized keys (live, no restart)
 #                [--append]          ...or add to them
 #                [--clear]           ...or remove them all
@@ -494,6 +496,23 @@ ssh_snippet() {
     echo "  # (your bastion controller) where you run khaos-nodes.sh --ssh-config"
     echo "  # (under sudo: --preserve-env=KHAOS_JUMP), or add a ProxyJump line yourself."
   fi
+}
+
+# host_controller NODE — no jump given, on a host: a running controller here (other than
+# NODE), as "USER@IP KEYTYPE KEY". The host reaches its own controllers directly, and
+# they reach every host's nodes (CTRL_TO_KHAOS, through the tunnel). First by name.
+host_controller() {
+  local c k v
+  local -A d
+  for c in $(docker ps --filter label=khaos.node=controller --format '{{.Names}}' | sort); do
+    [[ $c != "$1" ]] || continue
+    d=()
+    while IFS='=' read -r k v; do [[ -n $k ]] && d[$k]=$v; done \
+      < <(manager_run node info "$c" --machine 2>/dev/null || true)
+    [[ -n ${d[ip]:-} && -n ${d[user]:-} && -n ${d[hostkey]:-} ]] || continue
+    echo "${d[user]}@${d[ip]} ${d[hostkey]}"
+    return
+  done
 }
 
 jump_name() {   # USER@HOST[:PORT] -> its known_hosts name: HOST, or [HOST]:PORT
@@ -1089,7 +1108,7 @@ kh_forget() {   # kh_forget FILE NAME... — drop known_hosts entries (hashed on
 }
 
 ssh_config_update() {   # ssh_config_update add|remove NAME
-  local action=$1 name=$2 jump=""
+  local action=$1 name=$2 jump="" jkey=""
   valid_name "$name"
   command -v ssh-keygen >/dev/null || die "ssh-keygen not found (install openssh-client)"
 
@@ -1117,9 +1136,20 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
     [[ -n ${f[hostkey]:-} ]] || die "$name has no host key yet — check 'docker logs $name' on host $host"
     host=${f[host]}
     jump=$(client_jump ssh)
-    # sudo resets the environment, so a KHAOS_JUMP from your shell profile is gone here
-    if [[ -z $jump && -n ${SUDO_USER:-} && -z ${KHAOS_HOST:-} && -z ${f[pubport]:-} ]]; then
-      warn "no jump host: sudo drops KHAOS_JUMP — run: sudo --preserve-env=KHAOS_JUMP $0 ...  (or pass -J)"
+    if [[ -z $jump && -z ${KHAOS_HOST:-} && -z ${f[pubport]:-} ]]; then
+      if on_host; then
+        # no jump given: a controller on this host (its key comes from here, so pin it)
+        local hc; hc=$(host_controller "$name")
+        if [[ -n $hc ]]; then
+          jump=${hc%% *} jkey=${hc#* }
+          log "jump host: $jump, a controller on this host (-J or KHAOS_JUMP to pick another)"
+        else
+          warn "no jump host: no running controller on this host — start one, or pass -J"
+        fi
+      elif [[ -n ${SUDO_USER:-} ]]; then
+        # sudo resets the environment, so a KHAOS_JUMP from your shell profile is gone here
+        warn "no jump host: sudo drops KHAOS_JUMP — run: sudo --preserve-env=KHAOS_JUMP $0 ...  (or pass -J)"
+      fi
     fi
   fi
 
@@ -1149,6 +1179,11 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
     } >>"$cfg"
     log "$cfg: added Host ${f[short]}${jump:+ (ProxyJump $jump)}"
     log "$kh: ${f[hostkey]%% *} key for $names"
+    if [[ -n $jkey ]]; then
+      kh_forget "$kh" "$(jump_name "$jump")"   # a recreated controller may have a new key
+      echo "$(jump_name "$jump") $jkey" >>"$kh"
+      log "$kh: ${jkey%% *} key for jump host $(jump_name "$jump")"
+    fi
     # the bastion's key can't come from the target host (the bastion is usually on
     # another one): ssh asks for it on first use — which non-interactive tools can't answer
     if [[ -n $jump ]] && ! ssh-keygen -F "$(jump_name "$jump")" -f "$kh" >/dev/null 2>&1; then
