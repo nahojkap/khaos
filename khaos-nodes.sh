@@ -24,7 +24,7 @@
 #                  where you connect from (e.g. a laptop): every host is reached through
 #                  that one bastion (docs/adr/0002). sudo drops it: use
 #                  'sudo --preserve-env=KHAOS_JUMP', or -J. On a host without either,
-#                  --ssh-config jumps through a running controller of that host.
+#                  --ssh-config jumps through that host's controller, ctl.
 #   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)
 #   Through a node manager only khaos nodes can be managed (not the controller, not the
 #   manager); --key-file and --github are read on this side and sent as keys.
@@ -198,8 +198,8 @@ refresh_dns() {   # refresh_dns [NODE] — rewrite the DNS records; with NODE, w
   # ~5s to appear. Wait here, so whatever runs next (ssh, the demo) can use it.
   local node=$1 fqdn i rc
   case $(label "$node" khaos.node) in
-    controller|manager) fqdn=$node.ctl.h$HOST_ID.$DNS_DOMAIN ;;
-    *)                  fqdn=$node.h$HOST_ID.$DNS_DOMAIN ;;
+    manager) fqdn=$node.ctl.h$HOST_ID.$DNS_DOMAIN ;;
+    *)       fqdn=$node.h$HOST_ID.$DNS_DOMAIN ;;    # khaos nodes, and ctl.h<ID>
   esac
   for i in {1..20}; do
     docker exec "$node" getent hosts "$fqdn" >/dev/null 2>&1 && return 0
@@ -602,43 +602,43 @@ cmd_keys() {
   log "$name: $(key_count "$file") key(s) for $user (active immediately)"
 }
 
-# ssh_snippet ROLE SHORT FQDN USER JUMP PUBPORT — the ~/.ssh/config entry for a node.
+# ssh_snippet ROLE SHORT HOSTNAME USER JUMP PUBPORT — the ~/.ssh/config entry for a node.
 # The comments say how this kind of node is reached. Never print a placeholder as a
 # real setting: ssh would try to use it.
 ssh_snippet() {
-  local role=$1 short=$2 fqdn=$3 user=$4 jump=$5 pubport=$6 from="a controller"
-  [[ $role == khaos ]] || from="another controller"
+  local role=$1 short=$2 hostname=$3 user=$4 jump=$5 pubport=$6 from
+  case $role in
+    controller) from="Its host and other hosts' controllers reach it directly (a fixed address)" ;;
+    manager)    from="The host's controller (and other hosts') reaches it directly" ;;
+    *)          from="The host's controller (ctl) reaches it directly" ;;
+  esac
   echo "Host $short"
-  echo "  HostName $fqdn"
+  echo "  HostName $hostname"
   echo "  User $user"
   if [[ -n $pubport ]]; then
-    echo "  # $from reaches it directly. It publishes SSH on port $pubport of its host"
+    echo "  # $from. It publishes SSH on port $pubport of its host"
     echo "  # (it's a bastion): from outside, connect to that port, no jump."
   elif [[ -n $jump ]]; then
-    echo "  # $from reaches it directly; this jump through the bastion is for outside"
+    echo "  # $from; this jump through the bastion is for outside"
     echo "  ProxyJump $jump"
   else
-    echo "  # $from reaches it directly. From outside khaos or a host, set KHAOS_JUMP"
+    echo "  # $from. From outside khaos, set KHAOS_JUMP"
     echo "  # (your bastion controller) where you run khaos-nodes.sh --ssh-config"
     echo "  # (under sudo: --preserve-env=KHAOS_JUMP), or add a ProxyJump line yourself."
   fi
 }
 
-# host_controller NODE — no jump given, on a host: a running controller here (other than
-# NODE), as "USER@IP KEYTYPE KEY". The host reaches its own controllers directly, and
-# they reach every host's nodes (CTRL_TO_KHAOS, through the tunnel). First by name.
+# host_controller NODE — the jump for NODE's entry when none is given, on a host: the
+# host's controller (it reaches every host's nodes: CTRL_TO_KHAOS, through the tunnel),
+# as "USER@IP STATUS KEYTYPE KEY". Nothing for the controller itself, or without one.
 host_controller() {
-  local c k v
-  local -A d
-  for c in $(docker ps --filter label=khaos.node=controller --format '{{.Names}}' | sort); do
-    [[ $c != "$1" ]] || continue
-    d=()
-    while IFS='=' read -r k v; do [[ -n $k ]] && d[$k]=$v; done \
-      < <(manager_run node info "$c" --machine 2>/dev/null || true)
-    [[ -n ${d[ip]:-} && -n ${d[user]:-} && -n ${d[hostkey]:-} ]] || continue
-    echo "${d[user]}@${d[ip]} ${d[hostkey]}"
-    return
-  done
+  [[ $1 != "$CTRL" ]] || return 0
+  local k v
+  local -A d=()
+  while IFS='=' read -r k v; do [[ -n $k ]] && d[$k]=$v; done \
+    < <(manager_run node info "$CTRL" --machine 2>/dev/null || true)
+  [[ -n ${d[user]:-} && -n ${d[hostkey]:-} ]] || return 0
+  echo "${d[user]}@$(ctl_ip "$HOST_ID") ${d[status]:-?} ${d[hostkey]}"
 }
 
 jump_name() {   # USER@HOST[:PORT] -> its known_hosts name: HOST, or [HOST]:PORT
@@ -671,8 +671,13 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
 
   local role user aliases net zone ip status pubport
   role=$(label "$name" khaos.node); user=$(label "$name" khaos.ssh-user); aliases=$(label "$name" khaos.dns)
-  if [[ $role == controller || $role == manager ]]; then net=$CTRL_NET zone=ctl.h$HOST_ID; else net=$KHAOS_NET zone=h$HOST_ID; fi
+  case $role in
+    controller) net=$CTRL_NET  zone=h$HOST_ID ;;       # ctl.h<ID>
+    manager)    net=$CTRL_NET  zone=ctl.h$HOST_ID ;;
+    *)          net=$KHAOS_NET zone=h$HOST_ID ;;
+  esac
   ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$net\"}}{{.IPAddress}}{{end}}" "$name")
+  [[ $role != controller ]] || ip=$(ctl_ip "$HOST_ID")   # fixed, also while it's stopped
   status=$(docker inspect -f '{{.State.Status}}' "$name")
   # SSH published on the host (a bastion): its first host port
   pubport=$(docker inspect -f '{{with index .HostConfig.PortBindings "22/tcp"}}{{range .}}{{.HostPort}} {{end}}{{end}}' "$name")
@@ -684,9 +689,11 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
 
+  # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
+  local hostname=$fqdn; [[ $role != controller ]] || hostname=$ip
   if [[ $machine == 1 ]]; then
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
-      "user=$user" "hostkey=$hostkey" "pubport=$pubport"
+      "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status"
     return
   fi
 
@@ -708,7 +715,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   fi
   echo
   echo "# ~/.ssh/config  (--ssh-config on 'node add' writes both):"
-  ssh_snippet "$role" "$short" "$fqdn" "$user" "$(client_jump ssh)" "$pubport"
+  ssh_snippet "$role" "$short" "$hostname" "$user" "$(client_jump ssh)" "$pubport"
 }
 
 cmd_list() {
@@ -1267,14 +1274,17 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
     host=${f[host]}
     jump=$(client_jump ssh)
     if [[ -z $jump && -z ${KHAOS_HOST:-} && -z ${f[pubport]:-} ]]; then
-      if on_host; then
-        # no jump given: a controller on this host (its key comes from here, so pin it)
-        local hc; hc=$(host_controller "$name")
+      if on_host && [[ $name == "$CTRL" ]]; then
+        :   # the controller itself: its entry uses its fixed address, the host reaches it directly
+      elif on_host; then
+        # no jump given: this host's controller (its key comes from here, so pin it)
+        local hc st; hc=$(host_controller "$name")
         if [[ -n $hc ]]; then
-          jump=${hc%% *} jkey=${hc#* }
-          log "jump host: $jump, a controller on this host (-J or KHAOS_JUMP to pick another)"
+          jump=${hc%% *}; hc=${hc#* }; st=${hc%% *}; jkey=${hc#* }
+          log "jump host: $jump, this host's controller (-J or KHAOS_JUMP to pick another)"
+          [[ $st == running ]] || warn "the controller $CTRL is $st — the jump works once it runs: khaos-nodes.sh controller apply"
         else
-          warn "no jump host: no running controller on this host — start one, or pass -J"
+          warn "no jump host: this host has no controller — khaos-nodes.sh controller apply, or pass -J"
         fi
       elif [[ -n ${SUDO_USER:-} ]]; then
         # sudo resets the environment, so a KHAOS_JUMP from your shell profile is gone here
@@ -1304,7 +1314,7 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
       ssh_marker '>>>' "$name" "$host"
       echo "# managed by khaos-nodes.sh --ssh-config — removing $name with --ssh-config removes it"
       echo "# known_hosts names: $names"
-      ssh_snippet "${f[role]}" "${f[short]}" "${f[fqdn]}" "${f[user]}" "$jump" "${f[pubport]}"
+      ssh_snippet "${f[role]}" "${f[short]}" "${f[hostname]:-${f[fqdn]}}" "${f[user]}" "$jump" "${f[pubport]}"
       ssh_marker '<<<' "$name" "$host"
     } >>"$cfg"
     log "$cfg: added Host ${f[short]}${jump:+ (ProxyJump $jump)}"

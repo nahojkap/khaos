@@ -97,13 +97,21 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec -i ctl sh -c 'mkdir -p ~admin/.ssh && cat >~admin/.ssh/id_ed25519' <$(KEY)
 	docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <$(KEY).pub
 	docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
-	@echo "--- from the controller, through the node manager"
 	@echo "--- refused: 'controller' from anywhere but the host (khaos-nodes in ctl, and the node manager's gate)"
 	docker exec -u admin ctl khaos-nodes controller apply 2>&1 | grep -q "'controller' runs on the host itself"
 	docker exec -u admin ctl sh -c "printf 'controller\0apply\0' | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new nodemgr@nodemgr nodemgr" 2>&1 \
 	  | grep -q "'controller' is not allowed"
+	@echo "--- the controller's name: ctl.h1.khaos.internal is 10.21.1.3, from the controller and from khaos"
+	docker exec ctl getent hosts ctl.h1.khaos.internal | grep -q '^10\.21\.1\.3 '
+	@echo "--- its own --ssh-config entry: its fixed address, no jump, its host key pinned"
+	$(SUDO) ./khaos-nodes.sh controller apply --ssh-config
+	sed -n '/>>> khaos-nodes: ctl /,/<<< khaos-nodes: ctl /p' ~/.ssh/config | grep -q '^  HostName 10\.21\.1\.3$$'
+	! sed -n '/>>> khaos-nodes: ctl /,/<<< khaos-nodes: ctl /p' ~/.ssh/config | grep -q '^  ProxyJump'
+	ssh -o StrictHostKeyChecking=yes -o BatchMode=yes ctl.h1 true
+	@echo "--- from the controller, through the node manager"
 	docker exec -u admin ctl khaos-nodes node add web --key-file /home/admin/.ssh/id_ed25519.pub --ssh-config
 	docker exec -u admin ctl khaos-nodes node list
+	docker exec web getent hosts ctl.h1.khaos.internal | grep -q '^10\.21\.1\.3 '
 	@echo "--- only ctl reaches khaos: not the node manager, on the same controller network"
 	wip=$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos").IPAddress}}' web); \
 	  ! docker exec nodemgr timeout 5 bash -c "exec 3<>/dev/tcp/$$wip/22" && \
@@ -152,10 +160,10 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.3:22$$'
 	ssh -o BatchMode=yes out.h1 hostname
 	$(SUDO) ./khaos-nodes.sh node remove out --ssh-config
-	@echo "--- as root on the host, no jump given: a controller of this host, its key pinned"
+	@echo "--- as root on the host, no jump given: this host's controller, its key pinned"
 	ssh-keygen -R 10.21.1.3 >/dev/null 2>&1
 	out=$$($(SUDO) ./khaos-nodes.sh node add out --key-file $(KEY).pub --ssh-config 2>&1); \
-	  rc=$$?; echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'jump host: admin@10.21.1.3, a controller on this host'
+	  rc=$$?; echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q "jump host: admin@10.21.1.3, this host's controller"
 	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.3$$'
 	ssh -o StrictHostKeyChecking=yes -o BatchMode=yes admin@10.21.1.3 true
 	ssh -o BatchMode=yes out.h1 hostname
@@ -164,12 +172,15 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	$(SUDO) ./khaos-nodes.sh -J nobody@10.21.1.3 node add out --key-file $(KEY).pub --ssh-config
 	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump nobody@10.21.1.3$$'
 	$(SUDO) ./khaos-nodes.sh node remove out --ssh-config
-	@echo "--- as root on the host, no jump and no running controller: no ProxyJump, a warning"
+	@echo "--- as root on the host, the controller stopped: the same ProxyJump, and a warning"
 	docker stop ctl >/dev/null
 	out=$$($(SUDO) ./khaos-nodes.sh node add out --key-file $(KEY).pub --ssh-config 2>&1); \
-	  rc=$$?; docker start ctl >/dev/null; echo "$$out"; \
-	  [ $$rc = 0 ] && echo "$$out" | grep -q 'no jump host: no running controller on this host'
-	! sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump'
+	  rc=$$?; echo "$$out"; \
+	  [ $$rc = 0 ] && echo "$$out" | grep -q 'the controller ctl is exited'
+	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.3$$'
+	$(SUDO) ./khaos-nodes.sh node list 2>&1 | grep -q 'the controller ctl is exited'
+	@echo "    ('controller apply' starts it again)"
+	$(SUDO) ./khaos-nodes.sh controller apply | grep -q 'starting ctl'
 	$(SUDO) ./khaos-nodes.sh node remove out --purge --ssh-config
 	@echo "--- the controller is back for the rest of the demo"
 	for i in $$(seq 1 20); do ssh -o BatchMode=yes -o ConnectTimeout=2 admin@10.21.1.3 true 2>/dev/null && break; sleep 1; done
@@ -196,8 +207,9 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec -u admin ctl khaos-nodes proxy domains remove .example.com
 	docker exec -u admin ctl khaos-nodes node remove web --purge --ssh-config
 	@echo "--- no khaos nodes left: the controller can be removed (keys kept without --purge)"
-	$(SUDO) ./khaos-nodes.sh controller remove
+	$(SUDO) ./khaos-nodes.sh controller remove --ssh-config
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
+	! grep -q '^# >>> khaos-nodes: ctl ' ~/.ssh/config
 	@echo "--- with ctl's container gone, remote callers still can't touch its name or its keys"
 	sum=$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum); \
 	  ! ./khaos-nodes.sh -H 1 --via 10.21.1.4 node remove ctl --purge && \
