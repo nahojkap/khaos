@@ -40,6 +40,10 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
 	@echo "--- the controller: none before 'controller apply', then exactly one, ctl at .3"
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
+	@echo "--- refused: a khaos node before the controller exists (never khaos without its controller)"
+	$(SUDO) ./khaos-nodes.sh node add early --key-file $(KEY).pub 2>&1 | grep -q 'no controller yet .* controller apply'
+	! docker container inspect early >/dev/null 2>&1
+	$(SUDO) ./khaos-nodes.sh node list 2>&1 | grep -q 'this host has no controller'
 	$(SUDO) ./khaos-nodes.sh controller apply --key-file $(KEY).pub
 	[ "$$(docker ps -a --filter label=khaos.node=controller --format '{{.Names}}')" = ctl ]
 	[ "$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos-controller").IPAddress}} {{.HostConfig.RestartPolicy.Name}}' ctl)" = "10.21.1.3 always" ]
@@ -100,6 +104,9 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  | grep -q "'controller' is not allowed"
 	docker exec -u admin ctl khaos-nodes node add web --key-file /home/admin/.ssh/id_ed25519.pub --ssh-config
 	docker exec -u admin ctl khaos-nodes node list
+	@echo "--- refused: removing the controller while the host has khaos nodes"
+	$(SUDO) ./khaos-nodes.sh controller remove 2>&1 | grep -q 'khaos nodes still exist (web)'
+	[ "$$(docker inspect -f '{{.State.Running}}' ctl)" = true ]
 	@echo "--- controller -> khaos node over SSH (host key and Host entry from --ssh-config)"
 	docker exec -u admin ctl ssh -o StrictHostKeyChecking=yes web.h1 hostname
 	@echo "--- a terminal session logs in and out cleanly (utmp present)"
@@ -184,16 +191,25 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	-docker exec web curl -sS -o /dev/null --max-time 10 https://example.org
 	docker exec -u admin ctl khaos-nodes proxy domains remove .example.com
 	docker exec -u admin ctl khaos-nodes node remove web --purge --ssh-config
+	@echo "--- no khaos nodes left: the controller can be removed (keys kept without --purge)"
+	$(SUDO) ./khaos-nodes.sh controller remove
+	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
 	@echo "--- with ctl's container gone, remote callers still can't touch its name or its keys"
 	sum=$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum); \
-	  docker container stop ctl >/dev/null && docker container rm ctl >/dev/null && \
 	  ! ./khaos-nodes.sh -H 1 --via 10.21.1.4 node remove ctl --purge && \
 	  ! ./khaos-nodes.sh -H 1 --via 10.21.1.4 node add ctl --key-file $(KEY).pub && \
 	  ! docker container inspect ctl >/dev/null 2>&1 && \
 	  [ "$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum)" = "$$sum" ]
+	@echo "--- ...and no khaos node can be added until it's back"
+	$(SUDO) ./khaos-nodes.sh node add late --key-file $(KEY).pub 2>&1 | grep -q 'no controller yet'
+	@echo "--- --purge: its keys and host key are gone too"
+	$(SUDO) ./khaos-nodes.sh controller remove --purge
+	! sudo test -e $(STATE)/nodes/ctl
 
 down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	-$(SUDO) ./khaos-nodes.sh proxy stop
+	-for n in $$(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}'); do \
+	  $(SUDO) ./khaos-nodes.sh node remove $$n --purge; done
 	-$(SUDO) ./khaos-nodes.sh controller remove --purge
 	-$(SUDO) ./khaos-nodes.sh manager stop
 	$(SUDO) ./khaos-setup.sh down

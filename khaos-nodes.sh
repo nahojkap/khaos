@@ -341,6 +341,9 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
   fi
 
   docker network inspect "$KHAOS_NET" >/dev/null 2>&1 || die "network '$KHAOS_NET' missing — run 'khaos-setup.sh up' first"
+  # never khaos nodes without the controller (docs/adr/0003)
+  docker container inspect "$CTRL" >/dev/null 2>&1 \
+    || die "this host has no controller yet — create it first, on the host: khaos-nodes.sh controller apply --key-file <admin key.pub>"
   docker image inspect "$image" >/dev/null 2>&1 \
     || die "image '$image' not found — build it: docker build -t $image images/khaos-node/"
 
@@ -513,6 +516,10 @@ controller_remove() {   # in the node manager (host caller only)
       *)       die "unknown option '$1'" ;;
     esac
   done
+  # a host with khaos nodes always has its controller: only for tearing the host down
+  local nodes
+  nodes=$(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}' | sort | tr '\n' ' ')
+  [[ -z $nodes ]] || die "khaos nodes still exist (${nodes% }) — a host with khaos nodes keeps its controller; remove them first"
   if docker container inspect "$CTRL" >/dev/null 2>&1; then
     [[ $(label "$CTRL" khaos.node) == controller ]] || die "$CTRL isn't the controller; not touching it"
     log "removing the controller $CTRL"
@@ -712,6 +719,12 @@ cmd_list() {
       '{{.Name}}|{{index .Config.Labels "khaos.node"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}|{{index .Config.Labels "khaos.ssh-user"}}|{{.State.Status}}' "$c")
     printf '%-24s %-11s %-16s %-10s %s\n' "${name#/}" "$role" "${ips% }" "$user" "$status"
   done
+  local s; s=$(docker inspect -f '{{.State.Status}}' "$CTRL" 2>/dev/null || true)
+  if [[ -z $s ]]; then
+    warn "this host has no controller — on the host: khaos-nodes.sh controller apply"
+  elif [[ $s != running ]]; then
+    warn "the controller $CTRL is $s — on the host: khaos-nodes.sh controller apply (starts it)"
+  fi
 }
 
 # ---------------------------------------------------------------- manager --
