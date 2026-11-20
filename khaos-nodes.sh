@@ -17,7 +17,11 @@
 #                  -H with this host's own ID uses 'docker exec' when possible. Several IDs
 #                  only make sense for node list/info.
 #   -i FILE        SSH identity for the node manager (default: ssh config / agent)
-#   -J JUMP        SSH jump host, if the controller network isn't directly reachable
+#   -J JUMP        SSH jump host [user@]host[:port], e.g. a bastion controller — for the
+#                  node managers (-H) and the ProxyJump of --ssh-config entries.
+#                  Default: KHAOS_JUMP from the environment, outside khaos only (not in a
+#                  controller, not on a host). Set it where you connect from (e.g. a
+#                  laptop): every host is reached through that one bastion (docs/adr/0002).
 #   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)
 #   Through a node manager only khaos nodes can be managed (no --controller, --tailscale,
 #   --publish, manager); --key-file and --github are read on this side and sent as keys.
@@ -30,7 +34,7 @@
 #                 ~/.ssh/config and its host key in ~/.ssh/known_hosts — or take them out
 #                 again (replacing old entries for its names and IP: Docker reuses IPs).
 #                 Done where you type it; under sudo, in the invoking user's files. Jump:
-#                 none in a controller, else the host's SSH_JUMP (plus the bastion's key)
+#                 -J / KHAOS_JUMP (see -J); none in a controller or on a host
 #   node keys NAME [key options]     replace its authorized keys (live, no restart)
 #                [--append]          ...or add to them
 #                [--clear]           ...or remove them all
@@ -132,7 +136,7 @@ TS_AUTHKEY=""
 CTRL_INTERNET=0
 CTRL_INTERNET_IPS=()
 NODE_PROXY=""
-SSH_JUMP=""          # e.g. admin@host1.example.com:2222 — used in the printed ssh config
+SSH_JUMP=""          # retired (docs/adr/0002): only read to warn that it's ignored
 EDGE_NET=khaos-edge
 EDGE_SUBNET=10.20.0.0/24
 PROXY_IMAGE=khaos-proxy:latest
@@ -147,6 +151,9 @@ KHAOS_TO_EDGE=() CTRL_TO_EDGE=() PUBLISHED_TO_CTRL=()   # read to keep khaos.con
 CONF="${CONF:-$SELF_DIR/khaos.conf}"
 # shellcheck source=/dev/null
 [[ -f "$CONF" ]] && source "$CONF"
+if [[ -n $SSH_JUMP && -z ${NODEMGR:-} ]]; then
+  warn "SSH_JUMP in $CONF is no longer used — set KHAOS_JUMP=<bastion> (or -J) where you connect from"
+fi
 NODES_DIR=$STATE_DIR/nodes
 PROXY_DIR=$STATE_DIR/proxy
 PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generated)
@@ -485,9 +492,9 @@ ssh_snippet() {
     echo "  # $from reaches it directly; this jump through the bastion is for outside"
     echo "  ProxyJump $jump"
   else
-    echo "  # $from reaches it directly. From outside, jump through the controller"
-    echo "  # bastion: set SSH_JUMP in khaos.conf to fill in e.g."
-    echo "  # ProxyJump admin@host1.example.com:2222"
+    echo "  # $from reaches it directly. From outside khaos, set KHAOS_JUMP (your"
+    echo "  # bastion controller) where you run khaos-nodes.sh --ssh-config, or add a"
+    echo "  # ProxyJump line here yourself."
   fi
 }
 
@@ -497,19 +504,17 @@ jump_name() {   # USER@HOST[:PORT] -> its known_hosts name: HOST, or [HOST]:PORT
   if [[ $port == 22 ]]; then echo "$h"; else echo "[$h]:$port"; fi
 }
 
-jump_hostkey() {   # host key of the bastion SSH_JUMP lands on: the controller publishing its port
-  [[ -n $SSH_JUMP ]] || return 0
-  local port=22 c ports n pub
-  [[ ${SSH_JUMP#*@} == *:* ]] && port=${SSH_JUMP##*:}
-  for c in $(docker ps -q --filter label=khaos.node=controller); do
-    ports=$(docker inspect -f '{{with index .HostConfig.PortBindings "22/tcp"}}{{range .}}{{.HostPort}} {{end}}{{end}}' "$c")
-    if [[ " $ports" == *" $port "* ]]; then
-      n=$(docker inspect -f '{{.Name}}' "$c"); n=${n#/}
-      pub=$NODES_DIR/$n/hostkeys/ssh_host_ed25519_key.pub
-      if [[ -f $pub ]]; then cut -d' ' -f1,2 "$pub"; fi
-      return 0
-    fi
-  done
+# client_jump — the jump host for this client: -J, else KHAOS_JUMP outside khaos
+# (a controller reaches nodes and managers directly; a host goes through the tunnel)
+client_jump() {
+  if [[ -n $REMOTE_JUMP ]]; then echo "$REMOTE_JUMP"; return; fi
+  [[ -n ${KHAOS_JUMP:-} && -z ${KHAOS_HOST:-} ]] || return 0
+  if on_host; then return 0; fi
+  echo "$KHAOS_JUMP"
+}
+valid_jump() {   # [user@]host[:port] — it ends up in ~/.ssh/config, so nothing else
+  [[ $1 =~ ^([a-z_][a-z0-9_.-]{0,31}@)?[A-Za-z0-9]([A-Za-z0-9.-]{0,252})(:[0-9]{1,5})?$ ]] \
+    || die "jump host must be [user@]host[:port], got '$1'"
 }
 
 cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-config)
@@ -535,7 +540,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
 
   if [[ $machine == 1 ]]; then
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
-      "user=$user" "hostkey=$hostkey" "jump=$SSH_JUMP" "pubport=$pubport" "jumpkey=$(jump_hostkey)"
+      "user=$user" "hostkey=$hostkey" "pubport=$pubport"
     return
   fi
 
@@ -557,7 +562,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   fi
   echo
   echo "# ~/.ssh/config  (--ssh-config on 'node add' writes both):"
-  ssh_snippet "$role" "$short" "$fqdn" "$user" "$SSH_JUMP" "$pubport"
+  ssh_snippet "$role" "$short" "$fqdn" "$user" "$(client_jump)" "$pubport"
 }
 
 cmd_list() {
@@ -1016,7 +1021,8 @@ remote_run() {
 
   local ssh_opts=(-T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
   [[ -n $REMOTE_ID ]]   && ssh_opts+=(-i "$REMOTE_ID")
-  [[ -n $REMOTE_JUMP ]] && ssh_opts+=(-J "$REMOTE_JUMP")
+  local jump; jump=$(client_jump)
+  [[ -n $jump ]] && ssh_opts+=(-J "$jump")
 
   local ids id target rc=0
   # sudo drops SSH_AUTH_SOCK, so ssh (as root) can't use the invoking user's agent and
@@ -1109,8 +1115,7 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
     [[ -n ${f[fqdn]:-} ]] || die "no details for $name from host $host"
     [[ -n ${f[hostkey]:-} ]] || die "$name has no host key yet — check 'docker logs $name' on host $host"
     host=${f[host]}
-    # a controller reaches nodes directly; elsewhere use the host's SSH_JUMP
-    if [[ -z ${KHAOS_HOST:-} ]]; then jump=${f[jump]}; fi
+    jump=$(client_jump)
   fi
 
   local dir
@@ -1139,15 +1144,12 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
     } >>"$cfg"
     log "$cfg: added Host ${f[short]}${jump:+ (ProxyJump $jump)}"
     log "$kh: ${f[hostkey]%% *} key for $names"
-    # the bastion's key too (SSH_JUMP): a recreated bastion otherwise fails the jump with
-    # "Host key verification failed". Not part of the block — other entries use it too.
-    if [[ -n ${f[jump]:-} && -n ${f[jumpkey]:-} ]]; then
-      local jn; jn=$(jump_name "${f[jump]}")
-      kh_forget "$kh" "$jn"
-      echo "$jn ${f[jumpkey]}" >>"$kh"
-      log "$kh: ${f[jumpkey]%% *} key for the bastion $jn"
-    elif [[ -n $jump ]]; then
-      warn "the key of jump host $jump isn't known here — ssh asks for it on first use (if it changed: ssh-keygen -R '$(jump_name "$jump")')"
+    # the bastion's key can't come from the target host (the bastion is usually on
+    # another one): ssh asks for it on first use — which non-interactive tools can't answer
+    if [[ -n $jump ]] && ! ssh-keygen -F "$(jump_name "$jump")" -f "$kh" >/dev/null 2>&1; then
+      local hint="ssh $jump"
+      [[ ${jump#*@} == *:* ]] && hint="ssh -p ${jump##*:} ${jump%:*}"
+      warn "the key of jump host $jump isn't in $kh yet — connect once by hand ($hint) to accept it"
     fi
   else
     # names it might have without a block (e.g. pasted by hand)
@@ -1306,6 +1308,8 @@ while (( $# )); do
 done
 cmd=${1:-}; (( $# )) && shift
 [[ -n $cmd ]] || usage
+[[ -z $REMOTE_JUMP ]] || valid_jump "$REMOTE_JUMP"
+[[ -z ${KHAOS_JUMP:-} ]] || valid_jump "$KHAOS_JUMP"
 
 # node commands: 'node SUB ...', also on the way to the node manager. From here on $cmd
 # is SUB; the dispatch below never sees a bare 'add', 'list', ... from the command line.

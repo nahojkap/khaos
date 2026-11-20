@@ -55,6 +55,13 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec nodemgr sh -c '! command -v hc && ! command -v herdr-core'
 	@echo "--- refused: managing a controller through the node manager"
 	-docker exec -u admin ctl khaos-nodes node remove ctl
+	@echo "--- from outside (this container, not root): KHAOS_JUMP through ctl, for -H and --ssh-config"
+	ssh-keygen -R 10.21.1.10 >/dev/null 2>&1 || true
+	ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes admin@10.21.1.10 true
+	KHAOS_JUMP=admin@10.21.1.10 ./khaos-nodes.sh -H 1 node add out --key-file $(KEY).pub --ssh-config
+	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.10$$'
+	ssh -o BatchMode=yes out.h1 hostname
+	KHAOS_JUMP=admin@10.21.1.10 ./khaos-nodes.sh -H 1 node remove out --purge --ssh-config
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"

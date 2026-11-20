@@ -57,4 +57,4 @@ NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets
 PROXY_MODE=allowlist                # edge proxy: allowlist (only listed domains) or open
 SYNC_INTERVAL=30                    # seconds between proxy-domain syncs with the other hosts
 TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"    # public resolvers for a Tailscale gateway with direct internet
-SSH_JUMP=""                         # e.g. admin@host1.example.com:2222 — shown in the printed ssh config
+# (the jump host for outside access is set where you connect from: KHAOS_JUMP or -J)

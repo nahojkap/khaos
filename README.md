@@ -317,6 +317,23 @@ flowchart LR
   khaos-nodes -H 1,2 node list
   ```
 
+**One bastion for everything from outside.** Through the tunnel, a controller on one
+host reaches every host's nodes and node managers (CoreDNS forwards every peer's names,
+and `CTRL_TO_KHAOS` allows any host's controllers). So pick one bastion controller, the
+one your gateway (or published port) leads to, and set it once where you connect from:
+
+```bash
+export KHAOS_JUMP=admin@10.21.1.10        # e.g. in your laptop's shell profile
+khaos-nodes.sh -H 2 node list             # reaches host 2's manager through it
+khaos-nodes.sh -H 2 node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
+ssh web.h2                                # its entry jumps through the same bastion
+```
+
+`-J` overrides it for one command. Inside khaos it's ignored: controllers reach nodes
+directly, and hosts reach node managers through the tunnel. Requirement: the bastion's
+host has a working tunnel to every other host; if it's down, nothing is reachable from
+outside (see [ADR 0002](docs/adr/0002-one-bastion-client-side-jump.md)).
+
 ---
 
 ## Repository layout
@@ -572,7 +589,6 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `PROXY_MODE` | `allowlist` | edge proxy: `allowlist` or `open`; private ranges are always blocked |
 | `TS_GATEWAY_DNS` | `1.1.1.1 9.9.9.9` | public DNS for a Tailscale gateway with direct internet |
 | `TS_AUTHKEY` | — | default Tailscale auth key for `--tailscale` (keep the file root-only) |
-| `SSH_JUMP` | — | jump host shown in the ssh config `node info` prints |
 
 ## Command reference
 
@@ -596,7 +612,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `node keys NAME` | replace (`--append`, `--clear`) authorized keys, live |
 | `node remove NAME [--purge] [--ssh-config]` | remove a node, optionally with its keys and host key |
 | `node info NAME` / `node list` | details, known_hosts line, ssh config / all nodes |
-| `--ssh-config` on `node add`, `node remove`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs), plus the bastion's key when `SSH_JUMP` is set (no jump from a controller). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
+| `--ssh-config` on `node add`, `node remove`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP` (none in a controller or on a host). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
 | `manager start` / `manager stop` | the node manager (host only) |
 | `manager logs [N]` | the node manager's audit log: every node and proxy command, the host's own too (host only; also in `docker logs nodemgr`) |
 | `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |
@@ -609,8 +625,8 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 recreated (`node remove --purge` gives it a new host key) and `~/.ssh/known_hosts` still has
 the old one. The jump runs as its own ssh, so `-o` options on your command line don't
 reach it. Drop the old key: `ssh-keygen -R <controller IP>`, or
-`ssh-keygen -R '[host]:2222'` for a bastion (`--ssh-config` on `node add` writes the
-bastion's current key when `SSH_JUMP` is set). `node add --replace` keeps a node's host key.
+`ssh-keygen -R '[host]:2222'` for a bastion, then connect to it once by hand to accept
+the new key. `node add --replace` keeps a node's host key.
 
 Key options: `--key "ssh-ed25519 …"`, `--key-file FILE`, `--github USER` and
 `--from CIDR`; all except `--from` can be repeated. Run either script without arguments
