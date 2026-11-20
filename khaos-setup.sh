@@ -794,7 +794,9 @@ run_test() {
     check "this host -> host $id khaos DNS"        1 timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/53"' _ "$KHAOS_PREFIX.$id.2"
   done
   log "result: $pass passed, $fail failed"
-  (( fail == 0 ))
+  # 'return', not a failing test: set -e would exit right here, skipping the RETURN trap
+  # that removes the test containers
+  [[ $fail == 0 ]] || return 1
 }
 
 # -------------------------------------------------------------------- peers --

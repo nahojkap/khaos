@@ -223,6 +223,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  echo "$$out" | grep -q 'FAIL.*exactly one controller, ctl (found: ctl khaos-fake)' && \
 	  echo "$$out" | grep -q 'FAIL.*ctl is running (exited)' && \
 	  echo "$$out" | grep -q 'FAIL.*nothing else on the controller network (found: khaos-fake)'
+	@echo "    (and it cleaned up its test containers anyway)"
+	[ -z "$$(docker ps -aq --filter name=khaos-t-)" ]
 	for i in $$(seq 1 20); do ssh -o BatchMode=yes -o ConnectTimeout=2 admin@10.21.1.3 true 2>/dev/null && break; sleep 1; done
 	@echo "--- refused: a remote client (TS_MODE=remote) on a khaos host's network"
 	out=$$(docker run --rm --network khaos-controller -e TS_MODE=remote khaos-controller 2>&1); rc=$$?; \
