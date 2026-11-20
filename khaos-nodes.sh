@@ -11,7 +11,7 @@
 #                  the default is its own host (KHAOS_HOST, set when it was created).
 #   -H ID[,ID]     the host(s) with these HOST_IDs, through their node manager
 #                  (nodemgr.ctl.h<ID>.khaos.internal) over SSH — from any controller, any
-#                  host, or a remote controller via Tailscale. On a host (as root) it goes to
+#                  host, or a remote client via Tailscale. On a host (as root) it goes to
 #                  the manager's address, 10.21.<ID>.4, as hosts don't resolve khaos names;
 #                  sudo drops your SSH agent: use 'sudo --preserve-env=SSH_AUTH_SOCK', or -i.
 #                  -H with this host's own ID uses 'docker exec' when possible. Several IDs
@@ -55,9 +55,8 @@
 #                                    Refused while anything else is on the controller network.
 #   controller remove [--purge]      remove it (to tear the host down)
 #
-#   manager start [key options] [--ip IP]
-#                                    run the node manager (nodemgr, controller network,
-#                                    default IP .4) so controllers anywhere can manage this
+#   manager start [key options]      run the node manager (nodemgr, controller network,
+#                                    always at .4) so controllers anywhere can manage this
 #                                    host's KHAOS nodes with 'khaos-nodes.sh -H <this ID>'.
 #                                    The keys are those allowed to do that; change them
 #                                    later with: node keys nodemgr ...  (host only)
@@ -744,14 +743,10 @@ manager_start() {
       --key-file) [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
       --github)   fetch_github_keys "${2:?}"; shift 2 ;;
       --from)     from=${2:?}; shift 2 ;;
-      --ip)       ip=${2:?}; shift 2 ;;
       --image)    image=${2:?}; shift 2 ;;
       *)          die "unknown option '$1'" ;;
     esac
   done
-  local re="^${CTRL_PREFIX//./\\.}\\.${HOST_ID}\\.([0-9]+)$"
-  [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
-    || die "--ip must be $CTRL_PREFIX.$HOST_ID.3 - $CTRL_PREFIX.$HOST_ID.127"
   [[ -f $CONF ]] || die "the manager needs $CONF (it runs khaos-nodes.sh with this host's settings)"
   docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
   docker image inspect "$image" >/dev/null 2>&1 \
@@ -774,8 +769,6 @@ manager_start() {
   mkdir -p "$NODES_DIR/$MGR/hostkeys"; chmod 700 "$NODES_DIR/$MGR/hostkeys"
   mkdir -p "$STATE_DIR/sync"; touch "$STATE_DIR/sync/authorized_keys"
   chmod 755 "$STATE_DIR/sync"; chmod 644 "$STATE_DIR/sync/authorized_keys"
-  [[ $ip == "$(mgr_ip "$HOST_ID")" ]] \
-    || warn "other hosts look for the node manager at $(mgr_ip "$HOST_ID") (proxy sync, khaos-nodes.sh -H on a host) — keep the default IP"
 
   log "starting node manager at $ip"
   docker run -d --name "$MGR" --hostname "$MGR" --restart unless-stopped \
@@ -817,7 +810,7 @@ cmd_manager() {
       [[ -z ${1:-} || $1 =~ ^[0-9]{1,5}$ ]] || die "usage: $0 manager logs [N]"
       [[ -f $STATE_DIR/khaos-nodemgr.log ]] || die "no audit log yet ($STATE_DIR/khaos-nodemgr.log)"
       tail -n "${1:-50}" "$STATE_DIR/khaos-nodemgr.log" ;;
-    *) die "usage: $0 manager start [key options] [--ip IP] [--image IMG]  |  $0 manager stop  |  $0 manager logs [N]" ;;
+    *) die "usage: $0 manager start [key options] [--image IMG]  |  $0 manager stop  |  $0 manager logs [N]" ;;
   esac
 }
 

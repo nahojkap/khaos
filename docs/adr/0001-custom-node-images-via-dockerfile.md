@@ -15,7 +15,7 @@ practice, then, only images built `FROM khaos-node` work:
 - Any other image (e.g. `--image nginx`) starts without sshd. `cmd_add` waits for a host
   key, warns, and leaves a node nobody can log into.
 - The check that keeps controller images off khaos (`khaos-nodes.sh`, `cmd_add`:
-  `$image == "$NODE_CTRL_IMAGE" || $image == "$NODE_MGR_IMAGE"`) compares names as
+  `$image == "$CONTROLLER_IMAGE" || $image == "$NODE_MGR_IMAGE"`) compares names as
   strings. `--image khaos-controller` (no tag) or an image ID gets past it, and
   `nodemgr-run` lets remote callers pass `--image`. Other defences still hold
   (`ts-entrypoint.sh` refuses `TS_MODE=gateway` on khaos, and the firewall blocks
@@ -58,7 +58,7 @@ After the build, and for **every** `--image`, not only built ones:
 1. The image's `RootFS.Layers` must start with the layers of `NODE_IMAGE` (from
    `khaos.conf`, default `khaos-node:latest`), so it really is `FROM` the configured
    base.
-2. Its layers must **not** start with the layers of `NODE_CTRL_IMAGE` or
+2. Its layers must **not** start with the layers of `CONTROLLER_IMAGE` or
    `NODE_MGR_IMAGE`. Both contain khaos-node's layers too, so check 1 alone isn't
    enough. This applies only to khaos nodes; controllers keep using the controller
    image.
@@ -113,7 +113,7 @@ them explicitly:
   change. This is the same as for any derived image today.
 - A bad `NODE_IMAGE` setting (e.g. pointing at the controller image) would weaken
   check 1. `node add` should refuse to run if `NODE_IMAGE`'s layers start with
-  `NODE_CTRL_IMAGE`'s or `NODE_MGR_IMAGE`'s layers.
+  `CONTROLLER_IMAGE`'s or `NODE_MGR_IMAGE`'s layers.
 
 ## Implementation plan
 

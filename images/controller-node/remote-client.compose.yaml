@@ -1,11 +1,13 @@
-# A REMOTE controller: runs on any machine with Docker (another site, a laptop),
-# joins your tailnet and reaches the khaos controller networks through the
-# gateways. From here you reach khaos by hopping through a controller on that host:
+# A REMOTE CLIENT: runs on any machine with Docker (another site, a laptop) — never on a
+# khaos host (it refuses to start on a khaos host's networks; there, Tailscale is the
+# host's controller, ctl, with CONTROLLER_TAILSCALE=1). It joins your tailnet and reaches
+# the controller networks through the gateways. It isn't a controller: it reaches khaos
+# by hopping through a host's controller, ctl.h<ID>:
 #
-#   docker exec -it remote-ctl bash
-#   ssh -J admin@gw.ctl.h1.khaos.internal admin@web.h1.khaos.internal
+#   docker exec -it remote-client bash
+#   ssh -J admin@ctl.h1.khaos.internal admin@web.h1.khaos.internal
 #
-# and manage khaos nodes on any host through its node manager:
+# and manages khaos nodes on any host through its node manager:
 #   khaos-nodes -H 1,2 node list
 #   khaos-nodes -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
 #
@@ -14,13 +16,13 @@
 #   - DNS > split DNS: khaos.internal -> 10.21.<ID>.2 (one host's CoreDNS is enough;
 #     it forwards other hosts' names through the tunnel)
 #
-# Usage:  TS_AUTHKEY=tskey-... SSH_AUTHORIZED_KEYS="ssh-ed25519 ..." docker compose -f remote-controller.compose.yaml up -d
+# Usage:  TS_AUTHKEY=tskey-... SSH_AUTHORIZED_KEYS="ssh-ed25519 ..." docker compose -f remote-client.compose.yaml up -d
 
 services:
-  remote-ctl:
+  remote-client:
     image: khaos-controller:latest
-    container_name: remote-ctl
-    hostname: remote-ctl
+    container_name: remote-client
+    hostname: remote-client
     restart: unless-stopped
     cap_add: [NET_ADMIN, NET_RAW]
     devices: ["/dev/net/tun:/dev/net/tun"]

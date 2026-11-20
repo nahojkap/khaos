@@ -4,7 +4,8 @@
 # Unique per machine, 1-254. Leave it empty and 'khaos-setup.sh up' asks for it and fills
 # it in here. This host gets:
 #   khaos       10.20.<HOST_ID>.0/24   DNS 10.20.<HOST_ID>.2   names <name>.h<HOST_ID>.khaos.internal
-#   controller  10.21.<HOST_ID>.0/24   DNS 10.21.<HOST_ID>.2   names <name>.ctl.h<HOST_ID>.khaos.internal
+#   controller  10.21.<HOST_ID>.0/24   DNS 10.21.<HOST_ID>.2   the controller ctl at .3 (ctl.h<HOST_ID>.khaos.internal),
+#                                                           the node manager at .4 (nodemgr.ctl.h<HOST_ID>.khaos.internal)
 HOST_ID=
 
 # Rule format "proto:ip:port"; empty ip = whole target network, empty port = any port.

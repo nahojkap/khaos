@@ -18,7 +18,12 @@ DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile ima
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
 
-lint: ## shellcheck all scripts, hadolint all Dockerfiles
+lint: ## shellcheck all scripts, hadolint all Dockerfiles, no names from before one controller per host
+	@echo "no stale controller names (docs/adr/0003)"
+	! grep -nE 'node add [^`|]*--(controller|tailscale|publish)|remote[- ]controller' README.md khaos.conf.example \
+	  khaos-nodes.sh images/*/*.yaml images/*/Dockerfile images/*/*.sh
+	! grep -nE 'CTRL_INTERNET|PUBLISHED_TO_CTRL|NODE_CTRL_IMAGE' khaos-nodes.sh khaos-setup.sh khaos.conf.example \
+	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh images/nodemgr/nodemgr-run
 	shellcheck -x $(SCRIPTS)
 	@for f in $(DOCKERFILES); do echo "hadolint $$f"; docker run --rm -i hadolint/hadolint < $$f || exit 1; done
 
@@ -38,6 +43,9 @@ test: up ## run khaos-setup.sh's isolation/DNS tests
 
 demo: up images ## start the node manager, then add/list/remove a khaos node through it
 	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
+	@echo "--- the node manager is always at .4 (no --ip)"
+	$(SUDO) ./khaos-nodes.sh manager start --ip 10.21.1.9 2>&1 | grep -q "unknown option '--ip'"
+	[ "$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos-controller").IPAddress}}' nodemgr)" = 10.21.1.4 ]
 	@echo "--- the controller: none before 'controller apply', then exactly one, ctl at .3"
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
 	@echo "--- refused: a khaos node before the controller exists (never khaos without its controller)"
