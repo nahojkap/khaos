@@ -14,6 +14,8 @@
       "moby" : "false"
     },
     "ghcr.io/devcontainers/features/node:1": {},
+    // gh CLI: GitHub issues as the project's tracker (auth: GH_TOKEN, see remoteEnv)
+    "ghcr.io/devcontainers/features/github-cli:1": {},
     "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
   },
 
@@ -34,6 +36,13 @@
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
     // khaos-setup.sh / khaos-nodes.sh read this instead of a khaos.conf next to them
     "CONF": "${containerWorkspaceFolder}/.devcontainer/khaos.dev.conf"
+  },
+
+  // GitHub token for gh, taken from YOUR machine's environment when VS Code attaches —
+  // never stored in the repo or the image. Fine-grained, this repo only: Issues
+  // read/write (pushing uses your forwarded SSH agent, not this token).
+  "remoteEnv": {
+    "GH_TOKEN": "${localEnv:GH_TOKEN}"
   },
 
   "postCreateCommand": "bash .devcontainer/post-create.sh",
