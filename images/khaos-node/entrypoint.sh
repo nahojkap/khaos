@@ -30,6 +30,42 @@ if ! id "$SSH_USER" >/dev/null 2>&1; then
   useradd -m -s /bin/bash "$SSH_USER"
   usermod -p '*' "$SSH_USER"     # no password, but not "locked"
 fi
+
+# own_tree DIR — give DIR and everything below it to the login user, but not other
+# mounts inside it (e.g. a volume under /workspace keeps its owner). Bind mounts from the
+# same host filesystem share its device number, so -xdev isn't enough: prune every mount
+# point below DIR instead.
+own_tree() {
+  local dir=$1 m prune=()
+  while IFS= read -r m; do
+    if [[ $m == "$dir"/* ]]; then
+      (( ${#prune[@]} )) && prune+=(-o)
+      prune+=(-path "$m")
+    fi
+  done < <(findmnt -rn -o TARGET)
+  if (( ${#prune[@]} )); then
+    find "$dir" \( "${prune[@]}" \) -prune -o -print0
+  else
+    find "$dir" -print0
+  fi | xargs -0r chown -h "$SSH_USER:"
+}
+
+# home and /workspace: khaos-nodes.sh mounts them from the host, so they survive
+# re-creation. A new (empty) home gets the skeleton files. Both belong to the login
+# user: fixed only when the top folder doesn't (new, copied in, or --user changed).
+home=$(getent passwd "$SSH_USER" | cut -d: -f6)
+if [[ -d $home && -z $(ls -A "$home") ]]; then
+  cp -a /etc/skel/. "$home"/
+  chmod 700 "$home"
+fi
+for d in "$home" /workspace; do
+  if [[ -d $d && $(stat -c %U "$d") != "$SSH_USER" ]]; then own_tree "$d"; fi
+done
+if [[ -d /workspace && -d $home && ! -e $home/workspace && ! -L $home/workspace ]]; then
+  ln -s /workspace "$home/workspace"
+  chown -h "$SSH_USER:" "$home/workspace"
+fi
+
 case "${SSH_SUDO:-}" in
   1) echo "$SSH_USER ALL=(ALL) NOPASSWD:ALL" >"/etc/sudoers.d/$SSH_USER"
      chmod 440 "/etc/sudoers.d/$SSH_USER" ;;

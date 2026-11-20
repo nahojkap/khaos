@@ -8,7 +8,7 @@ STATE := $(shell bash -c '. "$$1" && echo "$$STATE_DIR"' _ $(CONF))
 # the invoking user's key, also under sudo
 KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id_ed25519
 
-SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh \
+SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh \
               images/controller-node/ts-entrypoint.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
               .devcontainer/post-create.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
@@ -143,6 +143,18 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec -u admin ctl ssh web.h1 'mkdir -p ~/.claude ~/.copilot && test -w ~/.claude && test -w ~/.copilot'
 	docker exec ctl sh -c '! command -v claude && ! command -v copilot'
 	docker exec nodemgr sh -c '! command -v claude && ! command -v copilot'
+	@echo "--- interactive sessions start in /workspace; 'ssh node cmd' and login shells it runs stay in ~"
+	printf 'pwd; exit\n' | docker exec -i -u admin ctl ssh -tt web.h1 2>/dev/null | tr -d '\r' | grep -qx /workspace
+	[ "$$(docker exec -u admin ctl ssh web.h1 pwd)" = /home/admin ]
+	[ "$$(docker exec -u admin ctl ssh web.h1 'bash -lc pwd')" = /home/admin ]
+	docker exec -u admin ctl ssh web.h1 'test -O /workspace && [ "$$(readlink ~/workspace)" = /workspace ]'
+	docker exec ctl sh -c '! test -e /workspace' && docker exec nodemgr sh -c '! test -e /workspace'
+	@echo "--- start-up gives home and /workspace to the login user, but never mounts below them"
+	d=$$(sudo mktemp -d); sudo mkdir $$d/ws $$d/vol; sudo touch $$d/vol/f; \
+	  out=$$(docker run --rm -v $$d/ws:/workspace -v $$d/vol:/workspace/vol khaos-node \
+	    stat -c '%U %n' /workspace /workspace/vol /workspace/vol/f 2>/dev/null); \
+	  sudo rm -rf $$d; echo "$$out"; \
+	  [ "$$out" = "$$(printf 'admin /workspace\nroot /workspace/vol\nroot /workspace/vol/f')" ]
 	@echo "--- refused: the controller's name, through the node manager (DENIED in its log)"
 	before=$$($(SUDO) ./khaos-nodes.sh manager logs 99999 | wc -l); \
 	  ! docker exec -u admin ctl khaos-nodes node remove ctl --purge && \
