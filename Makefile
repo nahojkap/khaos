@@ -73,6 +73,10 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  rc=$$?; echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'sudo drops KHAOS_JUMP'
 	! sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump'
 	$(SUDO) ./khaos-nodes.sh node remove out --purge --ssh-config
+	@echo "--- a leftover SSH_JUMP in khaos.conf is silently ignored (no compatibility warning)"
+	t=$$(mktemp); { cat $(CONF); echo 'SSH_JUMP=admin@old.example'; } >$$t; \
+	  out=$$(sudo env CONF=$$t ./khaos-nodes.sh node list 2>&1); rc=$$?; rm -f $$t; \
+	  echo "$$out"; [ $$rc = 0 ] && ! echo "$$out" | grep -q SSH_JUMP
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"

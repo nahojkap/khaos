@@ -24,7 +24,7 @@
 #                  where you connect from (e.g. a laptop): every host is reached through
 #                  that one bastion (docs/adr/0002). sudo drops it: use
 #                  'sudo --preserve-env=KHAOS_JUMP', or -J.
-#   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)
+#   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)del
 #   Through a node manager only khaos nodes can be managed (no --controller, --tailscale,
 #   --publish, manager); --key-file and --github are read on this side and sent as keys.
 #
@@ -138,7 +138,6 @@ TS_AUTHKEY=""
 CTRL_INTERNET=0
 CTRL_INTERNET_IPS=()
 NODE_PROXY=""
-SSH_JUMP=""          # retired (docs/adr/0002): only read to warn that it's ignored
 EDGE_NET=khaos-edge
 EDGE_SUBNET=10.20.0.0/24
 PROXY_IMAGE=khaos-proxy:latest
@@ -153,9 +152,6 @@ KHAOS_TO_EDGE=() CTRL_TO_EDGE=() PUBLISHED_TO_CTRL=()   # read to keep khaos.con
 CONF="${CONF:-$SELF_DIR/khaos.conf}"
 # shellcheck source=/dev/null
 [[ -f "$CONF" ]] && source "$CONF"
-if [[ -n $SSH_JUMP && -z ${NODEMGR:-} ]]; then
-  warn "SSH_JUMP in $CONF is no longer used — remove it; set KHAOS_JUMP=<bastion> (or -J) where you connect from (under sudo: sudo --preserve-env=KHAOS_JUMP)"
-fi
 NODES_DIR=$STATE_DIR/nodes
 PROXY_DIR=$STATE_DIR/proxy
 PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generated)

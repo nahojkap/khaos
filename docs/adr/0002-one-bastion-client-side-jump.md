@@ -46,8 +46,9 @@ That went wrong in practice:
    `KHAOS_JUMP` and re-run, or add `ProxyJump` by hand. It no longer contains an example
    address.
 4. **`SSH_JUMP` is retired.** Hosts no longer hand out a jump; `node info --machine`
-   drops `jump=` and `jumpkey=`. If `khaos.conf` still sets it, `khaos-nodes.sh` warns
-   once that it's ignored and says to use `KHAOS_JUMP`.
+   drops `jump=` and `jumpkey=`. A leftover `SSH_JUMP` in `khaos.conf` is silently
+   ignored (amended 2026-11-20: the warning was dropped, as there's no backwards
+   compatibility to keep).
 5. **Requirement (documented):** outside access goes through one bastion controller,
    reachable from outside via a Tailscale gateway or a published port. Its host must
    have a working WireGuard tunnel to every other host.
@@ -91,7 +92,6 @@ Unchanged: a host goes to `<CTRL_PREFIX>.<id>.4` through the tunnel, with no jum
 - In a controller, `KHAOS_JUMP` is ignored.
 - As root on the host, `-H` ignores `KHAOS_JUMP`; `--ssh-config` with
   `sudo --preserve-env=KHAOS_JUMP` writes its `ProxyJump`, and plain sudo warns.
-- A `khaos.conf` with `SSH_JUMP` set warns that it's ignored.
 - Not testable here: a real second host behind the bastion. The jump path to another
   host's node is the same as `-H` from a host (verified on the real hosts) plus
   `CTRL_TO_KHAOS` across the tunnel.
