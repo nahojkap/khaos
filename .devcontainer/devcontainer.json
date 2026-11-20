@@ -1,0 +1,62 @@
+{
+  // Dev container for the khaos project.
+  //
+  // Docker-in-Docker gives this container its own Docker daemon, bridges and iptables,
+  // so `make up` / `make test` run khaos-setup.sh against THIS container — a sandbox —
+  // never against your machine's Docker or firewall.
+  "name": "khaos",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {
+      "moby" : "false"
+    },
+    "ghcr.io/devcontainers/features/node:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+
+  "remoteUser": "vscode",
+
+  // Docker-in-Docker needs a privileged container;
+  "privileged": true,
+
+  "mounts": [
+    // Claude Code login and settings survive container rebuilds (per project)
+    "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume",
+    // inner Docker's images/containers survive rebuilds too (faster `make images`)
+    "source=khaos-dind-${devcontainerId},target=/var/lib/docker,type=volume",
+    "source=khaos-history-${devcontainerId},target=/commandhistory,type=volume"
+  ],
+
+  "containerEnv": {
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    // khaos-setup.sh / khaos-nodes.sh read this instead of a khaos.conf next to them
+    "CONF": "${containerWorkspaceFolder}/.devcontainer/khaos.dev.conf"
+  },
+
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "timonwong.shellcheck",
+        "foxundermoon.shell-format",
+        "ms-azuretools.vscode-containers",
+        "exiasr.hadolint",
+        "redhat.vscode-yaml"
+      ],
+      "settings": {
+        "files.associations": {
+          "nodemgr-run": "shellscript",
+          "*.conf.example": "shellscript",
+          "khaos.dev.conf": "shellscript"
+        },
+        "shellcheck.customArgs": ["-x"],
+        "terminal.integrated.defaultProfile.linux": "bash"
+      }
+    }
+  }
+}

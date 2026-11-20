@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# nodemgr-run — the only thing an SSH login to the node manager can do.
+# Runs as root (via sudo, from sshd's ForceCommand). Reads NUL-separated arguments
+# from stdin (as sent by khaos-nodes.sh -H — never parsed by a shell), allows only
+# operations on KHAOS nodes, logs them, and hands them to khaos-nodes.sh.
+set -euo pipefail
+export NODEMGR=1     # khaos-nodes.sh: we are the node manager (sudo dropped the env)
+
+# Audit log in the host's state dir (mounted at the same path), which comes from the
+# host's khaos.conf (mounted read-only; khaos-nodes.sh reads the same file). Never from
+# the caller.
+CONF=/opt/khaos/khaos.conf
+# shellcheck source=/dev/null
+STATE_DIR=$(STATE_DIR=/etc/khaos; set +u; if [[ -f $CONF ]]; then source "$CONF" >/dev/null 2>&1 || true; fi; echo "$STATE_DIR")
+LOG=$STATE_DIR/khaos-nodemgr.log
+SYNC_KEYS=/etc/ssh/sync_keys/authorized_keys
+
+# The host's own khaos-nodes.sh comes in with 'docker exec' (root on the host already)
+# and says who ran it in KHAOS_CALLER. Over SSH, sshd always sets SSH_CLIENT and sudo
+# drops everything but SSH_CLIENT/SSH_USER_AUTH — so an SSH caller can't pose as the host.
+local_caller=""
+if [[ -z ${SSH_CLIENT:-} && ${KHAOS_CALLER:-} =~ ^host:[A-Za-z0-9._-]{1,64}$ ]]; then
+  local_caller=$KHAOS_CALLER
+fi
+
+client() {   # "ip key-fingerprint" of the caller ("host:USER -" for the host itself)
+  if [[ -n $local_caller ]]; then echo "$local_caller -"; return; fi
+  local ip=${SSH_CLIENT:-} fp=""; ip=${ip%% *}
+  if [[ -r ${SSH_USER_AUTH:-} ]]; then
+    fp=$(awk '$1 == "publickey" {print $2, $3; exit}' "$SSH_USER_AUTH" | ssh-keygen -lf - 2>/dev/null | awk '{print $2}') || true
+  fi
+  echo "${ip:-?} ${fp:-?}"
+}
+audit() {   # to $LOG, and to the container's log ('docker logs nodemgr') via PID 1
+  local line; line="$(date -Is) $(client) $*"
+  { printf '%s\n' "$line" >>"$LOG"; } 2>/dev/null \
+    || echo "nodemgr: warning: can't write the audit log $LOG" >&2
+  { printf 'nodemgr-run: %s\n' "$line" >/proc/1/fd/2; } 2>/dev/null || true
+}
+audit_cmd() {   # the command, with secrets blanked out
+  local a prev="" out=()
+  for a in "${args[@]}"; do
+    if [[ $prev == --ts-authkey ]]; then out+=("<redacted>"); else out+=("$a"); fi
+    prev=$a
+  done
+  audit "$(printf '%q ' "${out[@]}" | cut -c1-600)"
+}
+deny()  { echo "nodemgr: $*" >&2; audit "DENIED: $*"; exit 2; }
+
+args=()
+mapfile -d '' -t args || true
+(( ${#args[@]} )) || deny "no command — use khaos-nodes.sh -H <id>"
+(( ${#args[@]} <= 200 )) || deny "too many arguments"
+
+cmd=${args[0]}
+
+# Another host's node manager, logging in with its sync key, may only read the
+# proxy domain list — nothing else.
+caller_key=""
+if [[ -r ${SSH_USER_AUTH:-} ]]; then
+  caller_key=$(awk '$1 == "publickey" {print $3; exit}' "$SSH_USER_AUTH")
+fi
+if [[ -n $caller_key && -r $SYNC_KEYS ]] && awk -v k="$caller_key" '$3 == k {f=1} END {exit !f}' "$SYNC_KEYS"; then
+  [[ ${#args[@]} == 2 && $cmd == proxy && ${args[1]} == state ]] \
+    || deny "sync keys may only read the proxy domain list"
+  exec /opt/khaos/khaos-nodes.sh proxy state
+fi
+
+# node commands: node SUB [NAME] [options]
+sub=""
+if [[ $cmd == node ]]; then
+  sub=${args[1]:-}
+  [[ $sub =~ ^(add|remove|keys|info|list)$ ]] || deny "node: add, remove, keys, info or list"
+fi
+
+# the host itself: every node and proxy command (controllers, gateways, the proxy too);
+# the manager itself only with 'khaos-nodes.sh manager ...', which never comes here
+if [[ -n $local_caller ]]; then
+  case $cmd in
+    node|proxy) ;;
+    *) deny "'$cmd' is not a node-manager command" ;;
+  esac
+  [[ $sub != add || ${args[2]:-} != nodemgr ]] || deny "the node manager is started with 'khaos-nodes.sh manager start'"
+  [[ $sub != remove || ${args[2]:-} != nodemgr ]] || deny "the node manager is stopped with 'khaos-nodes.sh manager stop'"
+  audit_cmd
+  exec /opt/khaos/khaos-nodes.sh "${args[@]}"
+fi
+
+[[ -n ${SSH_CLIENT:-} ]] || deny "not called over SSH or by the host's khaos-nodes.sh"
+
+case $cmd in
+  node) ;;
+  proxy)
+    # only the domain allow-list and the logs; starting/stopping the proxy is host-only
+    case ${args[1]:-} in
+      domains) [[ ${args[2]:-list} =~ ^(list|add|remove)$ ]] || deny "proxy domains: list, add or remove" ;;
+      sync)    [[ ${#args[@]} == 2 ]] || deny "proxy sync takes no arguments" ;;
+      state)   [[ ${#args[@]} == 2 ]] || deny "proxy state takes no arguments" ;;
+      logs)    [[ -z ${args[2]:-} || ${args[2]} =~ ^[0-9]{1,5}$ ]] || deny "proxy logs [N]" ;;
+      *)       deny "'proxy ${args[1]:-}' is not allowed remotely (proxy domains ..., sync, logs)" ;;
+    esac
+    audit_cmd
+    exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
+  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, proxy domains, proxy logs)" ;;
+esac
+
+for a in "${args[@]:2}"; do
+  [[ $a == -- ]] && break
+  case $a in
+    --controller|--tailscale|--ts-*|--publish)
+      deny "$a: only khaos nodes can be managed remotely" ;;
+    --key-file|--github)
+      deny "$a must be resolved on the client — use khaos-nodes.sh -H <id>" ;;
+  esac
+done
+
+if [[ $sub != list ]]; then
+  name=${args[2]:-}
+  [[ -n $name && $name != -* ]] || deny "missing node name"
+  [[ $name != nodemgr ]] || deny "the node manager can only be changed on its host"
+  role=$(docker container inspect -f '{{index .Config.Labels "khaos.node"}}' "$name" 2>/dev/null || true)
+  if [[ -n $role && $role != khaos ]]; then
+    deny "$name is a $role node — only khaos nodes can be managed remotely"
+  fi
+fi
+
+audit_cmd
+exec /opt/khaos/khaos-nodes.sh "${args[@]}"

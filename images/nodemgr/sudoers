@@ -1,0 +1,2 @@
+Defaults!/usr/local/bin/nodemgr-run env_keep += "SSH_CLIENT SSH_USER_AUTH"
+nodemgr ALL=(root) NOPASSWD: /usr/local/bin/nodemgr-run

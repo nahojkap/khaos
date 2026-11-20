@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# khaos-controller entrypoint: start Tailscale, then hand over to the khaos-node
+# entrypoint (sshd + CMD). Tailscale only ever links CONTROLLERS — khaos is never
+# advertised or forwarded to; remote controllers reach khaos by hopping through a
+# local controller (ssh -J), so CTRL_TO_KHAOS still decides everything.
+#
+# Modes (TS_MODE):
+#   off      (default) a plain controller — no Tailscale
+#   gateway  runs on a khaos host's controller network. Advertises that
+#            controller subnet to the tailnet so remote controllers can reach it.
+#   remote   runs anywhere else (a remote site, a laptop's Docker). Joins the tailnet,
+#            accepts the gateways' routes and uses tailnet DNS, so it can reach the
+#            controller networks — it is the "remote controller".
+#
+# Env:
+#   TS_AUTHKEY / TS_AUTHKEY_FILE  auth key for the first login; without one, a login URL
+#                      is printed in 'docker logs'. Not needed once logged in (state persists).
+#   TS_HOSTNAME        tailnet machine name (default: container hostname)
+#   TS_ROUTES          gateway: controller subnets to advertise, comma-separated
+#                      (default: this host's, from KHAOS_HOST). Must be inside CTRL_PREFIX.
+#   KHAOS_HOST, KHAOS_PREFIX (10.20), CTRL_PREFIX (10.21)
+#   TS_SSH             1 = also enable Tailscale SSH (tailnet ACLs instead of SSH keys)
+#   TS_USERSPACE       auto (default: kernel networking if /dev/net/tun exists), 1, 0
+#   TS_EXTRA_ARGS      extra 'tailscale up' flags, e.g. "--advertise-tags=tag:khaos-gw"
+#   HTTPS_PROXY        if set, Tailscale reaches its servers through it (relayed via DERP)
+set -euo pipefail
+
+log()  { printf '[tailscale] %s\n' "$*"; }
+warn() { printf '[tailscale] !! %s\n' "$*" >&2; }
+die()  { printf '[tailscale] xx %s\n' "$*" >&2; exit 1; }
+
+MODE=${TS_MODE:-off}
+KHAOS_PREFIX=${KHAOS_PREFIX:-10.20}
+CTRL_PREFIX=${CTRL_PREFIX:-10.21}
+STATE=${TS_STATE_DIR:-/var/lib/tailscale}
+SOCK=/var/run/tailscale/tailscaled.sock
+
+# plain controller: no Tailscale at all
+if [[ $MODE == off ]]; then exec /usr/local/bin/entrypoint.sh "$@"; fi
+[[ $MODE == gateway || $MODE == remote ]] || die "TS_MODE must be off, gateway or remote"
+
+# --- a gateway must sit on the controller network only, never on khaos
+if [[ $MODE == gateway ]]; then
+  addrs=$(ip -4 -o addr show scope global | awk '{print $4}')
+  if grep -q "^${KHAOS_PREFIX//./\\.}\." <<<"$addrs"; then
+    die "attached to a khaos network ($KHAOS_PREFIX.x.x) — Tailscale only runs on controllers. Refusing to start."
+  fi
+  grep -q "^${CTRL_PREFIX//./\\.}\." <<<"$addrs" \
+    || warn "no controller address ($CTRL_PREFIX.x.x) found — is this on the controller network?"
+fi
+
+mkdir -p "$STATE" /var/run/tailscale
+chmod 700 "$STATE"
+
+# --- kernel or userspace networking
+userspace=${TS_USERSPACE:-auto}
+if [[ $userspace == auto ]]; then
+  if [[ -c /dev/net/tun ]]; then userspace=0; else userspace=1; fi
+fi
+targs=(--state="$STATE/tailscaled.state" --statedir="$STATE" --socket="$SOCK")
+if [[ $userspace == 1 ]]; then
+  targs+=(--tun=userspace-networking)
+  log "userspace networking (no /dev/net/tun)"
+  [[ $MODE == remote ]] && warn "remote mode without /dev/net/tun: tools here can't reach controller IPs directly"
+fi
+
+# --- routes (gateway): controller subnets only
+up_args=(--reset --hostname="${TS_HOSTNAME:-$(hostname)}")
+if [[ $MODE == gateway ]]; then
+  if [[ -z ${TS_ROUTES+x} ]]; then
+    [[ -n ${KHAOS_HOST:-} ]] || die "set KHAOS_HOST (or TS_ROUTES) so the gateway knows its controller subnet"
+    TS_ROUTES="$CTRL_PREFIX.$KHAOS_HOST.0/24"
+  fi
+  for r in ${TS_ROUTES//,/ }; do
+    [[ $r =~ ^${CTRL_PREFIX//./\\.}\.[0-9]+\.[0-9]+/([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 16 )) \
+      || die "TS_ROUTES: '$r' is not inside the controller range $CTRL_PREFIX.0.0/16 — only controller subnets may be advertised"
+  done
+  [[ -n $TS_ROUTES ]] || die "TS_ROUTES is empty — a gateway with nothing to advertise is pointless"
+  [[ $userspace == 1 || $(cat /proc/sys/net/ipv4/ip_forward) == 1 ]] \
+    || die "net.ipv4.ip_forward=0 — run with --sysctl net.ipv4.ip_forward=1"
+  up_args+=(--advertise-routes="$TS_ROUTES"
+            --accept-routes=false   # don't let other tailnet routes override our own networks
+            --accept-dns=false)     # keep using CoreDNS here
+
+  # belt and braces: from the tailnet, only this container and the advertised
+  # controller subnets are reachable — anything else (khaos, edge, LAN) is dropped
+  if [[ $userspace == 0 ]]; then
+    iptables -t raw -N KHAOS-TS 2>/dev/null || iptables -t raw -F KHAOS-TS
+    iptables -t raw -A KHAOS-TS -m addrtype --dst-type LOCAL -j RETURN
+    for r in ${TS_ROUTES//,/ }; do iptables -t raw -A KHAOS-TS -d "$r" -j RETURN; done
+    iptables -t raw -A KHAOS-TS -j DROP
+    iptables -t raw -C PREROUTING -i tailscale0 -j KHAOS-TS 2>/dev/null \
+      || iptables -t raw -A PREROUTING -i tailscale0 -j KHAOS-TS
+  fi
+else
+  up_args+=(--advertise-routes=
+            --accept-routes=true    # reach the gateways' controller subnets
+            --accept-dns=true)      # tailnet DNS, incl. split DNS for khaos.internal
+fi
+if [[ ${TS_SSH:-0} == 1 ]]; then up_args+=(--ssh); fi
+read -ra extra <<<"${TS_EXTRA_ARGS:-}"
+up_args+=("${extra[@]}")
+
+# --- tailscaled, restarted if it exits
+( while true; do
+    tailscaled "${targs[@]}" --verbose=0 || true
+    warn "tailscaled exited — restarting in 2s"; sleep 2
+  done ) &
+
+for _ in $(seq 1 30); do [[ -S $SOCK ]] && break; sleep 0.5; done
+[[ -S $SOCK ]] || warn "tailscaled socket not up yet"
+
+# --- log in (auth key only if not logged in yet)
+backend_state() { tailscale --socket="$SOCK" status --json 2>/dev/null | jq -r '.BackendState // empty'; }
+state=""
+for _ in $(seq 1 30); do
+  state=$(backend_state || true)
+  [[ -n $state && $state != NoState ]] && break
+  sleep 0.5
+done
+key=${TS_AUTHKEY:-}
+if [[ -z $key && -n ${TS_AUTHKEY_FILE:-} && -r ${TS_AUTHKEY_FILE} ]]; then key=$(<"$TS_AUTHKEY_FILE"); fi
+if [[ $state == NeedsLogin ]]; then
+  if [[ -n $key ]]; then
+    up_args+=(--authkey="$key")
+  else
+    log "not logged in and no auth key — open the login URL printed below"
+  fi
+fi
+
+# in the background, so a pending interactive login doesn't hold up sshd / the app
+( if tailscale --socket="$SOCK" up "${up_args[@]}"; then
+    log "$MODE connected as $(tailscale --socket="$SOCK" ip -4 2>/dev/null || echo '?')"
+    if [[ $MODE == gateway ]]; then
+      log "advertising $TS_ROUTES — approve it in the Tailscale admin console"
+      log "(Machines > ${TS_HOSTNAME:-$(hostname)} > Edit route settings)"
+    fi
+  else
+    warn "'tailscale up' failed — see messages above"
+  fi ) &
+
+exec /usr/local/bin/entrypoint.sh "$@"

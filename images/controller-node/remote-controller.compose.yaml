@@ -1,0 +1,38 @@
+# A REMOTE controller: runs on any machine with Docker (another site, a laptop),
+# joins your tailnet and reaches the khaos controller networks through the
+# gateways. From here you reach khaos by hopping through a controller on that host:
+#
+#   docker exec -it remote-ctl bash
+#   ssh -J admin@gw.ctl.h1.khaos.internal admin@web.h1.khaos.internal
+#
+# and manage khaos nodes on any host through its node manager:
+#   khaos-nodes -H 1,2 node list
+#   khaos-nodes -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
+#
+# Prerequisites in the Tailscale admin console:
+#   - each gateway's route (10.21.<ID>.0/24) approved
+#   - DNS > split DNS: khaos.internal -> 10.21.<ID>.2 (one host's CoreDNS is enough;
+#     it forwards other hosts' names through the tunnel)
+#
+# Usage:  TS_AUTHKEY=tskey-... SSH_AUTHORIZED_KEYS="ssh-ed25519 ..." docker compose -f remote-controller.compose.yaml up -d
+
+services:
+  remote-ctl:
+    image: khaos-controller:latest
+    container_name: remote-ctl
+    hostname: remote-ctl
+    restart: unless-stopped
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    environment:
+      TS_MODE: remote
+      TS_AUTHKEY: ${TS_AUTHKEY:-}                 # first login only; or use the URL in 'docker logs'
+      SSH_AUTHORIZED_KEYS: ${SSH_AUTHORIZED_KEYS:-}   # optional: ssh into this container too
+    volumes:
+      - ts-state:/var/lib/tailscale
+      - ssh-hostkeys:/etc/ssh/keys
+      - ./ssh:/home/admin/.ssh                     # your private key(s) for the hops, ssh config
+
+volumes:
+  ts-state:
+  ssh-hostkeys:

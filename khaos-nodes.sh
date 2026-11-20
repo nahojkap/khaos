@@ -1,0 +1,1392 @@
+#!/usr/bin/env bash
+# khaos-nodes.sh — add/remove khaos nodes (khaos-node containers) and manage their SSH access,
+# on this host or — through a host's node manager — on any host.
+#
+# Usage:  khaos-nodes.sh [-H ID[,ID...]] [-i FILE] [-J JUMP] [--via ADDR] <command> NAME [options]
+#
+# Which host handles it — always through a node manager, never directly:
+#   (no -H)        this host — run as root on a khaos host; the command goes to this
+#                  host's node manager with 'docker exec' (it must be running: only
+#                  'manager start/stop/logs' work without it). In a controller container
+#                  the default is its own host (KHAOS_HOST, set when it was created).
+#   -H ID[,ID]     the host(s) with these HOST_IDs, through their node manager
+#                  (nodemgr.ctl.h<ID>.khaos.internal) over SSH — from any controller, any
+#                  host, or a remote controller via Tailscale. On a host (as root) it goes to
+#                  the manager's address, 10.21.<ID>.4, as hosts don't resolve khaos names;
+#                  sudo drops your SSH agent: use 'sudo --preserve-env=SSH_AUTH_SOCK', or -i.
+#                  -H with this host's own ID uses 'docker exec' when possible. Several IDs
+#                  only make sense for node list/info.
+#   -i FILE        SSH identity for the node manager (default: ssh config / agent)
+#   -J JUMP        SSH jump host, if the controller network isn't directly reachable
+#   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)
+#   Through a node manager only khaos nodes can be managed (no --controller, --tailscale,
+#   --publish, manager); --key-file and --github are read on this side and sent as keys.
+#
+# Commands:
+#   node add NAME [options] [-- CMD...]
+#                                    create a node; CMD is the app to run (default: just sshd)
+#   node remove NAME [--purge]       remove a node; --purge also deletes its keys and host key
+#   --ssh-config  (node add/remove, manager start/stop) also put the node in YOUR
+#                 ~/.ssh/config and its host key in ~/.ssh/known_hosts — or take them out
+#                 again (replacing old entries for its names and IP: Docker reuses IPs).
+#                 Done where you type it; under sudo, in the invoking user's files. Jump:
+#                 none in a controller, else the host's SSH_JUMP (plus the bastion's key)
+#   node keys NAME [key options]     replace its authorized keys (live, no restart)
+#                [--append]          ...or add to them
+#                [--clear]           ...or remove them all
+#   node info NAME                   IP, DNS names, known_hosts line, ~/.ssh/config snippet
+#   node list                        nodes on this host
+#   manager start [key options] [--ip IP]
+#                                    run the node manager (nodemgr, controller network,
+#                                    default IP .4) so controllers anywhere can manage this
+#                                    host's KHAOS nodes with 'khaos-nodes.sh -H <this ID>'.
+#                                    The keys are those allowed to do that; change them
+#                                    later with: node keys nodemgr ...  (host only)
+#   manager stop                     stop it (host only)
+#   manager logs [N]                 last N lines of its audit log, $STATE_DIR/khaos-nodemgr.log
+#                                    (host only; 'docker logs nodemgr' has them too)
+#
+# Edge proxy (the only way out of khaos; it does the DNS lookups):
+#   proxy start [--mode allowlist|open] [--ip IP] [--update-nodes]
+#                                    run Squid on edge (default IP .10, mode allowlist);
+#                                    private/link-local destinations are always blocked
+#                                    (host only). Keeps khaos.conf in line: "tcp:IP:3128" in
+#                                    KHAOS_TO_EDGE / CTRL_TO_EDGE (then 'khaos-setup.sh
+#                                    apply') and NODE_PROXY=http://IP:3128 for new nodes.
+#                                    --update-nodes: give existing khaos nodes the proxy
+#                                    settings (new SSH sessions; the node's app gets them
+#                                    when it's recreated)
+#   proxy stop                       stop it (host only)
+#   proxy domains list               allowed domains (global + this host's local ones)
+#   proxy domains add [--local] DOMAIN...
+#                                    allow example.com (that host) or .example.com /
+#                                    *.example.com (it and all subdomains). Global by
+#                                    default: synced to every host's proxy; --local:
+#                                    this host only. Live, no restart.
+#   proxy domains remove [--local] DOMAIN...
+#   proxy sync                       pull the other hosts' lists now (the node manager
+#                                    also does it every SYNC_INTERVAL seconds)
+#   proxy logs [N]                   last N access-log lines
+#   'proxy domains', 'proxy sync' and 'proxy logs' also work from any controller with -H.
+#
+# Key options (node add, node keys) — at least one key is needed for a new node:
+#   --key "ssh-ed25519 AAAA... me"   a public key (repeatable)
+#   --key-file FILE                  file with one or more public keys (repeatable)
+#   --github USER                    USER's public keys from github.com (repeatable)
+#   --from CIDR[,CIDR]               only accept these keys from these addresses,
+#                                    e.g. 10.21.0.0/16 = from controller nodes only
+#
+# Other node add options:
+#   --user NAME        login user (default: admin)
+#   --no-sudo          no passwordless sudo for the login user
+#   --ip IP            pin the IP (<prefix>.<HOST_ID>.3-127; default: auto, .128 and up)
+#   --alias a,b        extra DNS names (a.h<ID>.khaos.internal, ...)
+#   --controller       put the node on the controller network instead of khaos
+#   --publish H:C      publish a port (controller nodes; on the host, C is added to
+#                      PUBLISHED_TO_CTRL in khaos.conf and applied if it isn't there)
+#   --proxy URL        HTTP(S) proxy for the node (default: NODE_PROXY from khaos.conf,
+#                      which 'proxy start' sets)
+#   --env K=V          extra environment variable (repeatable)
+#   --run-as USER      run CMD as this user instead of root
+#   --image IMG        image (default: NODE_IMAGE from khaos.conf, else khaos-node:latest)
+#   --replace          recreate an existing node, e.g. after an image update; keeps its
+#                      host key, and its keys unless new ones are given
+#
+# Tailscale gateway (controllers only — never khaos; uses the khaos-controller image):
+#   --tailscale              join the tailnet and advertise this host's CONTROLLER subnet,
+#                            so remote controllers can reach it (implies --controller).
+#                            Khaos is never advertised; remote controllers hop through a
+#                            local controller to reach it. Needs internet: with --ip it
+#                            gets it directly (on the host, the IP is added to
+#                            CTRL_INTERNET_IPS in khaos.conf and applied), without --ip
+#                            (or with --proxy) through the proxy, which is slower.
+#   --ts-authkey KEY         auth key for the first login (default: TS_AUTHKEY in khaos.conf;
+#   --ts-authkey-file FILE   without one, 'docker logs NAME' shows a login URL)
+#   --ts-routes LIST         advertise these controller subnets instead, e.g. to also cover
+#                            other hosts' controllers (must be inside CTRL_PREFIX.0.0/16)
+#   --ts-ssh                 also enable Tailscale SSH (tailnet ACLs instead of keys)
+#
+# Node data lives in /etc/khaos/nodes/<name>/ (authorized_keys/<user>, hostkeys/).
+# Settings (HOST_ID, prefixes, DNS domain) are read from khaos.conf next to this script.
+
+set -euo pipefail
+
+log()  { printf '\e[1;34m==>\e[0m %s\n' "$*"; }
+warn() { printf '\e[1;33m!!\e[0m %s\n' "$*" >&2; }
+die()  { printf '\e[1;31mxx\e[0m %s\n' "$*" >&2; exit 1; }
+
+SELF_DIR=$(dirname "$(readlink -f "$0")")
+KHAOS_SETUP=$SELF_DIR/khaos-setup.sh
+
+# defaults, overridden by khaos.conf
+HOST_ID=""           # from khaos.conf (khaos-setup.sh asks for it and saves it there)
+KHAOS_NET=khaos      KHAOS_PREFIX=10.20
+CTRL_NET=khaos-controller CTRL_PREFIX=10.21
+DNS_DOMAIN=khaos.internal
+DNS_CONTAINER=khaos-coredns
+STATE_DIR=/etc/khaos
+NODE_IMAGE=khaos-node:latest
+NODE_CTRL_IMAGE=khaos-controller:latest # default for --controller / --tailscale nodes
+NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('manager start')
+TS_AUTHKEY=""
+CTRL_INTERNET=0
+CTRL_INTERNET_IPS=()
+NODE_PROXY=""
+SSH_JUMP=""          # e.g. admin@host1.example.com:2222 — used in the printed ssh config
+EDGE_NET=khaos-edge
+EDGE_SUBNET=10.20.0.0/24
+PROXY_IMAGE=khaos-proxy:latest
+PROXY_CONTAINER=edge-proxy
+PROXY_IP=""          # default: <edge prefix>.10
+PROXY_MODE=allowlist # or open (any public destination; private ranges always blocked)
+TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"   # external resolvers for a Tailscale gateway with direct internet
+SYNC_INTERVAL=30     # seconds between proxy-domain syncs (node manager)
+WG_PEERS=()
+KHAOS_TO_EDGE=() CTRL_TO_EDGE=() PUBLISHED_TO_CTRL=()   # read to keep khaos.conf in line
+
+CONF="${CONF:-$SELF_DIR/khaos.conf}"
+# shellcheck source=/dev/null
+[[ -f "$CONF" ]] && source "$CONF"
+NODES_DIR=$STATE_DIR/nodes
+PROXY_DIR=$STATE_DIR/proxy
+PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generated)
+STATE_FILE=$PROXY_DIR/domains.state       # global list, synced between hosts
+LOCAL_FILE=$PROXY_DIR/local-domains       # this host only
+[[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
+
+# ------------------------------------------------------------------ helpers --
+need_root()  { [[ $EUID -eq 0 ]] || die "run as root"; }
+need_docker() {
+  command -v docker >/dev/null || die "docker not found"
+  docker info >/dev/null 2>&1  || die "docker daemon not reachable"
+}
+valid_name() {
+  [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || die "invalid node name '${1:-}' (lowercase letters, digits and '-')"
+}
+is_node()    { [[ -n $(docker inspect -f '{{index .Config.Labels "khaos.node"}}' "$1" 2>/dev/null) ]]; }
+label()      { docker inspect -f "{{index .Config.Labels \"$2\"}}" "$1"; }
+conf_shown() {   # khaos.conf as the admin knows it: in the manager, the host's path
+  local p=""
+  [[ -n ${NODEMGR:-} ]] && p=$(label nodemgr khaos.conf 2>/dev/null || true)
+  echo "${p:-$CONF}"
+}
+refresh_dns() {   # refresh_dns [NODE] — rewrite the DNS records; with NODE, wait until its name resolves
+  if [[ -x $KHAOS_SETUP ]]; then "$KHAOS_SETUP" hosts >/dev/null 2>&1 || true; fi
+  [[ -n ${1:-} ]] || return 0
+  [[ $(docker inspect -f '{{.State.Running}}' "$DNS_CONTAINER" 2>/dev/null) == true ]] || return 0   # DNS off
+  # CoreDNS re-reads the records every few seconds, so a node's name can take up to
+  # ~5s to appear. Wait here, so whatever runs next (ssh, the demo) can use it.
+  local node=$1 fqdn i rc
+  case $(label "$node" khaos.node) in
+    controller|manager) fqdn=$node.ctl.h$HOST_ID.$DNS_DOMAIN ;;
+    *)                  fqdn=$node.h$HOST_ID.$DNS_DOMAIN ;;
+  esac
+  for i in {1..20}; do
+    docker exec "$node" getent hosts "$fqdn" >/dev/null 2>&1 && return 0
+    rc=$?; (( rc == 126 || rc == 127 )) && return 0   # image without getent: can't check, don't wait
+    sleep 0.5
+  done
+  warn "$fqdn doesn't resolve yet — check the $DNS_CONTAINER container"
+}
+
+# --- public keys
+KEYS=()
+add_keys_from() {   # add_keys_from TEXT  — validate and collect one or more key lines
+  local line n=0
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    [[ -z $line || $line == \#* ]] && continue
+    [[ $line =~ ^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\ [A-Za-z0-9+/]+=*( .*)?$ ]] \
+      || die "not a public key: '${line:0:50}...'"
+    KEYS+=("$line"); n=$((n + 1))
+  done <<<"$1"
+  (( n > 0 )) || die "no public keys found in the given input"
+}
+fetch_github_keys() {
+  command -v curl >/dev/null || die "curl is needed for --github"
+  local keys
+  keys=$(curl -fsSL "https://github.com/$1.keys") || die "could not fetch keys for GitHub user '$1'"
+  [[ -n $keys ]] || die "GitHub user '$1' has no public keys"
+  add_keys_from "$keys"
+}
+
+write_keys() {   # write_keys NAME USER APPEND(0|1) FROM
+  local name=$1 user=$2 append=$3 from=$4
+  local dir=$NODES_DIR/$name/authorized_keys file tmp k
+  file=$dir/$user
+  mkdir -p "$dir"; chmod 755 "$STATE_DIR" "$NODES_DIR" "$NODES_DIR/$name" "$dir"
+  tmp=$(mktemp "$dir/.keys.XXXXXX")
+  {
+    if [[ $append == 1 && -f $file ]]; then cat "$file"; fi
+    for k in "${KEYS[@]}"; do
+      if [[ -n $from ]]; then printf 'from="%s" %s\n' "$from" "$k"; else printf '%s\n' "$k"; fi
+    done
+  } | awk 'NF && !seen[$0]++' >"$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$file"
+}
+
+node_no_proxy() { echo ".$DNS_DOMAIN,$KHAOS_PREFIX.0.0/16,$CTRL_PREFIX.0.0/16,localhost,127.0.0.1"; }
+
+key_count() { local f=$1; [[ -f $f ]] && grep -c . "$f" || echo 0; }
+
+# ------------------------------------------------------------------ commands --
+cmd_add() {
+  local name=${1:-}; valid_name "$name"; shift
+  local user=admin sudo=1 ip="" aliases="" controller=0 proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
+  local replace=0 from="" publish=() envs=() cmd=() proxy_set=0
+  local image_set=0 tailscale=0 ts_key=$TS_AUTHKEY ts_routes="" ts_routes_set=0 ts_ssh=0
+  while (( $# )); do
+    case $1 in
+      --tailscale)       tailscale=1; shift ;;
+      --ts-authkey)      ts_key=${2:?}; shift 2 ;;
+      --ts-authkey-file) [[ -r ${2:?} ]] || die "can't read $2"; ts_key=$(<"$2"); shift 2 ;;
+      --ts-routes)       ts_routes=${2?}; ts_routes_set=1; shift 2 ;;
+      --ts-ssh)          ts_ssh=1; shift ;;
+      --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
+      --key-file)   [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
+      --github)     fetch_github_keys "${2:?}"; shift 2 ;;
+      --from)       from=${2:?}; shift 2 ;;
+      --user)       user=${2:?}; shift 2 ;;
+      --no-sudo)    sudo=0; shift ;;
+      --ip)         ip=${2:?}; shift 2 ;;
+      --alias)      aliases=${2:?}; shift 2 ;;
+      --controller) controller=1; shift ;;
+      --publish)    publish+=(-p "${2:?}"); shift 2 ;;
+      --proxy)      proxy=${2:?}; proxy_set=1; shift 2 ;;
+      --env)        envs+=(-e "${2:?}"); shift 2 ;;
+      --run-as)     run_as=${2:?}; shift 2 ;;
+      --image)      image=${2:?}; image_set=1; shift 2 ;;
+      --replace)    replace=1; shift ;;
+      --)           shift; cmd=("$@"); break ;;
+      *)            die "unknown option '$1' (see '$0 help')" ;;
+    esac
+  done
+  [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name '$user'"
+
+  if [[ $tailscale == 0 && ( $ts_routes_set == 1 || $ts_ssh == 1 ) ]]; then
+    die "--ts-* options need --tailscale"
+  fi
+  [[ $name != nodemgr ]] || die "'nodemgr' is reserved for the node manager — use '$0 manager start'"
+  if [[ $tailscale == 1 ]]; then controller=1; fi
+  # controllers get the controller image (Tailscale off unless --tailscale)
+  if [[ $controller == 1 && $image_set == 0 ]]; then image=$NODE_CTRL_IMAGE; fi
+  if [[ $controller == 0 && ( $image == "$NODE_CTRL_IMAGE" || $image == "$NODE_MGR_IMAGE" ) ]]; then
+    die "$image is for controllers only — never run it on khaos"
+  fi
+  if [[ $tailscale == 1 ]]; then
+    if [[ $ts_routes_set == 1 ]]; then
+      local r
+      for r in ${ts_routes//,/ }; do
+        [[ $r =~ ^${CTRL_PREFIX//./\\.}\.[0-9]+\.[0-9]+/([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 16 )) \
+          || die "--ts-routes: '$r' is not a controller subnet ($CTRL_PREFIX.x.x) — khaos is never advertised"
+      done
+    fi
+    # Tailscale must reach its servers: direct (listed IP / CTRL_INTERNET) or via a proxy
+    local direct=0 cip
+    [[ $CTRL_INTERNET == 1 ]] && direct=1
+    for cip in "${CTRL_INTERNET_IPS[@]}"; do [[ -n $ip && $cip == "$ip" ]] && direct=1; done
+    if [[ $direct == 1 && $proxy_set == 0 ]]; then
+      proxy=""    # direct internet: not NODE_PROXY as well
+    elif [[ $direct == 0 ]]; then
+      if [[ -n $proxy ]]; then
+        warn "Tailscale will go through $proxy: works, but all traffic is relayed (slower)."
+        warn "For direct connections give --ip (on the host, that adds it to CTRL_INTERNET_IPS)."
+      else
+        die "--tailscale needs internet: give --ip (on the host, that adds it to CTRL_INTERNET_IPS), or --proxy"
+      fi
+    fi
+  fi
+
+  local role=khaos net=$KHAOS_NET prefix=$KHAOS_PREFIX search=("h$HOST_ID.$DNS_DOMAIN" "$DNS_DOMAIN")
+  if [[ $controller == 1 ]]; then
+    role=controller net=$CTRL_NET prefix=$CTRL_PREFIX
+    search=("ctl.h$HOST_ID.$DNS_DOMAIN" "h$HOST_ID.$DNS_DOMAIN" "$DNS_DOMAIN")
+  elif (( ${#publish[@]} )); then
+    warn "published ports on khaos nodes are blocked by the firewall — use a controller node"
+  fi
+  local dns_ip=$prefix.$HOST_ID.2
+
+  if [[ -n $ip ]]; then
+    local re="^${prefix//./\\.}\\.${HOST_ID}\\.([0-9]+)$"
+    [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
+      || die "--ip must be $prefix.$HOST_ID.3 - $prefix.$HOST_ID.127 on this host's $role network"
+  fi
+
+  docker network inspect "$net" >/dev/null 2>&1 || die "network '$net' missing — run 'khaos-setup.sh up' first"
+  docker image inspect "$image" >/dev/null 2>&1 \
+    || die "image '$image' not found — build it: docker build -t $image images/khaos-node/"
+
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    [[ $replace == 1 ]] || die "container '$name' exists — use --replace to recreate it"
+    is_node "$name" || die "'$name' exists but wasn't created by this script; not touching it"
+    local oldrole; oldrole=$(label "$name" khaos.node)
+    [[ $oldrole == "$role" ]] || die "'$name' is a $oldrole node; --replace can't turn it into a $role node"
+    log "removing existing $name"
+    docker rm -f "$name" >/dev/null
+  fi
+
+  # authorized keys: new ones, or keep the existing file (renamed if the user changed)
+  local akdir=$NODES_DIR/$name/authorized_keys
+  if (( ${#KEYS[@]} )); then
+    write_keys "$name" "$user" 0 "$from"
+    find "$akdir" -maxdepth 1 -type f ! -name "$user" ! -name '.*' -delete
+  else
+    local existing=""
+    [[ -d $akdir ]] && existing=$(find "$akdir" -maxdepth 1 -type f ! -name '.*' | head -n1)
+    [[ -n $existing ]] || die "no SSH keys given — use --key, --key-file or --github"
+    [[ -z $from ]] || warn "--from only applies to keys given in this command; existing keys unchanged"
+    [[ $(basename "$existing") == "$user" ]] || mv -f "$existing" "$akdir/$user"
+    log "keeping existing keys"
+  fi
+  mkdir -p "$NODES_DIR/$name/hostkeys"; chmod 700 "$NODES_DIR/$name/hostkeys"
+
+  local args=(-d --name "$name" --hostname "$name" --restart unless-stopped
+              --network "$net" --dns "$dns_ip"
+              --label "khaos.node=$role" --label "khaos.ssh-user=$user"
+              -e "SSH_USER=$user" -e "SSH_SUDO=$sudo"
+              -v "$NODES_DIR/$name/hostkeys:/etc/ssh/keys"
+              -v "$akdir:/etc/ssh/authorized_keys:ro")
+  local s; for s in "${search[@]}"; do args+=(--dns-search "$s"); done
+  [[ -n $ip ]]      && args+=(--ip "$ip")
+  [[ -n $aliases ]] && args+=(--label "khaos.dns=$aliases")
+  [[ -n $run_as ]]  && args+=(-e "RUN_AS=$run_as")
+  # controllers: 'khaos-nodes.sh' inside defaults to this host's node manager
+  if [[ $controller == 1 ]]; then
+    args+=(-e "KHAOS_HOST=$HOST_ID" -e "SSH_EXPORT_ENV=KHAOS_HOST")
+  fi
+  if [[ -n $proxy ]]; then
+    local np; np=$(node_no_proxy)
+    args+=(-e "HTTP_PROXY=$proxy" -e "HTTPS_PROXY=$proxy" -e "http_proxy=$proxy" -e "https_proxy=$proxy"
+           -e "NO_PROXY=$np" -e "no_proxy=$np")
+  fi
+  if [[ $tailscale == 1 ]]; then
+    # direct internet: CoreDNS first (internal names), then public resolvers — CoreDNS
+    # answers SERVFAIL for outside names, so Docker's DNS moves on to these.
+    # Via a proxy, none are needed: the proxy resolves Tailscale's hostnames itself.
+    if [[ $direct == 1 ]]; then
+      local rs
+      for rs in $TS_GATEWAY_DNS; do args+=(--dns "$rs"); done
+    fi
+    local tsdir=$NODES_DIR/$name/tailscale
+    mkdir -p "$tsdir"; chmod 700 "$tsdir"
+    args+=(--cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun
+           --sysctl net.ipv4.ip_forward=1
+           -v "$tsdir:/var/lib/tailscale"
+           --label khaos.tailscale=1
+           -e "KHAOS_PREFIX=$KHAOS_PREFIX" -e "CTRL_PREFIX=$CTRL_PREFIX"
+           -e TS_MODE=gateway -e "TS_HOSTNAME=$name-h$HOST_ID" -e "TS_SSH=$ts_ssh")
+    [[ $ts_routes_set == 1 ]] && args+=(-e "TS_ROUTES=$ts_routes")
+    if [[ -n $ts_key ]]; then
+      # stored next to the node data (root-only), not in the container's environment
+      (umask 077; printf '%s' "$ts_key" >"$NODES_DIR/$name/ts-authkey")
+      args+=(-v "$NODES_DIR/$name/ts-authkey:/run/secrets/ts-authkey:ro"
+             -e TS_AUTHKEY_FILE=/run/secrets/ts-authkey)
+    elif [[ -f $NODES_DIR/$name/ts-authkey ]]; then
+      args+=(-v "$NODES_DIR/$name/ts-authkey:/run/secrets/ts-authkey:ro"
+             -e TS_AUTHKEY_FILE=/run/secrets/ts-authkey)
+    fi
+  fi
+  args+=("${publish[@]}" "${envs[@]}")
+
+  log "starting $role node $name"
+  docker run "${args[@]}" "$image" "${cmd[@]}" >/dev/null
+
+  # wait for the host key so we can print it
+  local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub i
+  for i in $(seq 1 30); do
+    [[ -f $pub ]] && break
+    if [[ $(docker inspect -f '{{.State.Running}}' "$name") != true ]]; then
+      docker logs --tail 20 "$name" >&2 || true
+      die "$name stopped during start-up (logs above)"
+    fi
+    sleep 0.5
+  done
+  [[ -f $pub ]] || warn "host key not generated yet — check 'docker logs $name'"
+
+  refresh_dns "$name"
+  echo
+  cmd_info "$name"
+}
+
+cmd_remove() {
+  local name=${1:-}; valid_name "$name"; shift
+  local purge=0
+  while (( $# )); do
+    case $1 in
+      --purge) purge=1; shift ;;
+      *)       die "unknown option '$1'" ;;
+    esac
+  done
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    is_node "$name" || die "'$name' wasn't created by this script; not touching it"
+    log "removing $name"
+    docker rm -f "$name" >/dev/null
+  else
+    warn "no container named $name"
+  fi
+  if [[ $purge == 1 && -d $NODES_DIR/$name ]]; then
+    log "deleting $NODES_DIR/$name (keys and host key)"
+    rm -rf -- "${NODES_DIR:?}/$name"
+  fi
+  refresh_dns
+}
+
+cmd_keys() {
+  local name=${1:-}; valid_name "$name"; shift
+  local append=0 clear=0 from=""
+  while (( $# )); do
+    case $1 in
+      --key)      add_keys_from "${2:?--key needs a value}"; shift 2 ;;
+      --key-file) [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
+      --github)   fetch_github_keys "${2:?}"; shift 2 ;;
+      --from)     from=${2:?}; shift 2 ;;
+      --append)   append=1; shift ;;
+      --clear)    clear=1; shift ;;
+      *)          die "unknown option '$1'" ;;
+    esac
+  done
+
+  local user=""
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    is_node "$name" || die "'$name' wasn't created by this script"
+    user=$(label "$name" khaos.ssh-user)
+  elif [[ -d $NODES_DIR/$name/authorized_keys ]]; then
+    user=$(find "$NODES_DIR/$name/authorized_keys" -maxdepth 1 -type f ! -name '.*' -printf '%f\n' | head -n1)
+  fi
+  [[ -n $user ]] || die "unknown node '$name'"
+
+  local file=$NODES_DIR/$name/authorized_keys/$user
+  if [[ $clear == 1 ]]; then
+    (( ${#KEYS[@]} == 0 )) || die "--clear can't be combined with new keys"
+    : >"$file"; chmod 644 "$file"
+    log "$name: all keys removed for $user — nobody can log in"
+    return
+  fi
+  (( ${#KEYS[@]} )) || die "no keys given — use --key, --key-file or --github (or --clear)"
+  write_keys "$name" "$user" "$append" "$from"
+  log "$name: $(key_count "$file") key(s) for $user (active immediately)"
+}
+
+# ssh_snippet ROLE SHORT FQDN USER JUMP PUBPORT — the ~/.ssh/config entry for a node.
+# The comments say how this kind of node is reached. Never print a placeholder as a
+# real setting: ssh would try to use it.
+ssh_snippet() {
+  local role=$1 short=$2 fqdn=$3 user=$4 jump=$5 pubport=$6 from="a controller"
+  [[ $role == khaos ]] || from="another controller"
+  echo "Host $short"
+  echo "  HostName $fqdn"
+  echo "  User $user"
+  if [[ -n $pubport ]]; then
+    echo "  # $from reaches it directly. It publishes SSH on port $pubport of its host"
+    echo "  # (it's a bastion): from outside, connect to that port, no jump."
+  elif [[ -n $jump ]]; then
+    echo "  # $from reaches it directly; this jump through the bastion is for outside"
+    echo "  ProxyJump $jump"
+  else
+    echo "  # $from reaches it directly. From outside, jump through the controller"
+    echo "  # bastion: set SSH_JUMP in khaos.conf to fill in e.g."
+    echo "  # ProxyJump admin@host1.example.com:2222"
+  fi
+}
+
+jump_name() {   # USER@HOST[:PORT] -> its known_hosts name: HOST, or [HOST]:PORT
+  local hp=${1#*@} h port=22
+  h=${hp%:*}; [[ $hp == *:* ]] && port=${hp##*:}
+  if [[ $port == 22 ]]; then echo "$h"; else echo "[$h]:$port"; fi
+}
+
+jump_hostkey() {   # host key of the bastion SSH_JUMP lands on: the controller publishing its port
+  [[ -n $SSH_JUMP ]] || return 0
+  local port=22 c ports n pub
+  [[ ${SSH_JUMP#*@} == *:* ]] && port=${SSH_JUMP##*:}
+  for c in $(docker ps -q --filter label=khaos.node=controller); do
+    ports=$(docker inspect -f '{{with index .HostConfig.PortBindings "22/tcp"}}{{range .}}{{.HostPort}} {{end}}{{end}}' "$c")
+    if [[ " $ports" == *" $port "* ]]; then
+      n=$(docker inspect -f '{{.Name}}' "$c"); n=${n#/}
+      pub=$NODES_DIR/$n/hostkeys/ssh_host_ed25519_key.pub
+      if [[ -f $pub ]]; then cut -d' ' -f1,2 "$pub"; fi
+      return 0
+    fi
+  done
+}
+
+cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-config)
+  local name=${1:-} machine=0; valid_name "$name"
+  [[ ${2:-} == --machine ]] && machine=1
+  docker container inspect "$name" >/dev/null 2>&1 || die "no container named $name"
+  is_node "$name" || die "'$name' wasn't created by this script"
+
+  local role user aliases net zone ip status pubport
+  role=$(label "$name" khaos.node); user=$(label "$name" khaos.ssh-user); aliases=$(label "$name" khaos.dns)
+  if [[ $role == controller || $role == manager ]]; then net=$CTRL_NET zone=ctl.h$HOST_ID; else net=$KHAOS_NET zone=h$HOST_ID; fi
+  ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$net\"}}{{.IPAddress}}{{end}}" "$name")
+  status=$(docker inspect -f '{{.State.Status}}' "$name")
+  # SSH published on the host (a bastion): its first host port
+  pubport=$(docker inspect -f '{{with index .HostConfig.PortBindings "22/tcp"}}{{range .}}{{.HostPort}} {{end}}{{end}}' "$name")
+  pubport=${pubport%% *}
+
+  local short=$name.$zone fqdn=$name.$zone.$DNS_DOMAIN a names=""
+  for a in ${aliases//,/ }; do names+=" $a.$zone.$DNS_DOMAIN"; done
+  local keyfile=$NODES_DIR/$name/authorized_keys/$user
+  local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
+  local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
+
+  if [[ $machine == 1 ]]; then
+    printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
+      "user=$user" "hostkey=$hostkey" "jump=$SSH_JUMP" "pubport=$pubport" "jumpkey=$(jump_hostkey)"
+    return
+  fi
+
+  echo "node:      $name ($role, host $HOST_ID, $status)"
+  echo "ip:        ${ip:-?}"
+  echo "dns:       $fqdn$names"
+  echo "login:     $user  ($(key_count "$keyfile") key(s) in $keyfile)"
+  if [[ $(label "$name" khaos.tailscale) == 1 ]]; then
+    local ts_ip ts_state
+    ts_state=$(docker exec "$name" sh -c 'tailscale status --json 2>/dev/null | jq -r .BackendState' 2>/dev/null || true)
+    ts_ip=$(docker exec "$name" tailscale ip -4 2>/dev/null || true)
+    echo "tailscale: ${ts_state:-starting}${ts_ip:+, $ts_ip (machine $name-h$HOST_ID)}"
+    [[ $ts_state == NeedsLogin ]] && echo "           log in via the URL in: docker logs $name"
+  fi
+  if [[ -n $hostkey ]]; then
+    echo
+    echo "# known_hosts:"
+    echo "$short,$fqdn${ip:+,$ip} $hostkey"
+  fi
+  echo
+  echo "# ~/.ssh/config  (--ssh-config on 'node add' writes both):"
+  ssh_snippet "$role" "$short" "$fqdn" "$user" "$SSH_JUMP" "$pubport"
+}
+
+cmd_list() {
+  local c name role ips user status
+  printf '%-24s %-11s %-16s %-10s %s\n' NAME ROLE IP USER STATUS
+  for c in $(docker ps -aq --filter label=khaos.node); do
+    IFS='|' read -r name role ips user status < <(docker inspect -f \
+      '{{.Name}}|{{index .Config.Labels "khaos.node"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}|{{index .Config.Labels "khaos.ssh-user"}}|{{.State.Status}}' "$c")
+    printf '%-24s %-11s %-16s %-10s %s\n' "${name#/}" "$role" "${ips% }" "$user" "$status"
+  done
+}
+
+# ---------------------------------------------------------------- manager --
+MGR=nodemgr
+mgr_ip() { echo "$CTRL_PREFIX.$1.4"; }   # every host's node manager is at .4 (other hosts rely on it)
+
+manager_start() {
+  local ip image=$NODE_MGR_IMAGE from=""; ip=$(mgr_ip "$HOST_ID")
+  while (( $# )); do
+    case $1 in
+      --key)      add_keys_from "${2:?--key needs a value}"; shift 2 ;;
+      --key-file) [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
+      --github)   fetch_github_keys "${2:?}"; shift 2 ;;
+      --from)     from=${2:?}; shift 2 ;;
+      --ip)       ip=${2:?}; shift 2 ;;
+      --image)    image=${2:?}; shift 2 ;;
+      *)          die "unknown option '$1'" ;;
+    esac
+  done
+  local re="^${CTRL_PREFIX//./\\.}\\.${HOST_ID}\\.([0-9]+)$"
+  [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
+    || die "--ip must be $CTRL_PREFIX.$HOST_ID.3 - $CTRL_PREFIX.$HOST_ID.127"
+  [[ -f $CONF ]] || die "the manager needs $CONF (it runs khaos-nodes.sh with this host's settings)"
+  docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
+  docker image inspect "$image" >/dev/null 2>&1 \
+    || die "image '$image' not found — build it: docker build -f images/nodemgr/Dockerfile -t $image ."
+
+  if docker container inspect "$MGR" >/dev/null 2>&1; then
+    [[ $(label "$MGR" khaos.node) == manager ]] || die "a container named $MGR exists and isn't the manager"
+    log "replacing existing $MGR"
+    docker rm -f "$MGR" >/dev/null
+  fi
+
+  local akdir=$NODES_DIR/$MGR/authorized_keys
+  if (( ${#KEYS[@]} )); then
+    write_keys "$MGR" "$MGR" 0 "$from"
+  elif [[ ! -s $akdir/$MGR ]]; then
+    die "no SSH keys given — use --key, --key-file or --github (keys of the people/controllers allowed to manage nodes)"
+  else
+    log "keeping existing keys"
+  fi
+  mkdir -p "$NODES_DIR/$MGR/hostkeys"; chmod 700 "$NODES_DIR/$MGR/hostkeys"
+  mkdir -p "$STATE_DIR/sync"; touch "$STATE_DIR/sync/authorized_keys"
+  chmod 755 "$STATE_DIR/sync"; chmod 644 "$STATE_DIR/sync/authorized_keys"
+  [[ $ip == "$(mgr_ip "$HOST_ID")" ]] \
+    || warn "other hosts look for the node manager at $(mgr_ip "$HOST_ID") (proxy sync, khaos-nodes.sh -H on a host) — keep the default IP"
+
+  log "starting node manager at $ip"
+  docker run -d --name "$MGR" --hostname "$MGR" --restart unless-stopped \
+    --network "$CTRL_NET" --ip "$ip" --dns "$CTRL_PREFIX.$HOST_ID.2" \
+    --dns-search "ctl.h$HOST_ID.$DNS_DOMAIN" --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN" \
+    --label khaos.node=manager --label "khaos.ssh-user=$MGR" --label "khaos.conf=$(readlink -f "$CONF")" \
+    -e "SSH_USER=$MGR" -e SSH_SUDO=0 \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v "$STATE_DIR:$STATE_DIR" \
+    -v "$(readlink -f "$CONF"):/opt/khaos/khaos.conf:ro" \
+    -v "$NODES_DIR/$MGR/hostkeys:/etc/ssh/keys" \
+    -v "$akdir:/etc/ssh/authorized_keys:ro" \
+    -v "$STATE_DIR/sync:/etc/ssh/sync_keys:ro" \
+    -e "SYNC_INTERVAL=$SYNC_INTERVAL" \
+    "$image" >/dev/null
+
+  local pub=$NODES_DIR/$MGR/hostkeys/ssh_host_ed25519_key.pub i
+  for i in $(seq 1 30); do [[ -f $pub ]] && break; sleep 0.5; done
+  refresh_dns "$MGR"
+  echo
+  cmd_info "$MGR"
+  echo
+  log "from any controller:  khaos-nodes.sh -H $HOST_ID node list"
+}
+
+cmd_manager() {
+  local sub=${1:-}; (( $# )) && shift
+  case $sub in
+    start) manager_start "$@" ;;
+    stop)
+      if docker container inspect "$MGR" >/dev/null 2>&1; then
+        [[ $(label "$MGR" khaos.node) == manager ]] || die "$MGR isn't the node manager"
+        docker rm -f "$MGR" >/dev/null; log "node manager stopped (keys kept; 'manager start' brings it back)"
+        refresh_dns
+      else
+        warn "node manager isn't running"
+      fi ;;
+    logs)  # the audit trail of remote commands ('docker logs nodemgr' also has sshd's)
+      [[ -z ${1:-} || $1 =~ ^[0-9]{1,5}$ ]] || die "usage: $0 manager logs [N]"
+      [[ -f $STATE_DIR/khaos-nodemgr.log ]] || die "no audit log yet ($STATE_DIR/khaos-nodemgr.log)"
+      tail -n "${1:-50}" "$STATE_DIR/khaos-nodemgr.log" ;;
+    *) die "usage: $0 manager start [key options] [--ip IP] [--image IMG]  |  $0 manager stop  |  $0 manager logs [N]" ;;
+  esac
+}
+
+usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 1; }
+
+# -------------------------------------------------------------------- proxy --
+# Allowed domains are a GLOBAL list, synced between all hosts, plus an optional
+# LOCAL list per host. The global list is kept as a state file: one line per
+# domain with its latest change —  domain <TAB> add|del <TAB> time(ns) <TAB> host-id.
+# Merging two states keeps, per domain, the newest change (ties: higher host id),
+# so every host ends up with the same list whatever order updates arrive in, and
+# deletions stick. The node manager pulls the other hosts' states every
+# SYNC_INTERVAL seconds ('proxy sync' does it now). Squid reads the effective list:
+# global adds + local entries, minus entries covered by a broader .domain.
+
+proxy_running() {
+  [[ $(docker inspect -f '{{.State.Running}}' "$PROXY_CONTAINER" 2>/dev/null) == true ]]
+}
+
+proxy_reload() {   # apply the effective list to a running proxy
+  proxy_running || { log "proxy not running on this host — the list is used when it starts"; return 0; }
+  docker exec "$PROXY_CONTAINER" squid -k parse -f /etc/squid/squid.conf >/dev/null 2>&1 || return 1
+  docker exec "$PROXY_CONTAINER" squid -k reconfigure -f /etc/squid/squid.conf
+}
+
+norm_domain() {   # "*.Example.COM." -> ".example.com"; validates
+  local d=${1,,}
+  d=${d%.}
+  [[ $d == \*.* ]] && d=${d#\*}
+  [[ $d =~ ^\.?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || die "not a domain: '$1' (use example.com, or .example.com / *.example.com for subdomains too)"
+  echo "$d"
+}
+
+covers() {   # covers ENTRY DOMAIN -> does allow-list ENTRY match DOMAIN?
+  local e=$1 d=$2
+  [[ $e == "$d" ]] && return 0
+  [[ $e == .* ]] || return 1
+  [[ ${d#.} == "${e#.}" || $d == *"$e" ]]
+}
+
+now_ts() { printf '%020d' "$(date +%s%N)"; }
+
+state_merge() {   # merge state files/stdin -> newest change per domain, sorted
+  awk -F'\t' '
+    NF == 4 && $2 ~ /^(add|del)$/ && $3 ~ /^[0-9]{20}$/ && $4 ~ /^[0-9]+$/ {
+      k = $1; t = $3 ""
+      if (!(k in ts) || t > ts[k] || (t == ts[k] && $4 + 0 > org[k] + 0)) { ts[k] = t; op[k] = $2; org[k] = $4 }
+    }
+    END { for (k in ts) printf "%s\t%s\t%s\t%s\n", k, op[k], ts[k], org[k] }' "$@" | sort
+}
+
+global_domains() { state_merge "$STATE_FILE" | awk -F'\t' '$2 == "add" {print $1}'; }
+local_domains()  { grep -v '^[[:space:]]*$' "$LOCAL_FILE" || true; }
+
+minimal_cover() {   # stdin domains -> drop exact duplicates and entries covered by a broader one
+  local all=() d e keep
+  mapfile -t all < <(sort -u)
+  for d in "${all[@]}"; do
+    keep=1
+    for e in "${all[@]}"; do
+      [[ $e != "$d" ]] && covers "$e" "$d" && { keep=0; break; }
+    done
+    if [[ $keep == 1 ]]; then echo "$d"; fi
+  done
+}
+
+proxy_files() {   # create the list files
+  mkdir -p "$PROXY_DIR"; chmod 755 "$STATE_DIR" "$PROXY_DIR"
+  touch "$PROXY_LIST" "$LOCAL_FILE" "$STATE_FILE"; chmod 644 "$PROXY_LIST" "$LOCAL_FILE" "$STATE_FILE"
+}
+
+apply_lists() {   # write the effective list and reload; on failure restore and die
+  local backup_state=$1 backup_local=$2 tmp
+  tmp=$(mktemp "$PROXY_DIR/.domains.XXXXXX")
+  { global_domains; local_domains; } | minimal_cover >"$tmp"
+  chmod 644 "$tmp"
+  cmp -s "$tmp" "$PROXY_LIST" && { rm -f "$tmp"; return 0; }
+  mv -f "$tmp" "$PROXY_LIST"
+  if ! proxy_reload; then
+    warn "proxy rejected the new list — restoring the previous one"
+    cp -f "$backup_state" "$STATE_FILE"; cp -f "$backup_local" "$LOCAL_FILE"
+    { global_domains; local_domains; } | minimal_cover >"$PROXY_LIST"
+    proxy_reload || true
+    die "list not changed"
+  fi
+}
+
+lock_proxy() { exec 9>"$PROXY_DIR/.lock"; flock 9; }
+
+cmd_proxy_domains() {
+  local sub=${1:-list}; (( $# )) && shift
+  local scope=global
+  case $sub in
+    list)
+      proxy_files
+      local mode="" d e by
+      mode=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY_CONTAINER" 2>/dev/null \
+               | sed -n 's/^PROXY_MODE=//p' | head -1 || true)
+      echo "# host $HOST_ID proxy: ${mode:-?} mode$(proxy_running || echo ', not running')"
+      echo "# global = synced to all hosts, local = this host only"
+      local eff=() all=()
+      mapfile -t eff <"$PROXY_LIST"
+      { global_domains | sed 's/$/\tglobal/'; local_domains | sed 's/$/\tlocal/'; } | sort -u |
+      while IFS=$'\t' read -r d e; do
+        by=""
+        if [[ " ${eff[*]} " != *" $d "* ]]; then
+          for x in "${eff[@]}"; do covers "$x" "$d" && { by=" (covered by $x)"; break; }; done
+        fi
+        printf '%-40s %-6s%s\n' "$d" "$e" "$by"
+      done
+      return ;;
+    add|remove) ;;
+    *) die "usage: proxy domains list | add [--local] DOMAIN... | remove [--local] DOMAIN..." ;;
+  esac
+  if [[ ${1:-} == --local ]]; then scope=local; shift; fi
+  (( $# )) || die "usage: proxy domains $sub [--local] DOMAIN..."
+
+  # validate everything first, so a typo changes nothing
+  local norm=() raw d
+  for raw in "$@"; do d=$(norm_domain "$raw") || exit 1; norm+=("$d"); done
+
+  proxy_files; lock_proxy
+  local bs bl; bs=$(mktemp); bl=$(mktemp)
+  cp "$STATE_FILE" "$bs"; cp "$LOCAL_FILE" "$bl"
+  local changed=0 ts; ts=$(now_ts)
+
+  for d in "${norm[@]}"; do
+    if [[ $scope == local ]]; then
+      if [[ $sub == add ]]; then
+        if grep -qxF "$d" "$LOCAL_FILE"; then log "$d is already in the local list"
+        else echo "$d" >>"$LOCAL_FILE"; log "allowed on this host only: $d"; changed=1; fi
+      else
+        if grep -qxF "$d" "$LOCAL_FILE"; then
+          grep -vxF "$d" "$LOCAL_FILE" >"$LOCAL_FILE.tmp" || true; mv -f "$LOCAL_FILE.tmp" "$LOCAL_FILE"
+          log "removed from the local list: $d"; changed=1
+        else warn "$d isn't in the local list"; fi
+      fi
+    else
+      local cur; cur=$(state_merge "$STATE_FILE" | awk -F'\t' -v d="$d" '$1 == d {print $2}')
+      if [[ $sub == add ]]; then
+        if [[ $cur == add ]]; then log "$d is already in the global list"; continue; fi
+        printf '%s\tadd\t%s\t%s\n' "$d" "$ts" "$HOST_ID" >>"$STATE_FILE"
+        log "allowed on all hosts: $d"; changed=1
+      else
+        if [[ $cur != add ]]; then
+          if grep -qxF "$d" "$LOCAL_FILE"; then warn "$d is in the local list — use: proxy domains remove --local $d"
+          else warn "$d isn't in the global list"; fi
+          continue
+        fi
+        printf '%s\tdel\t%s\t%s\n' "$d" "$ts" "$HOST_ID" >>"$STATE_FILE"
+        log "removed from all hosts: $d"; changed=1
+      fi
+    fi
+  done
+
+  if [[ $changed == 1 ]]; then
+    state_merge "$STATE_FILE" >"$STATE_FILE.tmp"; chmod 644 "$STATE_FILE.tmp"; mv -f "$STATE_FILE.tmp" "$STATE_FILE"
+    apply_lists "$bs" "$bl"
+    log "$(grep -c . "$PROXY_LIST" || true) domain(s) in effect on host $HOST_ID"
+    [[ $scope == local ]] || log "other hosts pick this up within ${SYNC_INTERVAL}s (or now: proxy sync on them)"
+  fi
+  rm -f "$bs" "$bl"
+}
+
+cmd_proxy_state() {   # print the global state (read by other hosts' node managers)
+  proxy_files
+  state_merge "$STATE_FILE"
+}
+
+peer_host_ids() {   # HOST_IDs of the WireGuard peers (khaos.conf + peers file)
+  local s
+  for s in "${WG_PEERS[@]}"; do echo "${s%%|*}"; done
+  if [[ -f $STATE_DIR/peers ]]; then grep -v '^#' "$STATE_DIR/peers" | cut -d'|' -f1; fi
+}
+
+cmd_proxy_sync() {   # pull the other hosts' global lists, merge, apply
+  local quiet=0
+  [[ ${1:-} == --quiet ]] && quiet=1
+  # runs in the node manager (its controller IP is what peers accept)
+  local key=$STATE_DIR/sync_key kh=$STATE_DIR/sync/known_hosts
+  [[ -f $key ]] || die "no sync key — run 'khaos-setup.sh wg-keys' on this host and re-exchange peer lines"
+  mkdir -p "$STATE_DIR/sync"
+
+  proxy_files; lock_proxy
+  local bs bl incoming; bs=$(mktemp); bl=$(mktemp); incoming=$(mktemp)
+  cp "$STATE_FILE" "$bs"; cp "$LOCAL_FILE" "$bl"
+  local id ip out max ok=0 failed=0
+  max=$(printf '%020d' "$(( $(date +%s) + 300 ))000000000")
+  for id in $(peer_host_ids | sort -un); do
+    [[ $id == "$HOST_ID" ]] && continue
+    ip=$(mgr_ip "$id")
+    if out=$(printf '%s\0' proxy state | timeout 20 ssh -T -i "$key" -o BatchMode=yes -o ConnectTimeout=5 \
+               -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$kh" \
+               "nodemgr@$ip" nodemgr 2>/dev/null); then
+      # accept only well-formed lines, and nothing dated more than 5 minutes ahead
+      printf '%s\n' "$out" | awk -F'\t' -v max="$max" \
+        'NF == 4 && $1 ~ /^\.?[a-z0-9.-]+$/ && $2 ~ /^(add|del)$/ && $3 ~ /^[0-9]{20}$/ && ($3 "") <= max && $4 ~ /^[0-9]+$/' >>"$incoming"
+      ok=$((ok + 1)); rm -f "$STATE_DIR/sync/.down-$id"
+    else
+      failed=$((failed + 1))
+      if [[ $quiet == 0 || ! -f $STATE_DIR/sync/.down-$id ]]; then
+        warn "host $id: can't read its list (node manager at $ip down, or its sync key not exchanged)"
+      fi
+      touch "$STATE_DIR/sync/.down-$id"
+    fi
+  done
+
+  local merged; merged=$(mktemp)
+  state_merge "$STATE_FILE" "$incoming" >"$merged"
+  if ! cmp -s "$merged" <(state_merge "$STATE_FILE"); then
+    chmod 644 "$merged"; mv -f "$merged" "$STATE_FILE"
+    apply_lists "$bs" "$bl"
+    log "synced from $ok host(s): $(grep -c . "$PROXY_LIST" || true) domain(s) in effect"
+  else
+    rm -f "$merged"
+    [[ $quiet == 1 ]] || log "in sync with $ok host(s)$( (( failed )) && echo ", $failed unreachable")"
+  fi
+  rm -f "$bs" "$bl" "$incoming"
+}
+
+proxy_start() {
+  local ip=$PROXY_IP mode=$PROXY_MODE image=$PROXY_IMAGE update_nodes=0
+  while (( $# )); do
+    case $1 in
+      --ip)    ip=${2:?}; shift 2 ;;
+      --mode)  mode=${2:?}; shift 2 ;;
+      --image) image=${2:?}; shift 2 ;;
+      --update-nodes) update_nodes=1; shift ;;
+      *)       die "unknown option '$1'" ;;
+    esac
+  done
+  [[ $mode == allowlist || $mode == open ]] || die "--mode must be allowlist or open"
+  [[ $ip == "${EDGE_SUBNET%.*}".* ]] || die "--ip must be in the edge subnet $EDGE_SUBNET"
+  docker network inspect "$EDGE_NET" >/dev/null 2>&1 || die "network '$EDGE_NET' missing — run 'khaos-setup.sh up' first"
+  docker image inspect "$image" >/dev/null 2>&1 || die "image '$image' not found — build it: docker build -t $image images/edge-proxy/"
+
+  if docker container inspect "$PROXY_CONTAINER" >/dev/null 2>&1; then
+    [[ $(label "$PROXY_CONTAINER" khaos.node) == proxy ]] || die "a container named $PROXY_CONTAINER exists and isn't the proxy"
+    docker rm -f "$PROXY_CONTAINER" >/dev/null
+  fi
+  proxy_files
+  { global_domains; local_domains; } | minimal_cover >"$PROXY_LIST"
+
+  log "starting proxy at $ip:3128 (mode: $mode)"
+  docker run -d --name "$PROXY_CONTAINER" --hostname "$PROXY_CONTAINER" --restart unless-stopped \
+    --network "$EDGE_NET" --ip "$ip" \
+    --label khaos.node=proxy \
+    -e "PROXY_MODE=$mode" -e "PROXY_CLIENTS=$KHAOS_PREFIX.0.0/16 $CTRL_PREFIX.0.0/16" \
+    -v "$PROXY_DIR:/etc/squid/allow:ro" \
+    "$image" >/dev/null
+
+  local r found=0
+  for r in "${KHAOS_TO_EDGE[@]}"; do [[ $r == "tcp:$ip:3128" ]] && found=1; done
+  if [[ $found == 0 ]]; then
+    warn "khaos can't reach the proxy yet: add \"tcp:$ip:3128\" to KHAOS_TO_EDGE in $(conf_shown), then 'khaos-setup.sh apply'"
+  fi
+  [[ $mode == open ]] || [[ -s $PROXY_LIST ]] \
+    || warn "allow-list is empty, so nothing gets through yet: khaos-nodes.sh proxy domains add <domain>"
+  log "nodes use it with: --proxy http://$ip:3128 (or NODE_PROXY in $(conf_shown))"
+  if [[ $update_nodes == 1 ]]; then proxy_update_nodes "http://$ip:3128"; fi
+}
+
+# Existing khaos nodes: a container's environment can't change, so the proxy settings go
+# into /etc/profile.d (read by SSH logins; kept across restarts, separate from the
+# entrypoint's container-env.sh). The node's own app gets them when it's recreated.
+proxy_update_nodes() {   # proxy_update_nodes URL
+  local url=$1 np c name cur f n=0 v
+  np=$(node_no_proxy)
+  f=$(mktemp); chmod 644 "$f"
+  {
+    echo "# the edge proxy — set by 'khaos-nodes.sh proxy start --update-nodes'"
+    for v in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; do printf 'export %s=%q\n' "$v" "$url"; done
+    for v in NO_PROXY no_proxy; do printf 'export %s=%q\n' "$v" "$np"; done
+  } >"$f"
+  for c in $(docker ps -aq --filter label=khaos.node=khaos); do
+    name=$(docker inspect -f '{{.Name}}' "$c"); name=${name#/}
+    cur=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | sed -n 's/^HTTPS_PROXY=//p' | head -1)
+    if [[ $cur == "$url" ]]; then continue; fi
+    if [[ -n $cur ]]; then warn "$name keeps its own proxy ($cur)"; continue; fi
+    if docker cp "$f" "$c:/etc/profile.d/khaos-proxy.sh" >/dev/null 2>&1; then
+      log "$name: proxy settings for new SSH sessions"; n=$((n + 1))
+    else
+      warn "$name: couldn't write /etc/profile.d/khaos-proxy.sh (image without /etc/profile.d?)"
+    fi
+  done
+  rm -f "$f"
+  if (( n )); then
+    log "updated $n node(s). Running processes keep their environment: a node's app gets the proxy when recreated ('node add NAME --replace ...')"
+  else
+    log "no khaos nodes needed the proxy settings"
+  fi
+  [[ -n $NODE_PROXY ]] || warn "NODE_PROXY is empty in $(conf_shown): new nodes won't get the proxy unless you give --proxy"
+}
+
+cmd_proxy() {
+  local sub=${1:-}; (( $# )) && shift
+  case $sub in
+    start)   proxy_start "$@" ;;
+    stop)
+      if docker container inspect "$PROXY_CONTAINER" >/dev/null 2>&1; then
+        [[ $(label "$PROXY_CONTAINER" khaos.node) == proxy ]] || die "$PROXY_CONTAINER isn't the proxy"
+        docker rm -f "$PROXY_CONTAINER" >/dev/null; log "proxy stopped — khaos has no way out now"
+      else
+        warn "proxy isn't running"
+      fi ;;
+    domains) cmd_proxy_domains "$@" ;;
+    sync)    cmd_proxy_sync "$@" ;;
+    state)   cmd_proxy_state ;;
+    logs)    docker logs --tail "${1:-50}" "$PROXY_CONTAINER" ;;
+    *) die "usage: proxy start [--mode allowlist|open] [--ip IP] | stop | domains list|add|remove ... | sync | logs [N]" ;;
+  esac
+}
+
+# ------------------------------------------------------------------- remote --
+# Send a command to the node manager of one or more hosts. Arguments travel
+# NUL-separated on stdin, so nothing is ever re-parsed by a shell on the way.
+CLIENT_ARGS=()
+client_args() {   # resolve files and downloads on this side: the manager can't see them
+  CLIENT_ARGS=()
+  local keys
+  while (( $# )); do
+    case $1 in
+      --)         CLIENT_ARGS+=("$@"); break ;;
+      --key-file) [[ -r ${2:-} ]] || die "can't read ${2:-<missing>}"
+                  CLIENT_ARGS+=(--key "$(<"$2")"); shift 2 ;;
+      --ts-authkey-file)
+                  [[ -r ${2:-} ]] || die "can't read ${2:-<missing>}"
+                  CLIENT_ARGS+=(--ts-authkey "$(<"$2")"); shift 2 ;;
+      --github)   command -v curl >/dev/null || die "curl is needed for --github"
+                  keys=$(curl -fsSL "https://github.com/${2:?}.keys") \
+                    || die "could not fetch keys for GitHub user '$2' (no internet here?)"
+                  [[ -n $keys ]] || die "GitHub user '$2' has no public keys"
+                  CLIENT_ARGS+=(--key "$keys"); shift 2 ;;
+      *)          CLIENT_ARGS+=("$1"); shift ;;
+    esac
+  done
+}
+
+# On the host, too, nodes are managed only by the node manager: the command goes
+# through the same gate (nodemgr-run) and audit log as remote ones — as the host's
+# root it may also manage controllers, gateways and the proxy.
+manager_run() {
+  if ! docker container inspect "$MGR" >/dev/null 2>&1 || [[ $(label "$MGR" khaos.node) != manager ]]; then
+    die "the node manager isn't running, and all node changes go through it — start it: $0 manager start --key-file <admin key.pub>"
+  fi
+  [[ $(docker inspect -f '{{.State.Running}}' "$MGR") == true ]] || die "the node manager ($MGR) isn't running — 'docker logs $MGR', or '$0 manager start'"
+  client_args "$@"
+  local caller; caller=host:${SUDO_USER:-$(id -un)}
+  printf '%s\0' "${CLIENT_ARGS[@]}" \
+    | docker exec -i -e "KHAOS_CALLER=$caller" "$MGR" /usr/local/bin/nodemgr-run
+}
+
+remote_run() {
+  local hosts=$1; shift
+  client_args "$@"
+  local out=("${CLIENT_ARGS[@]}")
+
+  local ssh_opts=(-T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
+  [[ -n $REMOTE_ID ]]   && ssh_opts+=(-i "$REMOTE_ID")
+  [[ -n $REMOTE_JUMP ]] && ssh_opts+=(-J "$REMOTE_JUMP")
+
+  local ids id target rc=0
+  # sudo drops SSH_AUTH_SOCK, so ssh (as root) can't use the invoking user's agent and
+  # fails with a bare "Permission denied". Root may have keys of its own: warn, don't stop.
+  if [[ -n ${SUDO_USER:-} && -z ${SSH_AUTH_SOCK:-} && -z $REMOTE_ID ]]; then
+    warn "running under sudo without your SSH agent — if the node manager says 'Permission denied',"
+    warn "run: sudo --preserve-env=SSH_AUTH_SOCK $0 ...   (or give your key with -i)"
+  fi
+  IFS=, read -ra ids <<<"$hosts"
+  [[ -z $VIA || ${#ids[@]} == 1 ]] || die "--via only works with a single -H"
+  for id in "${ids[@]}"; do
+    [[ $id =~ ^[0-9]+$ ]] || die "bad host id '$id'"
+    # A host doesn't use CoreDNS, so it can't resolve the manager's name: it goes to the
+    # manager's fixed address (khaos-setup.sh sends the host's own connections to other
+    # hosts' controller networks from its controller gateway, so the tunnel carries them).
+    if [[ -n $VIA ]]; then target=$VIA
+    elif on_host; then target=$(mgr_ip "$id")
+    else target=nodemgr.ctl.h$id.$DNS_DOMAIN; fi
+    (( ${#ids[@]} > 1 )) && printf '\n### host %s\n' "$id"
+    if ! printf '%s\0' "${out[@]}" | ssh "${ssh_opts[@]}" "nodemgr@$target" nodemgr; then
+      rc=1
+      (( ${#ids[@]} > 1 )) || exit 1
+    fi
+  done
+  exit "$rc"
+}
+
+on_host() {   # can this command run locally? (khaos host with Docker access)
+  [[ -f $CONF && $EUID -eq 0 ]] && command -v docker >/dev/null \
+    && docker network inspect "$KHAOS_NET" >/dev/null 2>&1
+}
+
+# ------------------------------------------------------------- --ssh-config --
+# Client side: writes the node's entry into YOUR ~/.ssh/config (between marker lines)
+# and its host key into ~/.ssh/known_hosts. Runs where you type it; the node's details
+# come from its host (locally, or through the node manager with -H).
+ssh_marker() { echo "# $1 khaos-nodes: $2 on host $3"; }
+
+ssh_drop_block() {   # ssh_drop_block FILE NODE HOST — remove the block; print its known_hosts names
+  local file=$1 begin end tmp
+  begin=$(ssh_marker '>>>' "$2" "$3"); end=$(ssh_marker '<<<' "$2" "$3")
+  if [[ ! -f $file ]] || ! grep -qxF "$begin" "$file"; then return 0; fi
+  tmp=$(mktemp)
+  awk -v b="$begin" -v e="$end" -v names="$tmp.names" '
+    $0 == b {skip=1; next}
+    skip && $0 == e {skip=0; next}
+    skip && /^# known_hosts names: / {sub(/^# known_hosts names: /, ""); print > names; next}
+    !skip' "$file" >"$tmp"
+  cat "$tmp" >"$file"          # in place: keeps the file's owner, mode and any symlink
+  if [[ -f $tmp.names ]]; then tr ',' '\n' <"$tmp.names"; fi
+  rm -f "$tmp" "$tmp.names"
+}
+
+ends_nl() { [[ ! -s $1 || -z $(tail -c1 "$1") ]]; }   # empty, or ends with a newline
+
+kh_forget() {   # kh_forget FILE NAME... — drop known_hosts entries (hashed ones too)
+  local file=$1 n; shift
+  [[ -f $file ]] || return 0
+  for n in "$@"; do
+    if [[ -n $n ]]; then ssh-keygen -R "$n" -f "$file" >/dev/null 2>&1 || true; fi
+  done
+  rm -f "$file.old"
+}
+
+ssh_config_update() {   # ssh_config_update add|remove NAME
+  local action=$1 name=$2 jump=""
+  valid_name "$name"
+  command -v ssh-keygen >/dev/null || die "ssh-keygen not found (install openssh-client)"
+
+  # whose files: under sudo, the user who ran sudo — not root
+  local owner home
+  owner=${SUDO_USER:-$(id -un)}; home=$(getent passwd "$owner" | cut -d: -f6)
+  [[ -n $home ]] || die "can't find the home directory of $owner"
+  local cfg=$home/.ssh/config kh=$home/.ssh/known_hosts
+
+  # which host: -H, else this host, else (in a controller) its own host
+  local host=${TARGET_HOSTS:-$HOST_ID}
+  [[ $host =~ ^[0-9]+$ ]] || die "--ssh-config needs one host: -H <id>"
+
+  local -A f=()
+  if [[ $action == add ]]; then
+    local facts k v
+    if [[ $remote == 1 ]]; then
+      facts=$(remote_run "$host" node info "$name" --machine) || die "couldn't get $name's details from host $host"
+    else
+      on_host || die "not on a khaos host — use -H <host-id>"
+      facts=$(manager_run node info "$name" --machine) || die "couldn't get $name's details from the node manager"
+    fi
+    while IFS='=' read -r k v; do [[ -n $k ]] && f[$k]=$v; done <<<"$facts"
+    [[ -n ${f[fqdn]:-} ]] || die "no details for $name from host $host"
+    [[ -n ${f[hostkey]:-} ]] || die "$name has no host key yet — check 'docker logs $name' on host $host"
+    host=${f[host]}
+    # a controller reaches nodes directly; elsewhere use the host's SSH_JUMP
+    if [[ -z ${KHAOS_HOST:-} ]]; then jump=${f[jump]}; fi
+  fi
+
+  local dir
+  for dir in "$(dirname "$cfg")" "$(dirname "$kh")"; do
+    # a new ~/.ssh must be private (only the last directory: its parents are left alone)
+    # shellcheck disable=SC2174
+    [[ -d $dir ]] || mkdir -p -m 700 "$dir"
+  done
+  local old new=()
+  mapfile -t old < <(ssh_drop_block "$cfg" "$name" "$host")
+  kh_forget "$kh" "${old[@]}"
+
+  if [[ $action == add ]]; then
+    local names="${f[short]},${f[fqdn]}${f[ip]:+,${f[ip]}}"
+    IFS=, read -ra new <<<"$names"
+    kh_forget "$kh" "${new[@]}"           # Docker reuses IPs: never keep a stale key for one
+    ends_nl "$kh" || echo >>"$kh"
+    echo "$names ${f[hostkey]}" >>"$kh"
+    ends_nl "$cfg" || echo >>"$cfg"
+    {
+      ssh_marker '>>>' "$name" "$host"
+      echo "# managed by khaos-nodes.sh --ssh-config — removing $name with --ssh-config removes it"
+      echo "# known_hosts names: $names"
+      ssh_snippet "${f[role]}" "${f[short]}" "${f[fqdn]}" "${f[user]}" "$jump" "${f[pubport]}"
+      ssh_marker '<<<' "$name" "$host"
+    } >>"$cfg"
+    log "$cfg: added Host ${f[short]}${jump:+ (ProxyJump $jump)}"
+    log "$kh: ${f[hostkey]%% *} key for $names"
+    # the bastion's key too (SSH_JUMP): a recreated bastion otherwise fails the jump with
+    # "Host key verification failed". Not part of the block — other entries use it too.
+    if [[ -n ${f[jump]:-} && -n ${f[jumpkey]:-} ]]; then
+      local jn; jn=$(jump_name "${f[jump]}")
+      kh_forget "$kh" "$jn"
+      echo "$jn ${f[jumpkey]}" >>"$kh"
+      log "$kh: ${f[jumpkey]%% *} key for the bastion $jn"
+    elif [[ -n $jump ]]; then
+      warn "the key of jump host $jump isn't known here — ssh asks for it on first use (if it changed: ssh-keygen -R '$(jump_name "$jump")')"
+    fi
+  else
+    # names it might have without a block (e.g. pasted by hand)
+    local d=${DNS_DOMAIN:-khaos.internal}
+    kh_forget "$kh" "$name.h$host" "$name.h$host.$d" "$name.ctl.h$host" "$name.ctl.h$host.$d"
+    if (( ${#old[@]} )); then log "removed $name (host $host) from $cfg and $kh"
+    else log "no entry for $name (host $host) in $cfg; cleared any $kh keys for its names"; fi
+  fi
+
+  # files in the owner's home stay theirs, even when this ran under sudo
+  local p
+  if [[ $EUID -eq 0 && $owner != root ]]; then
+    for p in "$home/.ssh" "$cfg" "$kh"; do
+      [[ -e $p && $(readlink -f "$p") == "$home"/* ]] && chown "$owner": "$p"
+    done
+  fi
+  chmod 600 "$cfg" 2>/dev/null || true
+}
+
+# ---------------------------------------------------- host-side add-ons --
+# Done by the khaos-nodes.sh you run, never sent to the node manager: --ssh-config edits
+# your own files; khaos.conf and the firewall are kept in line with what you start
+# (the manager has neither: the conf is mounted read-only, iptables would only touch
+# its own network namespace).
+SSH_CFG=0 APPLY_NEEDED=0 ARGS=()
+take_flag() {   # take_flag FLAG ARGS... -> ARGS without FLAG (before any --); 0 if it was there
+  local flag=$1 seen=1 dd=0 a; shift
+  ARGS=()
+  for a in "$@"; do
+    if [[ $dd == 0 && $a == "$flag" ]]; then seen=0; continue; fi
+    [[ $a == -- ]] && dd=1
+    ARGS+=("$a")
+  done
+  return "$seen"
+}
+
+rule_allows() {   # rule_allows PROTO IP PORT RULE... -> does a rule allow PROTO to IP:PORT?
+  local want_p=$1 want_ip=$2 want_port=$3 r p ip port; shift 3
+  for r in "$@"; do
+    IFS=: read -r p ip port <<<"$r"
+    [[ $p == "$want_p" || $p == all ]] || continue
+    [[ -z $ip || $ip == "$want_ip" ]] || continue
+    [[ -z $port || $port == "$want_port" ]] && return 0
+  done
+  return 1
+}
+
+# khaos.conf is written in place — the node manager has it bind-mounted, and a new file
+# would leave it reading the old one. Root sources it: callers only pass checked values.
+conf_append() {   # conf_append ARRAY VALUE WHY — ARRAY+=( "VALUE" ), after a comment
+  ends_nl "$CONF" || echo >>"$CONF"
+  printf '\n# added by khaos-nodes.sh (%s): %s\n%s+=( "%s" )\n' "$(date +%F)" "$3" "$1" "$2" >>"$CONF"
+  log "$CONF: $1 += \"$2\" ($3)"
+}
+conf_set() {   # conf_set VAR VALUE WHY — VAR="VALUE" in place of the first VAR= line (later ones dropped)
+  local var=$1 line tmp
+  line="$var=\"$2\"   # set by khaos-nodes.sh: $3"
+  tmp=$(mktemp)
+  if grep -q "^$var=" "$CONF"; then
+    awk -v v="$var=" -v l="$line" 'index($0, v) == 1 { if (!done) print l; done = 1; next } { print }' "$CONF" >"$tmp"
+  else
+    cat "$CONF" >"$tmp"; ends_nl "$tmp" || echo >>"$tmp"; printf '%s\n' "$line" >>"$tmp"
+  fi
+  cat "$tmp" >"$CONF"; rm -f "$tmp"
+  log "$CONF: $var=\"$2\" ($3)"
+}
+conf_apply() {   # load changed firewall rules
+  [[ $APPLY_NEEDED == 1 ]] || return 0
+  CONF=$CONF "$KHAOS_SETUP" apply || die "'khaos-setup.sh apply' failed — the rules are in $CONF; fix and re-run it"
+}
+
+proxy_conf() {   # proxy_conf PROXY-START-ARGS... — before the proxy starts
+  local ip=$PROXY_IP a prev=""
+  for a in "$@"; do [[ $prev == --ip ]] && ip=$a; prev=$a; done
+  [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && $ip == "${EDGE_SUBNET%.*}".* ]] \
+    || die "--ip must be an address in the edge subnet $EDGE_SUBNET"
+  local rule="tcp:$ip:3128" url="http://$ip:3128" before=$APPLY_NEEDED
+  if ! rule_allows tcp "$ip" 3128 "${KHAOS_TO_EDGE[@]}"; then
+    conf_append KHAOS_TO_EDGE "$rule" "khaos -> the edge proxy"; APPLY_NEEDED=1
+  fi
+  if ! rule_allows tcp "$ip" 3128 "${CTRL_TO_EDGE[@]}"; then
+    conf_append CTRL_TO_EDGE "$rule" "controllers -> the edge proxy"; APPLY_NEEDED=1
+  fi
+  if [[ $NODE_PROXY != "$url" ]]; then
+    conf_set NODE_PROXY "$url" "proxy for new nodes (proxy start)"; NODE_PROXY=$url
+  elif [[ $APPLY_NEEDED == "$before" ]]; then
+    log "$CONF already matches the proxy at $ip"
+  fi
+  conf_apply
+}
+
+node_add_conf() {   # node_add_conf NAME OPTIONS... — before a node is added
+  local a prev="" dd=0 controller=0 tailscale=0 ip="" proxy_given=0 publish=()
+  for a in "${@:2}"; do
+    [[ $a == -- ]] && break
+    case $prev in
+      --ip) ip=$a ;; --publish) publish+=("$a") ;; --proxy) proxy_given=1 ;;
+    esac
+    case $a in --controller) controller=1 ;; --tailscale) tailscale=1; controller=1 ;; esac
+    prev=$a
+  done
+  [[ $controller == 1 ]] || return 0
+  # published ports on a controller: let them in (PUBLISHED_TO_CTRL)
+  local p port proto
+  for p in "${publish[@]}"; do
+    port=${p##*:} proto=tcp
+    if [[ $port == */* ]]; then proto=${port#*/}; port=${port%/*}; fi
+    if [[ ! $port =~ ^[0-9]{1,5}$ || ! $proto =~ ^(tcp|udp)$ ]]; then
+      warn "--publish $p: not a single tcp/udp port — add it to PUBLISHED_TO_CTRL in $CONF yourself"
+      continue
+    fi
+    if ! rule_allows "$proto" "" "$port" "${PUBLISHED_TO_CTRL[@]}"; then
+      conf_append PUBLISHED_TO_CTRL "$proto::$port" "published by controller $1"
+      PUBLISHED_TO_CTRL+=("$proto::$port"); APPLY_NEEDED=1
+    fi
+  done
+  # a Tailscale gateway with a pinned IP gets direct internet (CTRL_INTERNET_IPS);
+  # without one — or with an explicit --proxy — it goes through the proxy
+  if [[ $tailscale == 1 && -n $ip && $proxy_given == 0 && $CTRL_INTERNET != 1 ]]; then
+    local re="^${CTRL_PREFIX//./\\.}\\.${HOST_ID}\\.([0-9]+)$" cip known=0
+    [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
+      || die "--ip must be $CTRL_PREFIX.$HOST_ID.3 - $CTRL_PREFIX.$HOST_ID.127 on this host's controller network"
+    for cip in "${CTRL_INTERNET_IPS[@]}"; do [[ $cip == "$ip" ]] && known=1; done
+    if [[ $known == 0 ]]; then
+      conf_append CTRL_INTERNET_IPS "$ip" "direct internet for Tailscale gateway $1"; APPLY_NEEDED=1
+    fi
+  fi
+  conf_apply
+}
+
+after_cmd() {   # after_cmd COMMAND — host-side work once the node manager is done
+  local c=$1 name
+  [[ $SSH_CFG == 1 ]] || return 0
+  case $c in
+    add|remove) name=${ARGS[0]:-} ;;
+    manager)    name=$MGR ;;
+  esac
+  if [[ $c == remove || ( $c == manager && ${ARGS[0]:-} == stop ) ]]; then
+    ssh_config_update remove "$name"
+  else
+    ssh_config_update add "$name"
+  fi
+}
+
+# --------------------------------------------------------------------- main --
+TARGET_HOSTS=${KHAOS_HOST:-} VIA="" REMOTE_ID="" REMOTE_JUMP="" explicit=0
+while (( $# )); do
+  case $1 in
+    -H|--host) TARGET_HOSTS=${2:?-H needs a host id}; explicit=1; shift 2 ;;
+    --via)     VIA=${2:?}; shift 2 ;;
+    -i)        REMOTE_ID=${2:?}; shift 2 ;;
+    -J)        REMOTE_JUMP=${2:?}; shift 2 ;;
+    -h|--help) usage ;;
+    *)         break ;;
+  esac
+done
+cmd=${1:-}; (( $# )) && shift
+[[ -n $cmd ]] || usage
+
+# node commands: 'node SUB ...', also on the way to the node manager. From here on $cmd
+# is SUB; the dispatch below never sees a bare 'add', 'list', ... from the command line.
+case $cmd in
+  node)
+    [[ ${1:-} =~ ^(add|remove|keys|info|list)$ ]] \
+      || die "usage: $0 node add|remove|keys|info|list ...  (see '$0 --help')"
+    cmd=$1; shift ;;
+  add|remove|keys|info|list) usage ;;
+esac
+
+# host-side options (never inside the node manager, never sent to it)
+if [[ -z ${NODEMGR:-} ]]; then
+  case $cmd in
+    add|remove)
+      if take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
+    manager)
+      if [[ ${1:-} =~ ^(start|stop)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
+  esac
+  ARGS=("$@")
+  if [[ $SSH_CFG == 1 && $TARGET_HOSTS == *,* ]]; then die "--ssh-config needs a single host (-H <id>)"; fi
+fi
+
+# local unless another host was asked for (or this isn't a host at all)
+remote=0
+if [[ -n $TARGET_HOSTS ]]; then
+  if [[ $TARGET_HOSTS == "$HOST_ID" && -z $VIA ]] && on_host; then
+    remote=0
+  elif [[ $explicit == 0 ]] && on_host; then
+    remote=0      # KHAOS_HOST default, but we're on a host: stay local
+  else
+    remote=1
+  fi
+fi
+if [[ $remote == 1 ]]; then
+  case $cmd in
+    add|remove) (remote_run "$TARGET_HOSTS" node "$cmd" "$@") || exit; after_cmd "$cmd"; exit 0 ;;
+    keys|info|list) remote_run "$TARGET_HOSTS" node "$cmd" "$@" ;;
+    proxy)
+      [[ ${1:-} =~ ^(domains|logs|sync)$ ]] \
+        || die "'proxy ${1:-}' runs on the host itself (without -H); remotely: proxy domains ... / sync / logs"
+      remote_run "$TARGET_HOSTS" "$cmd" "$@" ;;
+    manager) die "'manager' runs on the host itself (without -H)" ;;
+    *)       usage ;;
+  esac
+fi
+
+if ! on_host; then
+  if [[ ! -f $CONF ]]; then
+    die "no $CONF here, so this isn't a khaos host — use -H <host-id> to go through a node manager"
+  elif [[ $EUID -ne 0 ]]; then
+    die "run as root — or use -H <host-id> to go through a node manager"
+  else
+    die "Docker or the '$KHAOS_NET' network isn't available — run 'khaos-setup.sh up' first (or use -H <host-id>)"
+  fi
+fi
+[[ -n $HOST_ID ]] || die "HOST_ID isn't set in $(conf_shown) — run 'khaos-setup.sh up' first, it asks for one"
+
+# outside the node manager, the only local commands are the manager's own
+if [[ -z ${NODEMGR:-} ]]; then
+  case $cmd in
+    manager) need_root; need_docker; cmd_manager "$@"; after_cmd "$cmd"; exit 0 ;;
+    proxy)
+      need_docker
+      if [[ ${1:-} == start ]]; then proxy_conf "${@:2}"; fi
+      manager_run "$cmd" "$@"; exit ;;
+    add|remove|keys|info|list)
+      need_docker
+      if [[ $cmd == add ]]; then node_add_conf "$@"; fi
+      manager_run node "$cmd" "$@" || exit; after_cmd "$cmd"; exit 0 ;;
+    *) usage ;;
+  esac
+fi
+
+case "$cmd" in
+  add)    need_root; need_docker; cmd_add "$@" ;;
+  remove) need_root; need_docker; cmd_remove "$@" ;;
+  keys)   need_root; need_docker; cmd_keys "$@" ;;
+  info)   need_root; need_docker; cmd_info "$@" ;;
+  list)   need_docker; cmd_list ;;
+  manager) need_root; need_docker; cmd_manager "$@" ;;
+  proxy)   need_root; need_docker; cmd_proxy "$@" ;;
+  *)      usage ;;
+esac

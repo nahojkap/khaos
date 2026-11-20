@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# khaos-node entrypoint: set up sshd, then run CMD (if any) as the main process.
+#
+# Env:
+#   SSH_USER             login user; created at start if the image doesn't have it
+#   SSH_SUDO             1 = passwordless sudo for SSH_USER, 0 = none, unset = image default
+#   SSH_AUTHORIZED_KEYS  public key(s) for $SSH_USER (or mount /etc/ssh/authorized_keys/
+#                        read-only with a file named after the user — then keys can be
+#                        changed on the host while the container runs)
+#   RUN_AS               user to run CMD as (default: root)
+#   SSH_EXPORT_ENV       extra variable names to make visible in SSH sessions
+#                        (proxy variables and TZ are passed through automatically)
+set -euo pipefail
+
+warn() { printf '!! %s\n' "$*" >&2; }
+
+KEYS_DIR=/etc/ssh/keys
+AK_DIR=/etc/ssh/authorized_keys
+mkdir -p "$KEYS_DIR" "$AK_DIR" /run/sshd
+chmod 700 "$KEYS_DIR"
+if [[ -w $AK_DIR ]]; then chmod 755 "$AK_DIR"; fi
+
+# login user (may differ from the one baked into the image)
+if ! id "$SSH_USER" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash "$SSH_USER"
+  usermod -p '*' "$SSH_USER"     # no password, but not "locked"
+fi
+case "${SSH_SUDO:-}" in
+  1) echo "$SSH_USER ALL=(ALL) NOPASSWD:ALL" >"/etc/sudoers.d/$SSH_USER"
+     chmod 440 "/etc/sudoers.d/$SSH_USER" ;;
+  0) rm -f "/etc/sudoers.d/$SSH_USER" ;;
+esac
+
+# persistent host key
+[[ -f $KEYS_DIR/ssh_host_ed25519_key ]] \
+  || ssh-keygen -q -t ed25519 -N '' -C "$(hostname)" -f "$KEYS_DIR/ssh_host_ed25519_key"
+
+# authorized keys (root-owned, so the login user can't change them)
+if [[ -n ${SSH_AUTHORIZED_KEYS:-} ]]; then
+  if [[ -w $AK_DIR ]]; then
+    printf '%s\n' "$SSH_AUTHORIZED_KEYS" >"$AK_DIR/$SSH_USER"
+  else
+    warn "ignoring SSH_AUTHORIZED_KEYS: $AK_DIR is mounted read-only (keys are managed on the host)"
+  fi
+fi
+if [[ -f $AK_DIR/$SSH_USER ]]; then
+  if [[ -w $AK_DIR/$SSH_USER ]]; then
+    chown root:root "$AK_DIR/$SSH_USER"; chmod 644 "$AK_DIR/$SSH_USER"
+  fi
+else
+  warn "no SSH keys for $SSH_USER: set SSH_AUTHORIZED_KEYS or mount $AK_DIR/$SSH_USER"
+fi
+
+# SSH sessions don't inherit the container's environment; pass selected variables through
+{
+  for v in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy TZ ${SSH_EXPORT_ENV:-}; do
+    [[ -n ${!v:-} ]] && printf 'export %s=%q\n' "$v" "${!v}"
+  done
+} >/etc/profile.d/container-env.sh || true
+
+/usr/sbin/sshd -t
+
+if (( $# == 0 )); then
+  exec /usr/sbin/sshd -D -e
+fi
+
+# sshd alongside the app; tini (PID 1) reaps it. The container lives as long as the app.
+/usr/sbin/sshd -D -e &
+
+if [[ -n $RUN_AS ]]; then
+  HOME=$(getent passwd "$RUN_AS" | cut -d: -f6); export HOME
+  exec setpriv --reuid="$RUN_AS" --regid="$RUN_AS" --init-groups -- "$@"
+fi
+exec "$@"

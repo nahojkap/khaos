@@ -1,0 +1,20 @@
+Port 22
+HostKey /etc/ssh/keys/ssh_host_ed25519_key
+# admins' keys, plus the other hosts' sync keys (those may only read the proxy domain list)
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u /etc/ssh/sync_keys/authorized_keys
+AllowUsers nodemgr
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+ExposeAuthInfo yes
+ForceCommand sudo -n /usr/local/bin/nodemgr-run
+PermitTTY no
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+AllowAgentForwarding no
+PermitTunnel no
+X11Forwarding no
+PermitUserRC no
+PrintMotd no
+ClientAliveInterval 60

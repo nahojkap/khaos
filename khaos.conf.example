@@ -1,0 +1,60 @@
+# khaos.conf — per-host settings for khaos-setup.sh
+# Copy to khaos.conf next to the script on each machine and adjust.
+
+# Unique per machine, 1-254. Leave it empty and 'khaos-setup.sh up' asks for it and fills
+# it in here. This host gets:
+#   khaos       10.20.<HOST_ID>.0/24   DNS 10.20.<HOST_ID>.2   names <name>.h<HOST_ID>.khaos.internal
+#   controller  10.21.<HOST_ID>.0/24   DNS 10.21.<HOST_ID>.2   names <name>.ctl.h<HOST_ID>.khaos.internal
+HOST_ID=
+
+# Rule format "proto:ip:port"; empty ip = whole target network, empty port = any port.
+# khaos-nodes.sh adds what its commands need (appended at the end, then applied):
+# the proxy rules ('proxy start'), published controller ports ('node add --publish'),
+# a Tailscale gateway's IP ('node add --tailscale --ip').
+
+# Local edge services that local khaos containers may reach
+KHAOS_TO_EDGE=()            # 'proxy start' adds the edge proxy, khaos's only way out
+
+# Local khaos services that local edge containers may reach
+EDGE_TO_KHAOS=(
+  "tcp:10.20.1.20:8080"     # e.g. reverse proxy -> backend on this host
+)
+
+# What controller containers (on any host) may reach on khaos (on any host)
+CTRL_TO_KHAOS=(
+  "tcp::22"                 # ssh to every khaos node
+  "icmp::"                  # ping
+  # "tcp::9100"             # e.g. node-exporter scraping
+)
+
+# Controller -> local edge (default: everything)
+CTRL_TO_EDGE=( "all::" )
+
+# Published ports allowed into controller containers from outside, e.g. an SSH bastion
+# published with "2222:22" (the rule uses the container port; 'node add --publish' adds it)
+PUBLISHED_TO_CTRL=()
+
+# Direct internet for controller containers (needs a network re-create to change)
+CTRL_INTERNET=0
+# ...or only for these pinned controller IPs ('node add --tailscale --ip' adds the gateway's)
+CTRL_INTERNET_IPS=()
+
+# The other hosts. Easiest: leave this empty and use './khaos-setup.sh peer add ...' (as root)
+# (stored in /etc/khaos/peers). Peers listed here work too, but can't be changed
+# with the peer commands. Get each line by running './khaos-setup.sh wg-keys' (as root) on that host.
+#   "id|public-key|endpoint-host:port"   (leave the endpoint empty if that host is behind NAT)
+WG_PEERS=(
+  # "2|AbCd...=|host2.example.com:51820"
+  # "3|EfGh...=|"
+)
+
+# --- used by khaos-nodes.sh
+NODE_IMAGE=khaos-node:latest
+NODE_CTRL_IMAGE=khaos-controller:latest # image for controller nodes (--controller / --tailscale)
+NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('khaos-nodes.sh manager start')
+TS_AUTHKEY=""                       # default Tailscale auth key for --tailscale (keep this file root-only)
+NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets it
+PROXY_MODE=allowlist                # edge proxy: allowlist (only listed domains) or open
+SYNC_INTERVAL=30                    # seconds between proxy-domain syncs with the other hosts
+TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"    # public resolvers for a Tailscale gateway with direct internet
+SSH_JUMP=""                         # e.g. admin@host1.example.com:2222 — shown in the printed ssh config

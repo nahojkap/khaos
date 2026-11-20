@@ -1,0 +1,81 @@
+# Dev tasks. Meant for the dev container (.devcontainer/), where Docker is
+# Docker-in-Docker — `up`, `test`, `demo` change networking inside that sandbox only.
+
+CONF ?= $(CURDIR)/.devcontainer/khaos.dev.conf
+export CONF
+SUDO  = sudo env CONF=$(CONF)
+# the invoking user's key, also under sudo
+KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id_ed25519
+
+SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh \
+              images/controller-node/ts-entrypoint.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
+              .devcontainer/post-create.sh
+DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
+
+.PHONY: help lint images up test demo down clean
+
+help:
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
+
+lint: ## shellcheck all scripts, hadolint all Dockerfiles
+	shellcheck -x $(SCRIPTS)
+	@for f in $(DOCKERFILES); do echo "hadolint $$f"; docker run --rm -i hadolint/hadolint < $$f || exit 1; done
+
+images: ## build khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
+	docker build -t khaos-node images/khaos-node/
+	docker build -f images/controller-node/Dockerfile -t khaos-controller .
+	docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
+	docker build -t khaos-proxy images/edge-proxy/
+	docker build -t khaos-wg images/wg-tools/
+
+up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
+	./khaos-setup.sh up
+
+test: up ## run khaos-setup.sh's isolation/DNS tests
+	./khaos-setup.sh test
+
+demo: up images ## start the node manager, then add/list/remove a khaos node through it
+	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
+	$(SUDO) ./khaos-nodes.sh node add ctl --controller --ip 10.21.1.10 --key-file $(KEY).pub
+	@echo "--- give the controller the demo key"
+	docker exec -i ctl sh -c 'mkdir -p ~admin/.ssh && cat >~admin/.ssh/id_ed25519' <$(KEY)
+	docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <$(KEY).pub
+	docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
+	@echo "--- from the controller, through the node manager"
+	docker exec -u admin ctl khaos-nodes node add web --key-file /home/admin/.ssh/id_ed25519.pub --ssh-config
+	docker exec -u admin ctl khaos-nodes node list
+	@echo "--- controller -> khaos node over SSH (host key and Host entry from --ssh-config)"
+	docker exec -u admin ctl ssh -o StrictHostKeyChecking=yes web.h1 hostname
+	@echo "--- herdr-core: hc in the node's SSH sessions, not in the controller or node manager"
+	docker exec -u admin ctl ssh web.h1 'command -v hc && hc --version'
+	docker exec ctl sh -c '! command -v hc && ! command -v herdr-core'
+	docker exec nodemgr sh -c '! command -v hc && ! command -v herdr-core'
+	@echo "--- refused: managing a controller through the node manager"
+	-docker exec -u admin ctl khaos-nodes node remove ctl
+	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
+	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
+	@echo "--- the proxy comes back after restarts (no stale PID file)"
+	for i in 1 2 3 4 5; do docker restart edge-proxy >/dev/null; sleep 3; \
+	  [ "$$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' edge-proxy)" = running/0 ] \
+	    || { docker logs --tail 5 edge-proxy; exit 1; }; done
+	@echo "--- the proxy starts even with a huge open-file limit (Squid is capped at 65536)"
+	docker rm -f khaos-fdtest >/dev/null 2>&1 || true
+	docker run -d --name khaos-fdtest --ulimit nofile=1073741816:1073741816 khaos-proxy >/dev/null; \
+	  sleep 5; docker exec khaos-fdtest grep -q 'With 65536 file descriptors' /var/log/squid/cache.log; \
+	  rc=$$?; docker rm -f khaos-fdtest >/dev/null; exit $$rc
+	docker exec -u admin ctl khaos-nodes proxy domains add .example.com
+	docker exec web curl -sS -o /dev/null -w '%{http_code} via proxy\n' --max-time 10 https://example.com
+	@echo "--- refused: a domain that isn't listed"
+	-docker exec web curl -sS -o /dev/null --max-time 10 https://example.org
+	docker exec -u admin ctl khaos-nodes proxy domains remove .example.com
+	docker exec -u admin ctl khaos-nodes node remove web --purge --ssh-config
+
+down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
+	-$(SUDO) ./khaos-nodes.sh proxy stop
+	-$(SUDO) ./khaos-nodes.sh node remove ctl --purge
+	-$(SUDO) ./khaos-nodes.sh manager stop
+	./khaos-setup.sh down
+
+clean: down ## also delete sandbox state and images
+	sudo rm -rf /etc/khaos-dev
+	-docker image rm khaos-node khaos-controller khaos-nodemgr khaos-proxy khaos-wg

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# The node manager's main process: every SYNC_INTERVAL seconds, pull the other
+# hosts' proxy domain lists and merge them into this host's (see khaos-nodes.sh).
+set -uo pipefail
+export NODEMGR=1
+interval=${SYNC_INTERVAL:-30}
+
+# nodemgr-run's audit log lives in the host's state dir (same path here and on the
+# host); point /var/log/khaos-nodemgr.log at it so it's easy to find in the container
+CONF=/opt/khaos/khaos.conf
+# shellcheck source=/dev/null
+STATE_DIR=$(STATE_DIR=/etc/khaos; set +u; if [[ -f $CONF ]]; then source "$CONF" >/dev/null 2>&1 || true; fi; echo "$STATE_DIR")
+# (it was nodemgr.log before: keep the old entries)
+if [[ -f $STATE_DIR/nodemgr.log && ! -e $STATE_DIR/khaos-nodemgr.log ]]; then
+  mv "$STATE_DIR/nodemgr.log" "$STATE_DIR/khaos-nodemgr.log" || true
+fi
+ln -sfn "$STATE_DIR/khaos-nodemgr.log" /var/log/khaos-nodemgr.log 2>/dev/null || true
+echo "nodemgr-sync: audit log of remote commands: $STATE_DIR/khaos-nodemgr.log (also /var/log/khaos-nodemgr.log; on the host: khaos-nodes.sh manager logs)"
+echo "nodemgr-sync: syncing proxy domains every ${interval}s"
+while true; do
+  /opt/khaos/khaos-nodes.sh proxy sync --quiet || echo "nodemgr-sync: sync failed (will retry)" >&2
+  sleep "$interval"
+done

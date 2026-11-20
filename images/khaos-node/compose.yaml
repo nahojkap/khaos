@@ -1,0 +1,66 @@
+# Example: khaos nodes and a controller bastion on one host.
+# Set HOST_ID and SSH_AUTHORIZED_KEYS in .env (see .env.example).
+# Pinned IPs go in .3-.127 of this host's subnets.
+
+x-khaos-node: &khaos-node
+  image: khaos-node:latest
+  dns: ["10.20.${HOST_ID:-1}.2"]                           # this host's CoreDNS (khaos side)
+  dns_search: ["h${HOST_ID:-1}.khaos.internal", "khaos.internal"]
+  restart: unless-stopped
+
+x-ctrl-node: &ctrl-node
+  image: khaos-node:latest
+  dns: ["10.21.${HOST_ID:-1}.2"]                           # this host's CoreDNS (controller side)
+  dns_search: ["ctl.h${HOST_ID:-1}.khaos.internal", "h${HOST_ID:-1}.khaos.internal", "khaos.internal"]
+  restart: unless-stopped
+
+x-env: &env
+  SSH_AUTHORIZED_KEYS: ${SSH_AUTHORIZED_KEYS:?set SSH_AUTHORIZED_KEYS in .env}
+  # outbound HTTP(S) via the edge proxy; khaos needs it in KHAOS_TO_EDGE
+  HTTP_PROXY:  http://10.20.0.10:3128
+  HTTPS_PROXY: http://10.20.0.10:3128
+  NO_PROXY:    .khaos.internal,10.20.0.0/16,10.21.0.0/16,localhost,127.0.0.1
+
+services:
+  base:                       # builds the image; also usable as a plain SSH box
+    <<: *khaos-node
+    build: .
+    hostname: base
+    labels: { khaos.dns: "base" }
+    environment: *env
+    volumes: [base-ssh:/etc/ssh/keys]
+    networks:
+      khaos: { ipv4_address: "10.20.${HOST_ID:-1}.10" }
+
+  web:                        # example of an app on top of the base image
+    <<: *khaos-node
+    depends_on: [base]        # so the image is built first
+    hostname: web
+    command: ["sleep", "infinity"]   # replace with your app (usually set in your own FROM khaos-node image)
+    labels: { khaos.dns: "web" }
+    environment:
+      <<: *env
+      RUN_AS: admin
+    volumes: [web-ssh:/etc/ssh/keys]
+    networks:
+      khaos: { ipv4_address: "10.20.${HOST_ID:-1}.20" }
+
+  bastion:                    # controller: SSH entry point to every khaos node
+    <<: *ctrl-node
+    depends_on: [base]
+    hostname: bastion
+    labels: { khaos.dns: "bastion" }
+    environment: *env
+    ports: ["2222:22"]        # needs PUBLISHED_TO_CTRL=( "tcp::22" )
+    volumes: [bastion-ssh:/etc/ssh/keys]
+    networks:
+      khaos-controller: { ipv4_address: "10.21.${HOST_ID:-1}.10" }
+
+networks:
+  khaos:            { external: true }
+  khaos-controller: { external: true }
+
+volumes:
+  base-ssh:
+  web-ssh:
+  bastion-ssh:

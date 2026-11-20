@@ -1,2 +1,648 @@
 # khaos
-Scripts to setup &amp; control network isolated docker instances across multiple hosts
+
+Tooling for running Docker workloads on an **isolated network that spans several hosts**.
+Workloads can't reach the internet or anything outside it, and only management
+containers, called *controllers*, can get in.
+
+Every host gets three Docker networks:
+
+| Network (Docker name) | Subnet | Purpose |
+|---|---|---|
+| **edge** (`khaos-edge`) | `10.20.0.0/24` (same on every host) | Talks to the internet: the edge proxy (khaos's only way out), reverse proxies, mirrors |
+| **khaos** (`khaos`) | `10.20.<HOST_ID>.0/24` | Isolated workloads ("khaos nodes"). No internet. Reaches khaos on every host, plus only the edge ports you allow |
+| **controller** (`khaos-controller`) | `10.21.<HOST_ID>.0/24` | Management. Reaches khaos (SSH and ping by default) on every host. Nothing can connect in |
+
+Hosts are joined by **WireGuard**, so khaos and controller networks span every host.
+Each host runs **CoreDNS**, so containers have stable names on all hosts. **Tailscale**
+links remote controllers in, at the controller layer only; khaos is never on the
+tailnet. An **edge proxy** (Squid) on each host is khaos's only way out. It allows listed
+domains only, and it does the DNS lookups. The domain list is **synced between all
+hosts**. A **node manager** on each host is
+the only thing that creates and manages nodes: the host's own `khaos-nodes.sh` goes
+through it too, and controllers anywhere reach it (khaos nodes and the proxy's domain
+list only) over a locked-down SSH command. Every change is in its audit log.
+
+All of it is plain Bash, iptables, Docker, WireGuard and CoreDNS. No orchestrator is needed.
+
+---
+
+## Contents
+
+- [Architecture](#architecture)
+  - [One host](#one-host)
+  - [Several hosts](#several-hosts)
+  - [Traffic policy](#traffic-policy)
+  - [DNS](#dns)
+  - [Outbound traffic: the edge proxy](#outbound-traffic-the-edge-proxy)
+  - [Managing nodes through the node manager](#managing-nodes-through-the-node-manager)
+  - [Remote controllers via Tailscale](#remote-controllers-via-tailscale)
+- [Repository layout](#repository-layout)
+- [Requirements](#requirements)
+- [Quick start (one host)](#quick-start-one-host)
+- [Adding hosts](#adding-hosts)
+- [Managing nodes](#managing-nodes)
+- [Allowing domains](#allowing-domains)
+- [Remote controllers via Tailscale](#setting-up-tailscale)
+- [Configuration reference](#configuration-reference)
+- [Command reference](#command-reference)
+- [Development](#development)
+- [Limitations](#limitations)
+
+---
+
+## Architecture
+
+### One host
+
+```mermaid
+flowchart TB
+    internet((Internet))
+    tailnet((Tailnet))
+
+    subgraph host["Host — HOST_ID 1"]
+        fw{{"iptables<br/>KHAOS-FWD · KHAOS-IN · KHAOS-NAT"}}
+        wg["khaos-wg<br/>WireGuard udp/51820"]
+
+        subgraph edge["edge — 10.20.0.0/24"]
+            proxy["edge-proxy .10<br/>Squid :3128"]
+        end
+
+        subgraph khaos["khaos — 10.20.1.0/24"]
+            web["web .20"]
+            db["db .21"]
+            dnsk["khaos-coredns .2"]
+        end
+
+        subgraph ctrl["controller — 10.21.1.0/24"]
+            dnsc["khaos-coredns .2<br/>(same container)"]
+            mgr["nodemgr .4<br/>node manager"]
+            gw["gw .5<br/>Tailscale gateway"]
+            admin["controller<br/>(bastion, tools)"]
+        end
+    end
+
+    proxy <--> internet
+    edge -. "EDGE_TO_KHAOS<br/>(allow-list)" .-> khaos
+    khaos -. "KHAOS_TO_EDGE<br/>(the proxy :3128)" .-> edge
+    ctrl -- "CTRL_TO_KHAOS<br/>(default: ssh, ping)" --> khaos
+    ctrl -- "CTRL_TO_EDGE" --> edge
+    db -- "blocked" --x internet
+    khaos <-- "khaos ↔ khaos" --> wg
+    ctrl <-- "controller ↔ controller" --> wg
+    gw <-- "controller subnet only" --> tailnet
+```
+
+- **edge** is an ordinary Docker bridge with NAT. It's local to each host, so
+  `10.20.0.10` always means "this host's proxy".
+- **khaos** and **controller** are bridges with NAT turned off. All their traffic goes
+  through the `KHAOS-FWD` chain, which is hooked into Docker's `DOCKER-USER` chain and runs
+  before Docker's own rules. Anything not explicitly allowed is dropped and logged with
+  the prefix `khaos-drop:`.
+- One CoreDNS container (`khaos-coredns`) is attached to both khaos and controller, at
+  `.2` on each.
+- Docker assigns automatic addresses from `.128` to `.254`. Pin your own IPs in `.3`–`.127`.
+
+### Several hosts
+
+```mermaid
+flowchart LR
+    subgraph H1["Host 1"]
+        k1["khaos 10.20.1.0/24"]
+        c1["controller 10.21.1.0/24"]
+    end
+    subgraph H2["Host 2"]
+        k2["khaos 10.20.2.0/24"]
+        c2["controller 10.21.2.0/24"]
+    end
+    subgraph H3["Host 3"]
+        k3["khaos 10.20.3.0/24"]
+        c3["controller 10.21.3.0/24"]
+    end
+
+    H1 <== "WireGuard" ==> H2
+    H2 <== "WireGuard" ==> H3
+    H1 <== "WireGuard" ==> H3
+
+    subgraph TN["Tailnet"]
+        laptop["remote controller<br/>(laptop or remote-ctl container)"]
+    end
+    laptop -- "10.21.1.0/24<br/>via Tailscale gateway" --> c1
+    laptop -. "10.21.2.0/24<br/>(gateway on host 2, or --ts-routes)" .-> c2
+```
+
+- Each host has its **own** khaos and controller subnet (`10.20.<ID>`, `10.21.<ID>`).
+  Traffic between hosts is *routed*, not bridged, so there are no duplicate IPs and no
+  broadcast traffic crossing the tunnel.
+- WireGuard is a **full mesh**: every host peers with every other host, and no host
+  relays traffic for another. `khaos-setup.sh peer add/remove` manages the peer list.
+- Only khaos and controller traffic crosses the tunnel. Edge traffic, host services and
+  anything else are dropped at both ends.
+- The khaos and controller networks use an MTU of 1420, which leaves room for
+  WireGuard's overhead.
+
+### Traffic policy
+
+Read each row as **from**, each column as **to**. ✅ = allowed, ❌ = dropped, and
+`NAME` = allowed by that allow-list in `khaos.conf`.
+
+| From ↓ / To → | Internet | edge (local) | khaos (local) | khaos (other hosts) | controller (any host) | the host itself |
+|---|---|---|---|---|---|---|
+| **edge** | ✅ | ✅ | `EDGE_TO_KHAOS` | ❌ | ❌ | (not managed) |
+| **khaos** | only via the edge proxy | `KHAOS_TO_EDGE` | ✅ | ✅ | ❌ | `KHAOS_TO_HOST` |
+| **controller** | `CTRL_INTERNET` / `CTRL_INTERNET_IPS` | `CTRL_TO_EDGE` (default: all) | `CTRL_TO_KHAOS` (default: ssh, ping) | `CTRL_TO_KHAOS` | ✅ | `CTRL_TO_HOST` |
+| **tailnet** (remote controller) | — | ❌ | ❌ (hop via a controller) | ❌ | advertised controller subnets | ❌ |
+| **outside → published port** | — | ✅ (Docker default) | ❌ | — | `PUBLISHED_TO_CTRL` | — |
+
+Replies to allowed connections always pass. Rules are written as `proto:ip:port`. An
+empty IP means "the whole target network" and an empty port means "any port", for
+example `tcp::22`, `tcp:10.20.0.10:3128`, `icmp::`, `all::`.
+
+### DNS
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as container on host 1
+    participant E as Docker embedded DNS<br/>127.0.0.11
+    participant D1 as CoreDNS host 1<br/>10.20.1.2 / 10.21.1.2
+    participant D2 as CoreDNS host 2<br/>10.20.2.2
+
+    C->>E: web.h2
+    E->>D1: web.h2.khaos.internal (via search domains)
+    D1->>D2: forward zone h2.khaos.internal over WireGuard
+    D2-->>D1: 10.20.2.20
+    D1-->>C: 10.20.2.20
+    C->>E: example.com
+    E->>D1: example.com
+    D1-->>C: SERVFAIL — outside names never resolve here
+```
+
+| Name | Resolves to |
+|---|---|
+| `<name>.h<ID>.khaos.internal` | khaos containers on host `<ID>` |
+| `<name>.ctl.h<ID>.khaos.internal` | controller containers on host `<ID>` |
+| `<name>.khaos.internal` | your own aliases in `/etc/khaos/dns/static.hosts` |
+| `dns.h<ID>…`, `dns.ctl.h<ID>…` | that host's CoreDNS |
+| anything else | nothing (SERVFAIL), so DNS can't be used to get data out. Outside names are looked up by the [edge proxy](#outbound-traffic-the-edge-proxy) |
+
+- Records come from the running containers. Their container name is always used, plus
+  any extra names in the `khaos.dns="app,api"` label. The records update as containers
+  start and stop (`khaos-setup.sh dns-watch`).
+- Each host's CoreDNS answers for itself and forwards other hosts' zones through the
+  tunnel. No files need to be synced between hosts.
+- In Compose, set `dns: [10.20.<ID>.2]` and
+  `dns_search: [h<ID>.khaos.internal, khaos.internal]`, so short names like `web` and
+  `web.h2` work. `khaos-nodes.sh` sets this for you.
+
+### Outbound traffic: the edge proxy
+
+Khaos containers never look up outside names. They send the **hostname** to the proxy,
+and the proxy, which is on edge, looks it up and connects.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant N as khaos node<br/>HTTPS_PROXY=http://10.20.0.10:3128
+    participant P as edge-proxy (Squid)<br/>10.20.0.10
+    participant R as Docker DNS → host resolvers
+    participant S as example.com
+
+    N->>P: CONNECT example.com:443
+    P->>P: client in 10.20/16 or 10.21/16? port 443?<br/>domain in the allow-list?
+    P->>R: resolve example.com
+    R-->>P: 203.0.113.10
+    P->>P: not a private / link-local / CGNAT address?
+    P->>S: TLS tunnel
+    S-->>N: (end-to-end TLS, the proxy can't read it)
+```
+
+- **The only way out.** Khaos has no route to the internet and no outside DNS. Only
+  HTTP(S) through the proxy gets out: `apt`, `pip`, `npm`, `curl`, `git` over https.
+  SSH, `git://`, SMTP and other protocols have no way out, by design.
+- **Allow-list mode is the default.** Only listed domains get through. In open mode
+  (`proxy start --mode open`) any public destination does.
+- **Some destinations are always blocked, whatever the mode:** private, loopback,
+  link-local (cloud metadata at `169.254.169.254`), CGNAT/Tailscale and multicast
+  addresses. These are checked *after* the DNS lookup, so a public name pointing at
+  `10.x` doesn't work either. Only ports 80 and 443 are allowed, and CONNECT only to 443.
+- **`proxy start` sets it up in `khaos.conf`:** it adds `"tcp:10.20.0.10:3128"` to
+  `KHAOS_TO_EDGE` and `CTRL_TO_EDGE` (and applies them), and sets `NODE_PROXY`, which
+  new nodes get as their proxy settings (`--proxy` overrides it; `proxy start
+  --update-nodes` covers nodes that already exist).
+  `NO_PROXY` covers `*.khaos.internal` and `10.20/16`, `10.21/16`.
+- **Client caveats.** Use `socks5h://` rather than `socks5://` with SOCKS clients, and
+  configure Java apps with `-Dhttps.proxyHost`. Apps that ignore proxy settings can't
+  get out at all.
+- **Each host has its own proxy, sharing one allow-list.** Requests go out through the
+  local host's proxy; the [domain list is synced](#how-the-list-is-synced).
+
+### Managing nodes through the node manager
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Admin<br/>(any controller)
+    participant K as khaos-nodes.sh -H 2
+    participant M as nodemgr on host 2<br/>sshd: one user, no shell
+    participant R as nodemgr-run (root)
+    participant D as Docker on host 2
+
+    A->>K: node add web --key-file ~/.ssh/id.pub -- my-app
+    K->>K: read key files / GitHub keys locally
+    K->>M: ssh nodemgr@nodemgr.ctl.h2.khaos.internal<br/>arguments NUL-separated on stdin
+    M->>R: ForceCommand → sudo nodemgr-run
+    R->>R: allow-list check (khaos nodes only)<br/>audit → $STATE_DIR/khaos-nodemgr.log
+    R->>D: khaos-nodes.sh node add web …
+    D-->>A: IP, DNS name, known_hosts line, ssh config
+```
+
+The node manager holds the Docker socket, so it's locked down:
+- **SSH:** one user, key-only. Logins get no shell, terminal, port forwarding or file
+  transfer.
+- **Commands:** every login runs `nodemgr-run`. It accepts `node add`, `node remove`,
+  `node keys`, `node info` and `node list` **only for khaos nodes**, plus `proxy domains`, `proxy sync` and
+  `proxy logs`. Other hosts' sync keys may only run `proxy state`, which reads the
+  domain list. It refuses `--controller`,
+  `--tailscale` and `--publish`, and any change to controllers, gateways or the node
+  manager itself.
+- **No shell parsing:** arguments arrive NUL-separated on stdin, so a shell never
+  interprets them. Anything after `--` is only ever the command run inside the new node.
+- **The host goes through it too:** on the host, `khaos-nodes.sh` doesn't touch Docker
+  itself for nodes or the proxy. It hands the command to the node manager with
+  `docker exec` (no SSH), into the same `nodemgr-run`. As the host's root, that caller
+  may also manage controllers, gateways and the proxy. Only `manager start/stop/logs`
+  run directly on the host, so the node manager must be running for anything else.
+- **Audit log:** every command, allowed or refused, is logged with the caller's IP and
+  SSH key fingerprint, or `host:<user>` for the host's own commands. Tailscale auth
+  keys are blanked out.
+- **Changing access:** who may manage nodes is set on the host itself
+  (`khaos-nodes.sh node keys nodemgr …`).
+
+### Remote controllers via Tailscale
+
+```mermaid
+flowchart LR
+    subgraph TN["Tailnet"]
+        laptop["remote controller<br/>Tailscale client, accepts routes"]
+    end
+    subgraph H1["Host 1"]
+        subgraph ctrl["controller 10.21.1.0/24"]
+            gw["gw — Tailscale gateway<br/>advertises 10.21.1.0/24 ONLY"]
+            mgr["nodemgr"]
+            bastion["controller"]
+        end
+        subgraph khaos["khaos 10.20.1.0/24"]
+            web["web"]
+        end
+    end
+
+    laptop -- "WireGuard (Tailscale)" --> gw
+    gw -- "SNAT, same subnet" --> mgr
+    gw -- "SNAT, same subnet" --> bastion
+    bastion -- "CTRL_TO_KHAOS" --> web
+    gw --x web
+```
+
+- A **gateway** is a controller started with `--tailscale`. It advertises only
+  controller subnets. It refuses to start if it's attached to a khaos network, refuses
+  routes outside `10.21.0.0/16`, and drops anything from the tailnet that isn't for
+  itself or an advertised controller subnet. It's also the only container with public
+  DNS servers (`TS_GATEWAY_DNS`, after CoreDNS), so Tailscale can find its own servers.
+- A **remote controller** is any tailnet device that accepts routes: a laptop, or the
+  `khaos-controller` image with `TS_MODE=remote`. It reaches controllers and node
+  managers. To reach khaos it hops through a controller, so `CTRL_TO_KHAOS` still
+  decides what's allowed:
+  ```bash
+  ssh -J admin@gw.ctl.h1.khaos.internal admin@web.h1.khaos.internal
+  khaos-nodes -H 1,2 node list
+  ```
+
+---
+
+## Repository layout
+
+```
+.
+├── khaos-setup.sh            per-host networks, firewall, WireGuard peers, CoreDNS, tests
+├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
+├── khaos.conf.example        per-host settings (copy to khaos.conf)
+├── images/                   Docker images (build them with `make images`)
+│   ├── khaos-node/           base image: Debian + sshd (key-only) + login user + hc (herdr-core)
+│   │   ├── Dockerfile
+│   │   ├── entrypoint.sh
+│   │   ├── sshd_config       key-only; allows ssh -J through it, no agent forwarding
+│   │   └── compose.yaml      plain-Compose example
+│   ├── controller-node/      khaos-controller image: khaos-node + khaos-nodes + Tailscale
+│   │   ├── Dockerfile
+│   │   ├── ts-entrypoint.sh  TS_MODE=off | gateway | remote
+│   │   └── remote-controller.compose.yaml
+│   ├── edge-proxy/           khaos-proxy image: Squid on edge, khaos's only way out
+│   │   ├── Dockerfile
+│   │   └── entrypoint.sh     builds squid.conf (mode, blocked ranges, allow-list)
+│   ├── nodemgr/              khaos-nodemgr image: the node manager
+│   │   ├── Dockerfile
+│   │   ├── nodemgr-run       the only command its SSH login can run
+│   │   ├── nodemgr-sync      main process: syncs the proxy domain list with other hosts
+│   │   ├── sshd_config       one user, no shell/tty/forwarding, ForceCommand nodemgr-run
+│   │   └── sudoers           nodemgr may run only nodemgr-run as root
+│   └── wg-tools/             khaos-wg image: `wg`, for hosts without wireguard-tools
+│       └── Dockerfile
+├── .devcontainer/            dev container (Docker-in-Docker sandbox + Claude Code)
+├── Makefile                  lint, images, test, demo
+└── CLAUDE.md                 notes for Claude Code: layout and invariants
+```
+
+## Requirements
+
+- Linux hosts with Docker 20.10 or newer. The images build with the classic builder or
+  BuildKit (the Dockerfiles use no BuildKit-only syntax). Docker must use its default **iptables** firewall backend,
+  not the experimental nftables one. `khaos-setup.sh` uses Docker's `DOCKER-USER` chain.
+- Bash 4.4 or newer, `iproute2`, and `iptables`.
+- For several hosts: a kernel with WireGuard (5.6 or newer) and UDP 51820 open between
+  the hosts. `wireguard-tools` is optional: without it, `khaos-setup.sh` runs `wg` from
+  the `khaos-wg` image (`make images`), and makes keys with `openssl`. At least one side of each pair must be reachable.
+- For remote controllers: a Tailscale account.
+- IPv4 only.
+
+## Quick start (one host)
+
+```bash
+# 1. configuration
+cp khaos.conf.example khaos.conf        # allow-lists etc.; `up` asks for the HOST_ID
+
+# 2. images
+docker build -t khaos-node images/khaos-node/
+docker build -f images/controller-node/Dockerfile -t khaos-controller .
+docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
+docker build -t khaos-proxy images/edge-proxy/
+docker build -t khaos-wg images/wg-tools/              # only needed without wireguard-tools
+
+# 3. networks, firewall, DNS (as root)
+./khaos-setup.sh up
+./khaos-setup.sh test                           # isolation + DNS checks with throwaway containers
+./khaos-setup.sh install-service                # re-apply at boot, keep DNS records in sync
+
+# 4. the node manager — every node and proxy command below goes through it
+sudo ./khaos-nodes.sh manager start --key-file ~/.ssh/id_ed25519.pub --ssh-config
+
+# 5. the way out: proxy + allowed domains (proxy start also adds its firewall rules
+#    and NODE_PROXY to khaos.conf)
+sudo ./khaos-nodes.sh proxy start
+sudo ./khaos-nodes.sh proxy domains add deb.debian.org .pypi.org files.pythonhosted.org
+
+# 6. a node (--ssh-config: straight into your ~/.ssh/config and known_hosts)
+sudo ./khaos-nodes.sh node add web --ip 10.20.1.20 --key-file ~/.ssh/id_ed25519.pub --ssh-config -- my-app
+```
+
+## Adding hosts
+
+On the new host, copy the repository and `khaos.conf` (with `HOST_ID=` empty — `up` asks for a new one), build the
+images (including `khaos-wg`, unless `wireguard-tools` is installed). Then exchange keys:
+
+```mermaid
+sequenceDiagram
+    participant H2 as new host 2
+    participant H1 as host 1
+    H2->>H2: khaos-setup.sh wg-keys
+    Note over H2: prints: peer add '2|<wg key>|host2:51820|<sync key>'
+    H2->>H1: run that line on host 1
+    H1->>H1: khaos-setup.sh peer add '2|…' (applies immediately)
+    Note over H1: prints host 1's own line
+    H1->>H2: run that line on host 2
+    H2->>H2: khaos-setup.sh up
+    H1-->H2: tunnel up — check with: khaos-setup.sh peer list / test
+```
+
+- For a host **behind NAT**, leave its endpoint empty on the other hosts' side:
+  `peer add 3 <pubkey>`. It connects out to them, and a keepalive holds the connection
+  open.
+- The fourth field of the line is the host's **sync key**, used for syncing proxy
+  domains. `peer list` shows `SYNC yes/no` for each peer. For a peer added from an older
+  line without it, run `wg-keys` on that host again and `peer add` the new line; that
+  updates the peer.
+- `peer list` shows each peer's handshake. A handshake older than about three minutes
+  means that tunnel is down.
+- Keep `CTRL_TO_KHAOS`, `PUBLISHED_TO_CTRL` and `static.hosts` consistent across hosts.
+  Each host enforces its own rules for traffic arriving there.
+
+## Managing nodes
+
+```bash
+# on a host (as root) — this host
+sudo ./khaos-nodes.sh node add web --key-file id.pub --from 10.21.0.0/16 --alias www -- my-app
+sudo ./khaos-nodes.sh node keys web --append --github alice # live, no restart
+sudo ./khaos-nodes.sh node add web --replace -- my-app:v2    # keeps host key + keys
+sudo ./khaos-nodes.sh node info web                          # known_hosts line, ssh config
+sudo ./khaos-nodes.sh node remove web --purge
+
+# from any controller — through a host's node manager
+khaos-nodes node list                    # its own host (default)
+khaos-nodes -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
+khaos-nodes -H 1,2,3 node list
+```
+
+| Where it runs | No `-H` | `-H 2` |
+|---|---|---|
+| On a host, as root | this host's node manager (`docker exec`) | host 2's node manager at `10.21.2.4` (or this one, if this is host 2) |
+| In a controller container | its own host's node manager | host 2's node manager |
+| Remote controller | asks for `-H` | host 2's node manager |
+
+A host doesn't use CoreDNS, so with `-H` it can't resolve `nodemgr.ctl.h2.khaos.internal`;
+it goes to the manager's fixed address (`<CTRL_PREFIX>.<id>.4`) instead. Its connection
+leaves through the tunnel from the host's controller gateway (`10.21.1.1` on host 1), so
+host 2 treats it like one of host 1's controllers. The host gets no way into other hosts'
+khaos networks. `sudo` drops your SSH agent, so pass it through (or give a key file with
+`-i`); without either, the script warns before connecting:
+
+```bash
+sudo --preserve-env=SSH_AUTH_SOCK ./khaos-nodes.sh -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
+```
+
+Node data is kept on the host in `/etc/khaos/nodes/<name>/`. The node's authorized
+keys are mounted read-only, so you can change them while the node runs. Its SSH host
+key is kept too, so recreating a node doesn't change its identity.
+
+## Allowing domains
+
+Every host runs its own proxy, and they all share one **global** domain list. Add or
+remove a domain on any host, or from any controller through any host's node manager,
+and every host's proxy picks it up. A host can also keep **local** entries that never
+leave it.
+
+```bash
+khaos-nodes proxy domains add .github.com deb.debian.org   # global: all hosts
+khaos-nodes proxy domains add --local mirror.internal.lan  # this host only
+khaos-nodes proxy domains remove deb.debian.org            # removed on all hosts
+khaos-nodes proxy domains list                             # global + local, with what's covered
+khaos-nodes -H 1,2,3 proxy sync                            # sync now instead of waiting
+khaos-nodes -H 2 proxy logs 50                             # recent requests on host 2
+```
+
+### How the list is synced
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Admin
+    participant M1 as nodemgr host 1
+    participant M2 as nodemgr host 2
+    participant P2 as edge-proxy host 2
+
+    A->>M1: proxy domains add .github.com
+    M1->>M1: state: .github.com add t1 h1<br/>update host 1's proxy
+    loop every SYNC_INTERVAL (30 s)
+        M2->>M1: ssh with host 2's sync key: proxy state
+        M1-->>M2: every domain's latest change (time, host)
+        M2->>M2: merge: per domain, the newest change wins
+        M2->>P2: write effective list, squid reconfigure
+    end
+```
+
+- **Every change is recorded, and the newest wins.** Each add or remove is stored with
+  its time and the host that made it. When lists are merged, each domain gets its
+  newest change. So all hosts end up with the same list, in any order, even if some
+  were offline for a while.
+- **Removals stick.** A removal is kept as a marker, so a host that missed it can't
+  bring the domain back. A re-add has to be newer than the removal.
+- **Pull-only.** Each host's node manager reads the other hosts' lists every
+  `SYNC_INTERVAL` seconds (default 30) and merges them. Run `proxy sync` to do it now.
+  An unreachable host is skipped, reported once, and caught up later.
+- **Sync keys can only read.** A host's node manager reads the others with its own sync
+  key, which `wg-keys` creates and the `peer add` line carries. On the receiving node
+  manager, a sync key can run exactly one thing, `proxy state`, which only reads the
+  list. Entries dated more than 5 minutes in the future are ignored.
+- **Clocks matter.** "Newest wins" relies on the hosts' clocks, so keep them in sync
+  with NTP.
+- **Squid gets a trimmed list.** It reads the global entries plus the local ones, with
+  entries covered by a broader `.domain` left out. Removing `.github.com` therefore
+  brings back an `api.github.com` that was also listed.
+
+| Entry | Matches |
+|---|---|
+| `example.com` | exactly `example.com` |
+| `.example.com` or `*.example.com` | `example.com` and every subdomain |
+
+- **Bad input changes nothing.** If any domain in a command is invalid, nothing is
+  changed. If the proxy rejects a new list, the previous one is restored.
+- **Starting and stopping the proxy, and its mode,** are set on the host only.
+
+## Setting up Tailscale
+
+1. Start the gateway on a fixed IP:
+   `sudo ./khaos-nodes.sh node add gw --tailscale --ip 10.21.<ID>.5 --ts-authkey tskey-… --key-file id.pub`.
+   That IP gets direct internet: it's added to `CTRL_INTERNET_IPS` in `khaos.conf` and
+   applied. Without `--ip` (or with `--proxy`), Tailscale goes through the proxy, slower.
+2. In the Tailscale admin console:
+   - **approve the route** `10.21.<ID>.0/24`;
+   - add **split DNS**: send `khaos.internal` to `10.21.<ID>.2`;
+   - restrict `10.21.0.0/16` to your admin group with **ACLs**.
+3. Remote controllers need nothing more than accepting routes. You can also run
+   `images/controller-node/remote-controller.compose.yaml` on any machine with Docker.
+
+To reach other hosts' controllers, run a gateway on each host, or have one gateway
+carry several subnets with `--ts-routes 10.21.1.0/24,10.21.2.0/24`.
+
+## Configuration reference
+
+`khaos.conf` is plain Bash, read by both scripts, and required: it's looked for next to
+the scripts, not in the current directory. Set `CONF=` to use a different file (`sudo`
+drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh up`).
+`install-service` writes the config's path into the systemd units.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `HOST_ID` | — (asked for) | Unique per host, 1–254. Picks `10.20.<ID>` and `10.21.<ID>`. If empty, `up` asks for it and saves it here |
+| `KHAOS_PREFIX` / `CTRL_PREFIX` | `10.20` / `10.21` | First two octets of the khaos and controller subnets |
+| `KHAOS_TO_EDGE` | — | local khaos → local edge |
+| `EDGE_TO_KHAOS` | — | local edge → local khaos |
+| `CTRL_TO_KHAOS` | `tcp::22 icmp::` | controllers (any host) → khaos (any host) |
+| `CTRL_TO_EDGE` | `all::` | local controller → local edge |
+| `KHAOS_TO_HOST` / `CTRL_TO_HOST` | — | containers → this host's own services |
+| `PUBLISHED_TO_CTRL` | — | published ports allowed into controllers, e.g. `tcp::22` (`node add --controller --publish` adds them) |
+| `CTRL_INTERNET` | `0` | `1` = every controller gets internet (needs the network recreated) |
+| `CTRL_INTERNET_IPS` | — | only these pinned controller IPs get internet, e.g. the gateway (`node add --tailscale --ip` adds it) |
+| `WG_PEERS` | — | peers as `id\|pubkey\|host:port`; prefer `peer add`, which stores them in `/etc/khaos/peers` |
+| `WG_PORT` / `WG_MTU` | `51820` / `1420` | WireGuard port; MTU of the khaos and controller networks |
+| `DNS_DOMAIN` | `khaos.internal` | DNS domain |
+| `LOG_DROPS` | `1` | log dropped packets (`journalctl -k \| grep khaos-drop`) |
+| `STATE_DIR` | `/etc/khaos` | keys, peers, DNS files, node data |
+| `NODE_IMAGE` / `NODE_CTRL_IMAGE` / `NODE_MGR_IMAGE` | `khaos-node` / `khaos-controller` / `khaos-nodemgr` | images used by `khaos-nodes.sh` |
+| `NODE_PROXY` | — | default HTTP(S) proxy for new nodes; `proxy start` sets it |
+| `SYNC_INTERVAL` | `30` | seconds between proxy-domain syncs (node manager) |
+| `PROXY_MODE` | `allowlist` | edge proxy: `allowlist` or `open`; private ranges are always blocked |
+| `TS_GATEWAY_DNS` | `1.1.1.1 9.9.9.9` | public DNS for a Tailscale gateway with direct internet |
+| `TS_AUTHKEY` | — | default Tailscale auth key for `--tailscale` (keep the file root-only) |
+| `SSH_JUMP` | — | jump host shown in the ssh config `node info` prints |
+
+## Command reference
+
+**`khaos-setup.sh`** (as root on a host)
+
+| Command | |
+|---|---|
+| `up` / `apply` / `down` | create / re-apply / remove networks, WireGuard, rules, CoreDNS |
+| `wg-keys` | create this host's key; print the `peer add` line for other hosts |
+| `peer add LINE` · `peer add ID KEY [HOST:PORT]` · `peer remove ID` · `peer list` | manage WireGuard peers |
+| `test` | isolation, tunnel and DNS checks with throwaway containers |
+| `status` | networks, tunnel, rules |
+| `hosts` / `dns-watch` | regenerate DNS records now / keep them in sync |
+| `install-service` | systemd units for boot and DNS sync |
+
+**`khaos-nodes.sh`** — `[-H ID[,ID]] [-i KEY] [-J JUMP] [--via ADDR] <command>`
+
+| Command | |
+|---|---|
+| `node add NAME [options] [-- CMD…]` | create a node (`--controller`, `--tailscale`, `--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`) |
+| `node keys NAME` | replace (`--append`, `--clear`) authorized keys, live |
+| `node remove NAME [--purge] [--ssh-config]` | remove a node, optionally with its keys and host key |
+| `node info NAME` / `node list` | details, known_hosts line, ssh config / all nodes |
+| `--ssh-config` on `node add`, `node remove`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs), plus the bastion's key when `SSH_JUMP` is set (no jump from a controller). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
+| `manager start` / `manager stop` | the node manager (host only) |
+| `manager logs [N]` | the node manager's audit log: every node and proxy command, the host's own too (host only; also in `docker logs nodemgr`) |
+| `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |
+| `proxy start --update-nodes` | give existing khaos nodes without a proxy the settings in `/etc/profile.d/khaos-proxy.sh`: new SSH sessions use it. A container's environment can't change, so the node's app gets it only when the node is recreated (`node add NAME --replace`, with `NODE_PROXY` set). Nodes with their own `--proxy` are left alone |
+| `proxy domains list` · `add [--local] DOMAIN…` · `remove [--local] DOMAIN…` | allowed domains: global (synced) or this host only (also with `-H`) |
+| `proxy sync` | pull the other hosts' lists now (also with `-H`) |
+| `proxy logs [N]` | recent proxy requests (also with `-H`) |
+
+**`Host key verification failed` on a jump.** The controller you jump through was
+recreated (`node remove --purge` gives it a new host key) and `~/.ssh/known_hosts` still has
+the old one. The jump runs as its own ssh, so `-o` options on your command line don't
+reach it. Drop the old key: `ssh-keygen -R <controller IP>`, or
+`ssh-keygen -R '[host]:2222'` for a bastion (`--ssh-config` on `node add` writes the
+bastion's current key when `SSH_JUMP` is set). `node add --replace` keeps a node's host key.
+
+Key options: `--key "ssh-ed25519 …"`, `--key-file FILE`, `--github USER` and
+`--from CIDR`; all except `--from` can be repeated. Run either script without arguments
+for its full help.
+
+## Development
+
+Open the repository in the **dev container** (`.devcontainer/`). It runs its own Docker
+daemon (Docker-in-Docker), so everything below changes networking inside the container,
+never on your machine. It includes **Claude Code**; see `CLAUDE.md` for the project
+notes it uses.
+
+```bash
+make lint      # shellcheck + hadolint
+make images    # build the three images
+make test      # khaos-setup.sh up + isolation/DNS tests
+make demo      # node manager + controller; add/ssh/remove a khaos node through it
+make down      # tear down    (make clean also removes state and images)
+```
+
+The sandbox is a single host. WireGuard between hosts and Tailscale need real hosts to
+test.
+
+## Limitations
+
+- **IPv4 only.** No IPv6 rules are set.
+- **iptables only.** Docker's experimental nftables backend isn't supported.
+- **Full mesh.** N hosts need N−1 peers each, and no host relays traffic for another.
+- **Networks can't be changed in place.** Changing `HOST_ID`, a prefix, the MTU or
+  `CTRL_INTERNET` means recreating the networks: detach containers, then `down` and `up`.
+- **Shared trust.** Any controller can reach any other controller's SSH; keys are what
+  protect it. Anyone allowed to use a gateway's route can reach every controller.
+- **HTTP(S) only out of khaos.** Anything that can't use an HTTP proxy has no way out.
+- **Root on the host.** The node manager holds the Docker socket, so its SSH keys
+  amount to root on that host. Treat them like it.
