@@ -1,0 +1,6 @@
+# per-host settings: can hold TS_AUTHKEY (copy khaos.conf.example instead)
+khaos.conf
+# key files (e.g. a Tailscale auth key for --ts-authkey-file)
+*.key
+# Compose settings with SSH keys (images/khaos-node/.env.example is the template)
+.env
