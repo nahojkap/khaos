@@ -43,8 +43,16 @@
 #   node keys NAME [key options]     replace its authorized keys (live, no restart)
 #                [--append]          ...or add to them
 #                [--clear]           ...or remove them all
-#   node info NAME                   IP, DNS names, known_hosts line, ~/.ssh/config snippet
+#   node info NAME                   IP, DNS names, mounts, known_hosts line, ~/.ssh/config snippet
 #   node list                        nodes on this host
+#
+# Managed volumes — folders in $STATE_DIR/volumes/V/data that nodes on the same host can
+# share (docs/adr/0004). Per host: -H ID works; several IDs only for 'volume list':
+#   volume create V [--owner UID:GID] [--mode MODE]
+#                                    (default 1000:1000 — the login user — and 2770)
+#   volume list                      NAME OWNER MODE SIZE USED-BY ("a(ws)": a's workspace)
+#   volume remove V                  delete it and its data; refused while any node,
+#                                    running or stopped, uses it
 #
 # The controller — exactly one per host, ctl at 10.21.<ID>.3 (docs/adr/0003; host only):
 #   controller apply [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]
@@ -110,6 +118,17 @@
 #   A khaos node's home and /workspace are kept on the host, root-only, in
 #   $STATE_DIR/nodes/NAME/data; interactive SSH sessions start in /workspace.
 #
+# Mounts (node add; at most 16 per node; targets only /mounts/<name>):
+#   --workspace V              volume V at /workspace/data, read-write (once)
+#   --volume V:DST[:ro|:rw]    volume V at DST (default rw), repeatable
+#   --tmpfs DST[:SIZE]         scratch space in RAM, e.g. /mounts/tmp:256m (default 64m,
+#                              at most TMPFS_MAX), repeatable
+#   --mount SRC:DST[:ro|:rw]   host folder SRC (under MOUNT_ROOTS) at DST (default ro),
+#                              repeatable; only on the host itself, never with -H
+#   --replace keeps each kind unless new ones are given, or it's cleared with
+#   --no-workspace, --no-volumes, --no-tmpfs, --no-mounts (only with --replace).
+#   --purge never deletes volumes.
+#
 # The controller's settings (khaos.conf, read by 'controller apply'):
 #   CONTROLLER_USER=admin  CONTROLLER_SUDO=1
 #   CONTROLLER_TAILSCALE=1    also this host's Tailscale gateway: it advertises the
@@ -122,6 +141,11 @@
 #   CONTROLLER_PUBLISH=2222   its SSH on that host port (a bastion)
 #   CONTROLLER_INTERNET=1     direct internet for it (the firewall follows: 'controller
 #                             apply' runs 'khaos-setup.sh apply' when it changed)
+#
+# Mount settings (khaos.conf):
+#   MOUNT_ROOTS=(/srv/share)  host folders --mount may use (and their subfolders); empty
+#                             = none. Read by 'manager start' (restart it after a change)
+#   TMPFS_MAX=1g              largest --tmpfs SIZE
 #
 # Node data lives in /etc/khaos/nodes/<name>/ (authorized_keys/<user>, hostkeys/).
 # Settings (HOST_ID, prefixes, DNS domain) are read from khaos.conf next to this script.
@@ -164,6 +188,8 @@ TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"   # external resolvers for a Tailscale gateway 
 SYNC_INTERVAL=30     # seconds between proxy-domain syncs (node manager)
 WG_PEERS=()
 KHAOS_TO_EDGE=() CTRL_TO_EDGE=()   # read to keep khaos.conf in line
+MOUNT_ROOTS=()       # host folders allowed for --mount (docs/adr/0004); empty = off
+TMPFS_MAX=1g         # largest --tmpfs SIZE
 
 CONF="${CONF:-$SELF_DIR/khaos.conf}"
 # shellcheck source=/dev/null
@@ -173,7 +199,14 @@ PROXY_DIR=$STATE_DIR/proxy
 PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generated)
 STATE_FILE=$PROXY_DIR/domains.state       # global list, synced between hosts
 LOCAL_FILE=$PROXY_DIR/local-domains       # this host only
+VOL_DIR=$STATE_DIR/volumes                # managed volumes: VOL_DIR/<V>/data
 [[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
+
+# Who called the node manager: 'host' (the host's own khaos-nodes.sh, via docker exec) or
+# 'remote' (over SSH). nodemgr-run sets KHAOS_TRUST unconditionally; it's read only in
+# the manager, and anything but 'host' counts as remote (fail closed).
+TRUST=remote
+if [[ -n ${NODEMGR:-} && ${KHAOS_TRUST:-} == host ]]; then TRUST=host; fi
 
 # ------------------------------------------------------------------ helpers --
 need_root()  { [[ $EUID -eq 0 ]] || die "run as root"; }
@@ -284,6 +317,7 @@ proxy_env() {   # proxy_env URL — the node's HTTP(S) proxy settings, into RUN_
 start_node() {   # start_node NAME IMAGE [CMD...] — docker run RUN_ARGS; wait for its host key; DNS; info
   local name=$1 image=$2; shift 2
   docker run "${RUN_ARGS[@]}" "$image" "$@" >/dev/null
+  exec 8>&-   # the volume lock, if node add took it: the node's labels record its volumes now
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   for _ in $(seq 1 30); do
     [[ -f $pub ]] && break
@@ -312,6 +346,304 @@ copy_home() {
   fi
 }
 
+# ---------------------------------------------------------- volumes, mounts --
+# docs/adr/0004, docs/specs/node-volumes.md. Three kinds of mount on khaos nodes (never
+# on ctl or the node manager): managed volumes ($VOL_DIR/<V>/data, at /workspace/data
+# with --workspace or at /mounts/<name> with --volume), tmpfs, and host folders under
+# MOUNT_ROOTS (host only). The node's labels are the only record of them:
+#   khaos.workspace=V  khaos.volumes=V:DST:MODE,...  khaos.mounts=SRC:DST:MODE,...
+#   khaos.tmpfs=DST:SIZE,...
+# The character rules keep ',' and ':' out of every name and path, so they're safe there.
+
+MOUNT_MAX=16                               # every kind together, per node
+WS_DST=/workspace/data                     # the workspace volume's fixed target
+MOUNT_DENY=(/ /etc /usr /bin /sbin /lib /lib32 /lib64 /libx32 /boot /dev /proc /sys
+            /run /var/run /var/lib/docker /root)   # + $STATE_DIR and khaos.conf's folder
+
+path_nests() {   # path_nests A B — the same path, or one inside the other (by component)
+  [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]
+}
+
+valid_vol() {
+  [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || die "invalid volume name '${1:-}' (lowercase letters, digits and '-')"
+}
+vol_ok() {   # vol_ok V — V exists: its data/ is a real folder, nothing on the way a symlink
+  valid_vol "$1"
+  [[ ! -L $VOL_DIR && ! -L $VOL_DIR/$1 && ! -L $VOL_DIR/$1/data && -d $VOL_DIR/$1/data ]] \
+    || die "no volume '$1' — create it first: volume create $1"
+}
+# create, remove and node add (from its checks until docker run has returned) share it
+vol_lock() {
+  mkdir -p "$VOL_DIR"; chmod 700 "$VOL_DIR"
+  exec 8>"$VOL_DIR/.lock"; flock 8
+}
+
+check_target() {   # check_target OPTION DST — mounts land only in /mounts/<name>
+  local n=""
+  [[ $2 != "$WS_DST" ]] || die "$1: target '$2' is the workspace volume's — use --workspace V"
+  if [[ $2 =~ ^/mounts/([A-Za-z0-9._@+-]{1,64})$ ]]; then n=${BASH_REMATCH[1]}; fi
+  [[ -n $n && $n != . && $n != .. ]] \
+    || die "$1: bad target '$2' — only /mounts/<name> (name: 1-64 of A-Z a-z 0-9 . _ @ + -, not . or ..)"
+}
+check_mode() { [[ $2 == ro || $2 == rw ]] || die "$1: bad mode '$2' — ro or rw"; }
+check_src() {   # host folder syntax: absolute, plain characters, no . / .. / '//' / trailing /
+  local c parts=()
+  [[ $1 =~ ^/[A-Za-z0-9._/@+-]+$ && $1 != *//* && $1 != */ ]] \
+    || die "--mount: bad host folder '$1' — an absolute path of A-Z a-z 0-9 . _ / @ + -, no '//', no trailing /"
+  IFS=/ read -ra parts <<<"${1#/}"
+  for c in "${parts[@]}"; do
+    [[ $c != . && $c != .. ]] || die "--mount: bad host folder '$1' — no . or .. in it"
+  done
+}
+size_bytes() {   # size_bytes WHAT SIZE -> bytes (SIZE like 64m); call as $(...) || exit 1
+  [[ $2 =~ ^([1-9][0-9]{0,5})([kmg])$ ]] || die "$1: bad size '$2' — 1-999999 and k, m or g, e.g. 64m"
+  local n=${BASH_REMATCH[1]}
+  case ${BASH_REMATCH[2]} in
+    k) echo $(( n << 10 )) ;;
+    m) echo $(( n << 20 )) ;;
+    g) echo $(( n << 30 )) ;;
+  esac
+}
+colons() { local c=${1//[^:]/}; echo "${#c}"; }
+ro_opt() { if [[ $1 == ro ]]; then echo ,readonly; fi; }   # the --mount option for MODE
+
+conf_host() {   # khaos.conf's real path on the host (in the manager: from its label)
+  if [[ -n ${NODEMGR:-} ]]; then label "$MGR" khaos.conf 2>/dev/null || true
+  else readlink -f "$CONF"; fi
+}
+deny_hit() {   # deny_hit PATH — prints the protected path PATH is, is under, or contains
+  local e c; c=$(conf_host)
+  for e in "${MOUNT_DENY[@]}" "$STATE_DIR" "$(realpath -m -- "$STATE_DIR")" ${c:+"$(dirname "$c")"}; do
+    [[ $e == / ]] || e=${e%/}
+    if [[ $e == / ]]; then
+      [[ $1 != / ]] || { echo /; return 0; }   # '/' only matches itself
+    elif path_nests "$1" "$e"; then
+      echo "$e"; return 0
+    fi
+  done
+  return 1
+}
+
+node_mounts() {   # every khaos node (running or stopped): NAME|WORKSPACE|VOLUMES|MOUNTS
+  local ids
+  ids=$(docker ps -aq --filter label=khaos.node=khaos)
+  [[ -n $ids ]] || return 0
+  # shellcheck disable=SC2086 # one ID per word
+  { docker inspect -f '{{.Name}}|{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}' $ids || true; } \
+    | sed 's,^/,,' | sort
+}
+vol_users() {   # vol_users V NODE_MOUNTS — "a(ws),b": the nodes using V (labels are the record)
+  local v=$1 n ws vols mn e users=()
+  while IFS='|' read -r n ws vols mn; do
+    [[ -n $n ]] || continue
+    if [[ $ws == "$v" ]]; then users+=("$n(ws)"); continue; fi
+    for e in ${vols//,/ }; do
+      if [[ $e == "$v":* ]]; then users+=("$n"); break; fi
+    done
+  done <<<"$2"
+  (IFS=,; echo "${users[*]}")
+}
+
+volume_create() {
+  local v=${1:-} owner=1000:1000 mode=2770; valid_vol "$v"; shift
+  while (( $# )); do
+    case $1 in
+      --owner) owner=${2:?--owner needs UID:GID}; shift 2 ;;
+      --mode)  mode=${2:?--mode needs a mode}; shift 2 ;;
+      *)       die "unknown option '$1'" ;;
+    esac
+  done
+  [[ $owner =~ ^[0-9]{1,10}:[0-9]{1,10}$ ]] || die "--owner: numeric UID:GID, e.g. 1000:1000 (got '$owner')"
+  [[ $mode =~ ^[0-7]{3,4}$ ]] || die "--mode: 3 or 4 octal digits, e.g. 2770 (got '$mode')"
+  vol_lock
+  local dir=$VOL_DIR/$v
+  [[ ! -e $dir && ! -L $dir ]] || die "volume '$v' exists (owner and mode aren't changed; remove it and create it again)"
+  if ! { mkdir -m 700 "$dir" && mkdir "$dir/data" && chown "$owner" "$dir/data" && chmod "$mode" "$dir/data"; }; then
+    rm -rf -- "$dir"
+    die "couldn't create volume '$v'"
+  fi
+  log "volume $v: $dir/data ($owner, $mode) — on a node: --workspace $v, or --volume $v:/mounts/<name>"
+}
+
+volume_list() {
+  printf '%-24s %-12s %-5s %-7s %s\n' NAME OWNER MODE SIZE USED-BY
+  [[ -d $VOL_DIR && ! -L $VOL_DIR ]] || return 0
+  local d v nm users
+  nm=$(node_mounts)
+  for d in "$VOL_DIR"/*; do
+    v=${d##*/}
+    [[ -d $d && ! -L $d && -d $d/data && ! -L $d/data && $v =~ ^[a-z0-9-]+$ ]] || continue
+    users=$(vol_users "$v" "$nm")
+    printf '%-24s %-12s %-5s %-7s %s\n' "$v" "$(stat -c %u:%g "$d/data")" "$(stat -c %a "$d/data")" \
+      "$(du -sh "$d/data" | cut -f1)" "${users:--}"
+  done
+}
+
+volume_remove() {
+  local v=${1:-}; valid_vol "$v"; shift
+  (( $# == 0 )) || die "unknown option '$1'"
+  vol_lock
+  local dir=$VOL_DIR/$v users
+  [[ -d $dir && ! -L $dir ]] || die "no volume '$v'"
+  users=$(vol_users "$v" "$(node_mounts)")
+  [[ -z $users ]] || die "volume '$v' is used by ${users//,/, } (running or stopped) — remove those nodes, or --replace them without it"
+  rm -rf -- "$dir"
+  log "volume $v removed, with its data"
+}
+
+cmd_volume() {
+  local sub=${1:-}; (( $# )) && shift
+  case $sub in
+    create) volume_create "$@" ;;
+    list)   (( $# == 0 )) || die "usage: $0 volume list"; volume_list ;;
+    remove) volume_remove "$@" ;;
+    *)      die "usage: $0 volume create V [--owner UID:GID] [--mode MODE]  |  $0 volume list  |  $0 volume remove V" ;;
+  esac
+}
+
+# ws_guard DATA die|move — Docker makes the workspace volume's mount point in the node's
+# own workspace folder, DATA/workspace/data, which the node controls. It must be a real
+# folder (or absent). Before anything changed: die. After the old container is gone (it
+# could have changed it in between): move it aside and go on, so the node doesn't stay down.
+ws_guard() {
+  local p=$1/workspace/data moved
+  [[ -L $p || ( -e $p && ! -d $p ) ]] || return 0
+  [[ $2 == move ]] || die "$p is a symlink or not a folder — the workspace volume's mount point must be a folder; fix it in the node (rm /workspace/data) or on the host"
+  moved=$p.moved-$(date +%Y%m%d%H%M%S)
+  mv -T -- "$p" "$moved"
+  warn "$p was a symlink or not a folder: moved it to $moved"
+}
+
+host_roots() {   # the host folders the manager actually has (its label), one per line
+  local r; r=$(label "$MGR" khaos.mount-roots 2>/dev/null || true)
+  [[ -z $r ]] || tr , '\n' <<<"$r"
+}
+
+# host_folder_ok NODE SRC MODE NODE_MOUNTS — may NODE mount host folder SRC (MODE)? In the
+# manager, before anything changes; also for host mounts kept on --replace.
+host_folder_ok() {
+  local node=$1 src=$2 mode=$3 roots=() r under=0 real hit n ws vols mn e osrc omode
+  check_src "$src"
+  mapfile -t roots < <(host_roots)
+  (( ${#roots[@]} )) || die "--mount: no host folders on this host (MOUNT_ROOTS in khaos.conf is empty, or the node manager hasn't been restarted since)"
+  real=$(realpath -e -- "$src" 2>/dev/null || true)
+  [[ $real == "$src" ]] || die "--mount: '$src' doesn't exist, or there's a symlink in its path — give the real path"
+  for r in "${roots[@]}"; do
+    if [[ $src == "$r" || $src == "$r"/* ]]; then under=1; fi
+  done
+  (( under )) || die "--mount: '$src' isn't under MOUNT_ROOTS (${roots[*]})"
+  [[ -d $src && ! -L $src ]] || die "--mount: '$src' isn't a folder (only folders: no files, sockets, devices or FIFOs)"
+  if hit=$(deny_hit "$src"); then die "--mount: '$src' is, is under or contains $hit — never mounted"; fi
+  # no node may write into a folder above (or below) another node's mount
+  while IFS='|' read -r n ws vols mn; do
+    [[ -n $n && $n != "$node" ]] || continue
+    for e in ${mn//,/ }; do
+      osrc=${e%%:*} omode=${e##*:}
+      if path_nests "$src" "$osrc" && [[ $omode == rw || $mode == rw ]]; then
+        die "--mount: '$src' ($mode) nests with $n's host folder $osrc ($omode) — a folder that's mounted rw can't be inside or above another mount"
+      fi
+    done
+  done <<<"$4"
+}
+
+# Per kind, from 'node add': what was given (raw), whether it was cleared (--no-X)
+M_WS="" M_VOLS=() M_MNTS=() M_TMPS=()
+M_SET_WS=0 M_SET_VOLS=0 M_SET_MNTS=0 M_SET_TMPS=0     # 1 = given, 2 = cleared
+MOUNT_ARGS=() MOUNT_LABELS=() MOUNT_WS=""
+
+mount_kind() {   # mount_kind KIND -> its options: "--workspace --no-workspace", ...
+  case $1 in
+    WS)   echo "--workspace --no-workspace" ;;
+    VOLS) echo "--volume --no-volumes" ;;
+    MNTS) echo "--mount --no-mounts" ;;
+    TMPS) echo "--tmpfs --no-tmpfs" ;;
+  esac
+}
+mount_opt() {   # mount_opt KIND(WS|VOLS|MNTS|TMPS) given|clear — one option of that kind seen
+  local var=M_SET_$1 want=1 opts
+  [[ $2 == clear ]] && want=2
+  opts=$(mount_kind "$1")
+  if [[ ${!var} != 0 && ${!var} != "$want" ]]; then
+    die "${opts% *} and ${opts#* } can't be used together"
+  fi
+  [[ $1 != WS || $want != 1 || ${!var} == 0 ]] || die "--workspace: at most once"
+  printf -v "$var" %s "$want"
+}
+
+# mount_plan NAME EXISTS REPLACE — the node's resulting mounts (new, cleared, or kept from
+# the old container's labels), all checked here, before anything changes. Sets
+# MOUNT_ARGS (docker run), MOUNT_LABELS, MOUNT_WS; holds the volume lock if volumes are used.
+mount_plan() {
+  local name=$1 exists=$2 replace=$3 k
+  MOUNT_ARGS=() MOUNT_LABELS=() MOUNT_WS=""
+  for k in WS VOLS MNTS TMPS; do
+    k=M_SET_$k
+    [[ ${!k} != 2 || $replace == 1 ]] || { k=$(mount_kind "${k#M_SET_}"); die "${k#* } only with --replace"; }
+  done
+  [[ $M_SET_MNTS != 1 || $TRUST == host ]] || die "--mount (host folders) only from the host itself"
+
+  local ws=$M_WS vols=("${M_VOLS[@]}") mnts=("${M_MNTS[@]}") tmps=("${M_TMPS[@]}") old
+  if [[ $exists == 1 ]]; then   # --replace: what isn't given or cleared is kept
+    if [[ $M_SET_WS == 0 ]]; then ws=$(label "$name" khaos.workspace); fi
+    if [[ $M_SET_VOLS == 0 ]]; then old=$(label "$name" khaos.volumes); IFS=, read -ra vols <<<"$old"; fi
+    if [[ $M_SET_MNTS == 0 ]]; then old=$(label "$name" khaos.mounts);  IFS=, read -ra mnts <<<"$old"; fi
+    if [[ $M_SET_TMPS == 0 ]]; then old=$(label "$name" khaos.tmpfs);   IFS=, read -ra tmps <<<"$old"; fi
+  fi
+  [[ $M_SET_WS != 2 ]] || ws=""
+
+  local total=$(( ${#vols[@]} + ${#mnts[@]} + ${#tmps[@]} )) dsts=() e v dst mode src size bytes max nm
+  [[ -z $ws ]] || total=$(( total + 1 ))
+  (( total <= MOUNT_MAX )) || die "$total mounts — at most $MOUNT_MAX per node"
+  if [[ -n $ws || ${#vols[@]} != 0 ]]; then vol_lock; fi   # until docker run has returned
+  local lv=() lm=() lt=()
+
+  if [[ -n $ws ]]; then
+    vol_ok "$ws"
+    MOUNT_WS=$ws
+    MOUNT_ARGS+=(--mount "type=bind,src=$VOL_DIR/$ws/data,dst=$WS_DST,bind-propagation=rprivate")
+    MOUNT_LABELS+=(--label "khaos.workspace=$ws")
+  fi
+  for e in "${vols[@]}"; do
+    [[ $(colons "$e") =~ ^[12]$ ]] || die "--volume: '$e' — V:DST or V:DST:ro|rw"
+    IFS=: read -r v dst mode <<<"$e"; mode=${mode:-rw}
+    vol_ok "$v"; check_target --volume "$dst"; check_mode --volume "$mode"
+    [[ " ${dsts[*]} " != *" $dst "* ]] || die "--volume: target $dst is used twice"
+    dsts+=("$dst"); lv+=("$v:$dst:$mode")
+    MOUNT_ARGS+=(--mount "type=bind,src=$VOL_DIR/$v/data,dst=$dst$(ro_opt "$mode"),bind-propagation=rprivate")
+  done
+  if (( ${#tmps[@]} )); then max=$(size_bytes TMPFS_MAX "$TMPFS_MAX") || exit 1; fi
+  for e in "${tmps[@]}"; do
+    [[ $(colons "$e") =~ ^[01]$ ]] || die "--tmpfs: '$e' — DST or DST:SIZE"
+    IFS=: read -r dst size <<<"$e"; size=${size:-64m}
+    check_target --tmpfs "$dst"
+    bytes=$(size_bytes --tmpfs "$size") || exit 1
+    (( bytes <= max )) || die "--tmpfs: $size is more than TMPFS_MAX ($TMPFS_MAX)"
+    [[ " ${dsts[*]} " != *" $dst "* ]] || die "--tmpfs: target $dst is used twice"
+    dsts+=("$dst"); lt+=("$dst:$size")
+    MOUNT_ARGS+=(--mount "type=tmpfs,dst=$dst,tmpfs-size=$bytes,tmpfs-mode=1777")
+  done
+  if (( ${#mnts[@]} )); then nm=$(node_mounts); fi
+  for e in "${mnts[@]}"; do
+    [[ $(colons "$e") =~ ^[12]$ ]] || die "--mount: '$e' — SRC:DST or SRC:DST:ro|rw"
+    IFS=: read -r src dst mode <<<"$e"; mode=${mode:-ro}
+    check_src "$src"; check_target --mount "$dst"; check_mode --mount "$mode"
+    [[ " ${dsts[*]} " != *" $dst "* ]] || die "--mount: target $dst is used twice"
+    if [[ $M_SET_MNTS == 0 ]]; then   # kept from the old container: checked again, all of it
+      ( host_folder_ok "$name" "$src" "$mode" "$nm" ) \
+        || die "$name's host folder $src (kept on --replace) doesn't pass the checks any more — --replace with --no-mounts, or fix it on the host"
+    else
+      host_folder_ok "$name" "$src" "$mode" "$nm"
+    fi
+    dsts+=("$dst"); lm+=("$src:$dst:$mode")
+    MOUNT_ARGS+=(--mount "type=bind,src=$src,dst=$dst$(ro_opt "$mode"),bind-propagation=rprivate,bind-recursive=disabled")
+  done
+  if (( ${#lv[@]} )); then MOUNT_LABELS+=(--label "khaos.volumes=$(IFS=,; echo "${lv[*]}")"); fi
+  if (( ${#lm[@]} )); then MOUNT_LABELS+=(--label "khaos.mounts=$(IFS=,; echo "${lm[*]}")"); fi
+  if (( ${#lt[@]} )); then MOUNT_LABELS+=(--label "khaos.tmpfs=$(IFS=,; echo "${lt[*]}")"); fi
+  return 0
+}
+
 # ------------------------------------------------------------------ commands --
 cmd_add() {   # khaos nodes only: the controller is 'controller apply', the manager 'manager start'
   local name=${1:-}; valid_name "$name"; shift
@@ -332,6 +664,14 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
       --run-as)     run_as=${2:?}; shift 2 ;;
       --image)      image=${2:?}; shift 2 ;;
       --replace)    replace=1; shift ;;
+      --workspace)  mount_opt WS given;   M_WS=${2:?--workspace needs a volume}; shift 2 ;;
+      --volume)     mount_opt VOLS given; M_VOLS+=("${2:?--volume needs V:DST[:ro|rw]}"); shift 2 ;;
+      --mount)      mount_opt MNTS given; M_MNTS+=("${2:?--mount needs SRC:DST[:ro|rw]}"); shift 2 ;;
+      --tmpfs)      mount_opt TMPS given; M_TMPS+=("${2:?--tmpfs needs DST[:SIZE]}"); shift 2 ;;
+      --no-workspace) mount_opt WS clear; shift ;;
+      --no-volumes) mount_opt VOLS clear; shift ;;
+      --no-mounts)  mount_opt MNTS clear; shift ;;
+      --no-tmpfs)   mount_opt TMPS clear; shift ;;
       --)           shift; app=("$@"); break ;;
       *)            die "unknown option '$1' (see '$0 help')" ;;
     esac
@@ -362,11 +702,18 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
   docker image inspect "$image" >/dev/null 2>&1 \
     || die "image '$image' not found — build it: docker build -t $image images/khaos-node/"
 
+  local exists=0
   if docker container inspect "$name" >/dev/null 2>&1; then
     [[ $replace == 1 ]] || die "container '$name' exists — use --replace to recreate it"
     is_node "$name" || die "'$name' exists but wasn't created by this script; not touching it"
     local oldrole; oldrole=$(label "$name" khaos.node)
     [[ $oldrole == khaos ]] || die "'$name' is a $oldrole node, not a khaos node"
+    exists=1
+  fi
+  # volumes, tmpfs, host folders: all checked before the old container goes
+  mount_plan "$name" "$exists" "$replace"
+  [[ -z $MOUNT_WS ]] || ws_guard "$data" die
+  if [[ $exists == 1 ]]; then
     [[ -d $data ]] || copy_home "$name" "$data"
     log "removing existing $name"
     docker rm -f "$name" >/dev/null
@@ -389,6 +736,11 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
   [[ -n $run_as ]]  && RUN_ARGS+=(-e "RUN_AS=$run_as")
   [[ -n $proxy ]]   && proxy_env "$proxy"
   RUN_ARGS+=("${envs[@]}")
+  # after the node's own /workspace (Docker mounts parents first): the workspace volume
+  # over /workspace/data, then /mounts/*. The old node is gone now, so its mount point
+  # can't change any more: check it once more.
+  [[ -z $MOUNT_WS ]] || ws_guard "$data" move
+  RUN_ARGS+=("${MOUNT_LABELS[@]}" "${MOUNT_ARGS[@]}")
 
   log "starting khaos node $name"
   start_node "$name" "$image" "${app[@]}"
@@ -711,11 +1063,16 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
 
+  local ws vols mnts tmps
+  IFS='|' read -r ws vols mnts tmps < <(docker inspect -f \
+    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}' "$name")
+
   # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
   local hostname=$fqdn; [[ $role != controller ]] || hostname=$ip
   if [[ $machine == 1 ]]; then
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
-      "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status"
+      "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status" \
+      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps"
     return
   fi
 
@@ -726,6 +1083,16 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   if [[ $role == khaos && -d $NODES_DIR/$name/data ]]; then
     echo "data:      $NODES_DIR/$name/data  (home and /workspace, kept on --replace)"
   fi
+  [[ -z $ws ]] || echo "workspace: $ws  ($WS_DST, rw)"
+  local e w=0 a b c
+  for e in ${vols//,/ } ${mnts//,/ } ${tmps//,/ }; do
+    IFS=: read -r a b c <<<"$e"
+    [[ $b == /* ]] || b=$a          # tmpfs: DST:SIZE
+    (( ${#b} <= w )) || w=${#b}
+  done
+  for e in ${vols//,/ }; do IFS=: read -r a b c <<<"$e"; printf 'mount:     %-*s  volume %s, %s\n' "$w" "$b" "$a" "$c"; done
+  for e in ${mnts//,/ }; do IFS=: read -r a b c <<<"$e"; printf 'mount:     %-*s  host %s, %s\n' "$w" "$b" "$a" "$c"; done
+  for e in ${tmps//,/ }; do IFS=: read -r a b <<<"$e"; printf 'mount:     %-*s  tmpfs %s\n' "$w" "$a" "$b"; done
   if [[ $(label "$name" khaos.tailscale) == 1 ]]; then
     local ts_ip ts_state
     ts_state=$(docker exec "$name" sh -c 'tailscale status --json 2>/dev/null | jq -r .BackendState' 2>/dev/null || true)
@@ -743,13 +1110,22 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   ssh_snippet "$role" "$short" "$hostname" "$user" "$(client_jump ssh)" "$pubport"
 }
 
+mounts_short() {   # mounts_short WS VOLS MNTS TMPS -> "ws:V +N", "+N" or "-"
+  local n=0 e out=""
+  for e in ${2//,/ } ${3//,/ } ${4//,/ }; do n=$((n + 1)); done
+  [[ -z $1 ]] || out="ws:$1"
+  (( n == 0 )) || out="${out:+$out }+$n"
+  echo "${out:--}"
+}
+
 cmd_list() {
-  local c name role ips user status
-  printf '%-24s %-11s %-16s %-10s %s\n' NAME ROLE IP USER STATUS
+  local c name role ips user status ws vols mnts tmps
+  printf '%-24s %-11s %-16s %-10s %-16s %s\n' NAME ROLE IP USER MOUNTS STATUS
   for c in $(docker ps -aq --filter label=khaos.node); do
-    IFS='|' read -r name role ips user status < <(docker inspect -f \
-      '{{.Name}}|{{index .Config.Labels "khaos.node"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}|{{index .Config.Labels "khaos.ssh-user"}}|{{.State.Status}}' "$c")
-    printf '%-24s %-11s %-16s %-10s %s\n' "${name#/}" "$role" "${ips% }" "$user" "$status"
+    IFS='|' read -r name role ips user status ws vols mnts tmps < <(docker inspect -f \
+      '{{.Name}}|{{index .Config.Labels "khaos.node"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}|{{index .Config.Labels "khaos.ssh-user"}}|{{.State.Status}}|{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}' "$c")
+    printf '%-24s %-11s %-16s %-10s %-16s %s\n' "${name#/}" "$role" "${ips% }" "$user" \
+      "$(mounts_short "$ws" "$vols" "$mnts" "$tmps")" "$status"
   done
   local s; s=$(docker inspect -f '{{.State.Status}}' "$CTRL" 2>/dev/null || true)
   if [[ -z $s ]]; then
@@ -760,6 +1136,51 @@ cmd_list() {
 }
 
 # ---------------------------------------------------------------- manager --
+
+# mount_roots_check — MOUNT_ROOTS from khaos.conf, on the host before the manager
+# starts: real folders, nothing protected, Docker new enough. Sets ROOT_ARGS (mounted
+# read-only at the same path into the manager, which checks --mount paths there).
+ROOT_ARGS=()
+mount_roots_check() {
+  ROOT_ARGS=()
+  (( ${#MOUNT_ROOTS[@]} )) || return 0
+  local api ma mi r p hit listed=()
+  api=$(docker version -f '{{.Server.APIVersion}}' 2>/dev/null || true)
+  IFS=. read -r ma mi <<<"$api"
+  [[ $ma =~ ^[0-9]+$ && $mi =~ ^[0-9]+$ ]] && (( ma > 1 || (ma == 1 && mi >= 44) )) \
+    || die "MOUNT_ROOTS needs Docker Engine 25 or newer (API 1.44, for bind-recursive=disabled); this one has API ${api:-?} — empty MOUNT_ROOTS in $CONF, or update Docker (volumes and tmpfs work without it)"
+  for r in "${MOUNT_ROOTS[@]}"; do
+    [[ $r =~ ^/[A-Za-z0-9._/@+-]+$ && $r != *//* && $r != */ && /$r/ != */./* && /$r/ != */../* ]] \
+      || die "MOUNT_ROOTS: bad path '$r' — absolute, A-Z a-z 0-9 . _ / @ + -, no . or .. or '//', no trailing /"
+    [[ $(realpath -e -- "$r" 2>/dev/null || true) == "$r" ]] \
+      || die "MOUNT_ROOTS: '$r' doesn't exist or has a symlink in its path — give the real path of a folder"
+    [[ -d $r ]] || die "MOUNT_ROOTS: '$r' isn't a folder"
+    if hit=$(deny_hit "$r"); then die "MOUNT_ROOTS: '$r' is, is under or contains $hit — never mounted"; fi
+    [[ " ${listed[*]} " != *" $r "* ]] || die "MOUNT_ROOTS: '$r' is listed twice"
+    listed+=("$r")
+    # whoever can write in a root (or swap a folder above it) decides what nodes see
+    p=$r
+    while :; do
+      if [[ $(stat -c %u "$p") != 0 ]] || (( 0$(stat -c %a "$p") & 022 )); then
+        warn "MOUNT_ROOTS: $p is $(stat -c '%U:%G %a' "$p") — whoever can write there can change what '$r' gives nodes"
+      fi
+      [[ $p != / ]] || break
+      p=$(dirname "$p")
+    done
+    ROOT_ARGS+=(--mount "type=bind,src=$r,dst=$r,readonly,bind-propagation=rprivate")
+  done
+  ROOT_ARGS+=(--label "khaos.mount-roots=$(IFS=,; echo "${MOUNT_ROOTS[*]}")")
+}
+
+# roots_current — before 'node add --mount' on the host: the manager must have the roots
+# khaos.conf lists now (its own copy of the conf may be stale; its label is what's mounted)
+roots_current() {
+  local want have
+  want=$(IFS=,; echo "${MOUNT_ROOTS[*]}")
+  have=$(label "$MGR" khaos.mount-roots 2>/dev/null || true)
+  [[ $want == "$have" ]] \
+    || die "MOUNT_ROOTS changed — restart the node manager: khaos-nodes.sh manager start (it has: ${have:-none}; $CONF: ${want:-none})"
+}
 
 manager_start() {
   local ip image=$NODE_MGR_IMAGE from=""; ip=$(mgr_ip "$HOST_ID")
@@ -777,6 +1198,7 @@ manager_start() {
   docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
   docker image inspect "$image" >/dev/null 2>&1 \
     || die "image '$image' not found — build it: docker build -f images/nodemgr/Dockerfile -t $image ."
+  mount_roots_check
 
   if docker container inspect "$MGR" >/dev/null 2>&1; then
     [[ $(label "$MGR" khaos.node) == manager ]] || die "a container named $MGR exists and isn't the manager"
@@ -809,7 +1231,9 @@ manager_start() {
     -v "$akdir:/etc/ssh/authorized_keys:ro" \
     -v "$STATE_DIR/sync:/etc/ssh/sync_keys:ro" \
     -e "SYNC_INTERVAL=$SYNC_INTERVAL" \
+    "${ROOT_ARGS[@]}" \
     "$image" >/dev/null
+  (( ${#MOUNT_ROOTS[@]} == 0 )) || log "host folders for --mount (read-only in the manager): ${MOUNT_ROOTS[*]}"
 
   local pub=$NODES_DIR/$MGR/hostkeys/ssh_host_ed25519_key.pub
   for _ in $(seq 1 30); do [[ -f $pub ]] && break; sleep 0.5; done
@@ -1385,6 +1809,15 @@ take_flag() {   # take_flag FLAG ARGS... -> ARGS without FLAG (before any --); 0
   return "$seen"
 }
 
+has_flag() {   # has_flag FLAG ARGS... — is FLAG among ARGS (before any --)?
+  local flag=$1 a; shift
+  for a in "$@"; do
+    [[ $a != -- ]] || return 1
+    [[ $a != "$flag" ]] || return 0
+  done
+  return 1
+}
+
 rule_allows() {   # rule_allows PROTO IP PORT RULE... -> does a rule allow PROTO to IP:PORT?
   local want_p=$1 want_ip=$2 want_port=$3 r p ip port; shift 3
   for r in "$@"; do
@@ -1548,7 +1981,14 @@ if [[ -n $TARGET_HOSTS ]]; then
   fi
 fi
 if [[ $remote == 1 ]]; then
+  # only for a clearer message: nodemgr-run and the manager refuse it anyway
+  if [[ $cmd == add ]] && has_flag --mount "$@"; then
+    die "--mount: a host folder only means something on its own host; run it there without -H"
+  fi
   case $cmd in
+    volume)
+      [[ ${1:-} == list || $TARGET_HOSTS != *,* ]] || die "several hosts (-H $TARGET_HOSTS) only for 'volume list'"
+      remote_run "$TARGET_HOSTS" volume "$@" ;;
     add|remove) (remote_run "$TARGET_HOSTS" node "$cmd" "$@") || exit; after_cmd "$cmd"; exit 0 ;;
     keys|info|list) remote_run "$TARGET_HOSTS" node "$cmd" "$@" ;;
     proxy)
@@ -1582,7 +2022,9 @@ if [[ -z ${NODEMGR:-} ]]; then
       manager_run "$cmd" "$@"; exit ;;
     add|remove|keys|info|list)
       need_docker
+      if [[ $cmd == add ]] && has_flag --mount "$@"; then roots_current; fi
       manager_run node "$cmd" "$@" || exit; after_cmd "$cmd"; exit 0 ;;
+    volume) need_docker; manager_run volume "$@"; exit ;;
     *) usage ;;
   esac
 fi
@@ -1596,5 +2038,6 @@ case "$cmd" in
   manager) need_root; need_docker; cmd_manager "$@" ;;
   controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;
+  volume)  need_root; need_docker; cmd_volume "$@" ;;
   *)      usage ;;
 esac

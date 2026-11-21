@@ -5,7 +5,8 @@
 #   - herdr-core ('hc'), pinned below; removed again in the controller and node manager images
 #   - coding agent CLIs, khaos nodes only (last stage): Claude Code ('claude') and
 #     GitHub Copilot CLI ('copilot'), pinned below
-#   - khaos nodes only (last stage): interactive logins start in /workspace
+#   - khaos nodes only (last stage): interactive logins start in /workspace; /mounts for
+#     volumes, tmpfs and host folders (khaos-nodes.sh node add --volume/--tmpfs/--mount)
 #
 # Two stages: 'base' (everything but the agent CLIs) is what the controller and node
 # manager images are built from (as khaos-base), so they don't carry ~500 MB of CLIs;
@@ -116,4 +117,6 @@ RUN case "$(dpkg --print-architecture)" in \
 # user's home) from the host, so both survive re-creation; without that mount it's an
 # ordinary folder in the container.
 COPY workspace.sh /etc/profile.d/khaos-workspace.sh
-RUN install -d -o "$SSH_USER" -g "$SSH_USER" /workspace
+RUN install -d -o "$SSH_USER" -g "$SSH_USER" /workspace \
+ # /mounts/<name>: where 'node add --volume/--tmpfs/--mount' put their mounts (docs/adr/0004)
+ && install -d -m 755 /mounts

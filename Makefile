@@ -10,10 +10,10 @@ KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id
 
 SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh \
               images/controller-node/ts-entrypoint.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh
+              .devcontainer/post-create.sh tests/volumes.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
-.PHONY: help lint images up test demo down clean
+.PHONY: help lint images up test demo demo-volumes down clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -44,6 +44,7 @@ test: up ## run khaos-setup.sh's isolation/DNS tests
 	$(SUDO) ./khaos-setup.sh test
 
 demo: up images ## start the node manager, then add/list/remove a khaos node through it
+	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
 	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
 	@echo "--- the node manager is always at .4 (no --ip)"
 	$(SUDO) ./khaos-nodes.sh manager start --ip 10.21.1.9 2>&1 | grep -q "unknown option '--ip'"
@@ -239,6 +240,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	t=$$(mktemp); { cat $(CONF); echo 'SSH_JUMP=admin@old.example'; } >$$t; \
 	  out=$$(sudo env CONF=$$t ./khaos-nodes.sh node list 2>&1); rc=$$?; rm -f $$t; \
 	  echo "$$out"; [ $$rc = 0 ] && ! echo "$$out" | grep -q SSH_JUMP
+	@echo "--- volumes, workspace volumes, tmpfs and host folders (tests/volumes.sh)"
+	KEY=$(KEY) tests/volumes.sh
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"
@@ -289,6 +292,9 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	$(SUDO) ./khaos-nodes.sh controller remove --purge
 	! sudo test -e $(STATE)/nodes/ctl
 
+demo-volumes: up images ## only the volume/mount tests (restarts the node manager, applies the controller)
+	KEY=$(KEY) tests/volumes.sh
+
 down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	-$(SUDO) ./khaos-nodes.sh proxy stop
 	-for n in $$(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}'); do \
@@ -298,5 +304,5 @@ down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh down
 
 clean: down ## also delete sandbox state and images
-	sudo rm -rf /etc/khaos-dev
+	sudo rm -rf /etc/khaos-dev /srv/khaos-test
 	-docker image rm khaos-node khaos-controller khaos-nodemgr khaos-proxy khaos-wg

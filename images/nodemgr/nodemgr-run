@@ -5,6 +5,9 @@
 # operations on KHAOS nodes, logs them, and hands them to khaos-nodes.sh.
 set -euo pipefail
 export NODEMGR=1     # khaos-nodes.sh: we are the node manager (sudo dropped the env)
+# Who called, for khaos-nodes.sh: 'host' only in the host's own branch below. Set here,
+# unconditionally — never passed on from this process's environment (docs/adr/0004).
+export KHAOS_TRUST=remote
 
 # Audit log in the host's state dir (mounted at the same path), which comes from the
 # host's khaos.conf (mounted read-only; khaos-nodes.sh reads the same file). Never from
@@ -76,8 +79,9 @@ fi
 # the host itself: every node and proxy command, and the controller (ctl);
 # the manager itself only with 'khaos-nodes.sh manager ...', which never comes here
 if [[ -n $local_caller ]]; then
+  export KHAOS_TRUST=host
   case $cmd in
-    node|proxy|controller) ;;
+    node|proxy|controller|volume) ;;
     *) deny "'$cmd' is not a node-manager command" ;;
   esac
   [[ $sub != add || ${args[2]:-} != nodemgr ]] || deny "the node manager is started with 'khaos-nodes.sh manager start'"
@@ -102,7 +106,16 @@ case $cmd in
     esac
     audit_cmd
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
-  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, proxy domains, proxy logs)" ;;
+  volume)
+    # managed volumes (docs/adr/0004): volume create|remove NAME [options], volume list
+    case ${args[1]:-} in
+      create|remove) [[ -n ${args[2]:-} && ${args[2]} != -* ]] || deny "volume ${args[1]}: missing volume name" ;;
+      list)          [[ ${#args[@]} == 2 ]] || deny "volume list takes no arguments" ;;
+      *)             deny "volume: create, list or remove" ;;
+    esac
+    audit_cmd
+    exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
+  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, volume, proxy domains, proxy logs)" ;;
 esac
 
 for a in "${args[@]:2}"; do
@@ -110,6 +123,9 @@ for a in "${args[@]:2}"; do
   case $a in
     --key-file|--github)
       deny "$a must be resolved on the client — use khaos-nodes.sh -H <id>" ;;
+    # host folders: only from the host itself (khaos-nodes.sh checks it again)
+    --mount)
+      deny "--mount (host folders) only from the host itself" ;;
   esac
 done
 
