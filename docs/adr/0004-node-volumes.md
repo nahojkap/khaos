@@ -1,9 +1,9 @@
 # ADR 0004: Custom volume mounts for khaos nodes
 
-- **Status:** Proposed — to be reviewed in detail before implementation
-- **Date:** 2026-11-20
-- **Depends on:** ADR 0003 (one controller per host, branch `one-controller-per-host`) and
-  the planned persistent `/home/<user>` and `/workspace` per node. Build this after both.
+- **Status:** Accepted (2026-11-21) — not implemented yet
+- **Date:** 2026-11-20; decisions recorded 2026-11-21
+- **Depends on:** ADR 0003 (one controller per host) and the persistent `/home/<user>` and
+  `/workspace` per node. Both are on main.
 
 ## Context
 
@@ -28,10 +28,11 @@ Two constraints from the code:
 
 ## Decision
 
-### Three kinds of mount
+### Kinds of mount
 
 | Kind | Syntax on `node add` | Who may ask | Default |
 |---|---|---|---|
+| **Workspace volume** — a managed volume at the fixed path `/workspace/data` | `--workspace V` | host and remote | rw |
 | **Managed volume** — a folder khaos creates, shareable by nodes on the same host | `--volume V:DST[:ro]` | host and remote | rw |
 | **tmpfs** — scratch space in RAM | `--tmpfs DST[:SIZE]` | host and remote | 64m, capped by `TMPFS_MAX` (default 1g) |
 | **Host folder** | `--mount SRC:DST[:rw]` | **host only**, under `MOUNT_ROOTS` | **ro** |
@@ -52,6 +53,28 @@ belong to something else), mounts on `ctl` or the node manager, sharing across h
 - `node remove --purge` never deletes a volume (volumes are never under `$NODES_DIR`).
 - Mounted with `--mount type=bind,src=…,dst=…[,readonly],bind-propagation=rprivate`:
   a plain bind keeps the same-path invariant and keeps data with the rest of the state.
+
+### Workspace volume
+
+A persistent place for the node's work that other nodes **on the same host** can share
+(e.g. several agents on one repository).
+
+- `--workspace V` mounts the managed volume V read-write at `/workspace/data`. At most
+  one per node; any number of nodes may use the same V.
+- Managed volumes only: no host folder (`--mount`) and no tmpfs there. V must exist, as
+  for `--volume`.
+- Coordinating concurrent work is the caller's job: e.g. one git worktree per node.
+  khaos doesn't lock anything inside the volume.
+- The node's own `/workspace` stays per node, as today. `/workspace/data` is reserved:
+  other mounts can't target it (they go under `/mounts`, below).
+- Without `--workspace` nothing is mounted there. If the node created its own
+  `/workspace/data`, a workspace volume mounted later hides it (it isn't deleted, and
+  reappears with `--no-workspace`). The docs say so; khaos doesn't detect it.
+- Ownership: the default volume owner (`1000:1000`, `2770`) fits the login user. The
+  entrypoint's `own_tree` already prunes mount points, so it never re-owns the volume.
+- Label `khaos.workspace=V`. `--replace` keeps it unless `--workspace W` or
+  `--no-workspace`. `volume remove` counts it as a use. `node info` shows it,
+  `--machine` adds `workspace=`.
 
 ### Host folders
 
@@ -80,20 +103,25 @@ belong to something else), mounts on `ctl` or the node manager, sharing across h
   (set unconditionally; an SSH caller can't inject it). `-H` with `--mount` is refused
   even from another host's root: a host path only means something on its own host.
 
-### Where a mount may land in the node (all kinds)
+### Where a mount may land in the node
 
-- Same syntax rules as the source; only under `/data`, `/mnt`, `/srv`, `/opt`, or a
-  subfolder of `/workspace` (never `/workspace` itself).
+- The workspace volume: always `/workspace/data`.
+- Everything else (`--volume`, `--mount`, `--tmpfs`): only `/mounts/<name>`, exactly one
+  level, `<name>` matching `^[A-Za-z0-9._@+-]+$` and not `.` or `..`. The image creates
+  `/mounts` (root-owned, 0755).
 - So never `/`, `/etc`, `/usr`, `/proc`, `/run`, `/tmp`, the SSH keys or authorized keys,
-  `/home/**` (the persistent home).
-- No duplicate targets, no target inside another of the same node's targets.
+  `/home/**` (the persistent home), `/workspace` or anything in it.
+- No duplicate targets. One level means no target can be inside another.
 
 ### Recording, `--replace`, info
 
-- Labels on the container are the only record: `khaos.volumes`, `khaos.mounts`,
-  `khaos.tmpfs` (the character rules make `,` and `:` safe separators).
-- `--replace`: per kind, new options replace the old set, `--no-volumes` / `--no-mounts`
-  / `--no-tmpfs` clear it, otherwise the old set is kept (like keys — losing access to
+- Labels on the container are the only record: `khaos.workspace`, `khaos.volumes`,
+  `khaos.mounts`, `khaos.tmpfs` (the character rules make `,` and `:` safe separators).
+- Changing mounts means re-creating the node (`--replace`): Docker can't add or remove
+  mounts on a running container. Mount propagation or `nsenter` could, but would break
+  the `rprivate` rule and bypass the node manager, so they're not used.
+- `--replace`: per kind, new options replace the old set, `--no-workspace` /
+  `--no-volumes` / `--no-mounts` / `--no-tmpfs` clear it, otherwise the old set is kept (like keys — losing access to
   data on an image update is the worse failure). Everything is validated **before** the
   old container is removed. A remote caller may keep existing host mounts as they are
   (keeping isn't granting; denylist and nesting are re-checked) but never add, change or
@@ -106,9 +134,9 @@ belong to something else), mounts on `ctl` or the node manager, sharing across h
 
 ### Other rules
 
-- The node entrypoint never changes ownership of mounts. The planned home/`/workspace`
-  ownership fix must not cross mount points (non-recursive or `find -xdev`), or it would
-  re-own a volume mounted under `/workspace/`.
+- The node entrypoint never changes ownership of mounts. Its home/`/workspace`
+  ownership fix (`own_tree`) already prunes every mount point, so `/workspace/data`
+  keeps the volume's owner; a test pins that.
 - Volumes, host folders and `MOUNT_ROOTS` are per host. `-H 2 volume create shared` is
   host 2's own `shared`. No replication or sync between hosts: use git, an artifact store
   reachable through the proxy, or a copy per host.
@@ -133,13 +161,14 @@ belong to something else), mounts on `ctl` or the node manager, sharing across h
 1. This ADR accepted, help text skeleton.
 2. `KHAOS_TRUST` from `nodemgr-run`; `volume` command plumbing for host and remote.
 3. `volume create/list/remove`, lock, in-use check.
-4. `--volume` on `node add`, labels, `node info`/`list`.
-5. `--replace` keep/replace/clear.
-6. `--tmpfs`.
-7. Host folders: `MOUNT_ROOTS`, read-only roots in the manager, the checks above, remote
+4. `/mounts` in the node image; `--volume` on `node add`, labels, `node info`/`list`.
+5. `--workspace`.
+6. `--replace` keep/replace/clear.
+7. `--tmpfs`.
+8. Host folders: `MOUNT_ROOTS`, read-only roots in the manager, the checks above, remote
    refusal.
-8. (Optional) `NODE_VOLUMES` defaults in khaos.conf: managed volumes only.
-9. README, khaos.conf.example, CLAUDE.md invariants (host paths only from the host under
+9. (Later) `NODE_VOLUMES` defaults in khaos.conf: managed volumes only.
+10. README, khaos.conf.example, CLAUDE.md invariants (host paths only from the host under
    `MOUNT_ROOTS`, built options only; `--purge` never deletes volumes; volume data under
    `$STATE_DIR/volumes`).
 
@@ -147,8 +176,13 @@ belong to something else), mounts on `ctl` or the node manager, sharing across h
 
 - A file written through a shared volume in one node is visible in another; writes to a
   `:ro` mount fail.
-- Unknown volume, bad targets (`/etc`, `/home/admin`, `/workspace`, `/data/../etc`,
-  `/data/x,y`, duplicates) refused before any container changes.
+- Unknown volume, bad targets (`/etc`, `/home/admin`, `/workspace`, `/workspace/data`,
+  `/mounts`, `/mounts/a/b`, `/mounts/..`, `/mounts/x,y`, duplicates) refused before any
+  container changes.
+- Workspace: two nodes with `--workspace shared` see each other's files at
+  `/workspace/data`, owned by the login user; the node's own `/workspace` files stay
+  separate; a second `--workspace` and `--workspace` with a missing volume are refused;
+  `--no-workspace` on `--replace` unmounts it and the volume data stays.
 - `volume remove` refused while a stopped node uses it; `--purge` leaves the volume data.
 - `--replace` keeps, replaces, clears; with a missing volume it fails and the old node
   keeps running.
@@ -162,15 +196,14 @@ belong to something else), mounts on `ctl` or the node manager, sharing across h
 - Not testable in the dev container: SELinux hosts, NFS or other submounts under a root,
   a real full disk, the symlink race itself, a daemon restart with mounts, several hosts.
 
-## Open questions (recommendation first)
+## Decisions on the open questions (2026-11-21)
 
-1. Host folders at all? **Yes, host only, behind `MOUNT_ROOTS` (empty = off)** / never
-   (use volumes) / anywhere outside the denylist.
-2. Create a volume implicitly on `--volume`? **No** / yes, default owner.
-3. Remote `volume remove`? **Allowed when unused, logged** / host only.
-4. Mounts on `--replace`? **Keep unless respecified or cleared** / reset like `--env`.
-5. Targets under `/home/<user>`? **No** / subfolders, once the home ownership fix is
-   non-recursive.
-6. Size limits? **None now; separate filesystem** / loop-mounted images / XFS quotas.
-7. Single files as host mounts? **Folders only** / read-only files too (e.g. a CA bundle).
-8. Default volumes for every node (`NODE_VOLUMES`)? **Later, volumes only** / never.
+1. Host folders: yes, host only, behind `MOUNT_ROOTS` (empty = off).
+2. `--volume` never creates a volume.
+3. Remote `volume remove`: allowed when unused, logged.
+4. `--replace` keeps mounts unless respecified or cleared.
+5. Mount targets: `/mounts/<name>` only, plus the workspace volume at `/workspace/data`.
+   Nothing under `/home/<user>`.
+6. Size limits: none now; put `$STATE_DIR` on its own filesystem.
+7. Host mounts are folders only.
+8. `NODE_VOLUMES` defaults: later, managed volumes only.
