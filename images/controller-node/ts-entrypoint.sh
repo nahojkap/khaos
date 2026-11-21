@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # khaos-controller entrypoint: start Tailscale, then hand over to the khaos-node
-# entrypoint (sshd + CMD). Tailscale only ever links CONTROLLERS — khaos is never
-# advertised or forwarded to; remote controllers reach khaos by hopping through a
-# local controller (ssh -J), so CTRL_TO_KHAOS still decides everything.
+# entrypoint (sshd + CMD). Tailscale only ever links the CONTROLLER networks — khaos is
+# never advertised or forwarded to; remote clients reach khaos by hopping through a
+# host's controller (ssh -J admin@ctl.h<ID>...), so CTRL_TO_KHAOS still decides everything.
 #
 # Modes (TS_MODE):
 #   off      (default) a plain controller — no Tailscale
-#   gateway  runs on a khaos host's controller network. Advertises that
-#            controller subnet to the tailnet so remote controllers can reach it.
-#   remote   runs anywhere else (a remote site, a laptop's Docker). Joins the tailnet,
-#            accepts the gateways' routes and uses tailnet DNS, so it can reach the
-#            controller networks — it is the "remote controller".
+#   gateway  the host's controller, ctl (CONTROLLER_TAILSCALE=1). Advertises its
+#            controller subnet to the tailnet so remote clients can reach it.
+#   remote   runs off-host (a remote site, a laptop's Docker), never on a khaos host's
+#            networks. Joins the tailnet, accepts the gateways' routes and uses tailnet
+#            DNS, so it can reach the controller networks — a "remote client".
 #
 # Env:
 #   TS_AUTHKEY / TS_AUTHKEY_FILE  auth key for the first login; without one, a login URL
@@ -47,6 +47,15 @@ if [[ $MODE == gateway ]]; then
   fi
   grep -q "^${CTRL_PREFIX//./\\.}\." <<<"$addrs" \
     || warn "no controller address ($CTRL_PREFIX.x.x) found — is this on the controller network?"
+fi
+
+# --- a remote client runs off-host: never on a khaos host's networks, where the only
+#     Tailscale is the host's controller (CONTROLLER_TAILSCALE=1, docs/adr/0003)
+if [[ $MODE == remote ]]; then
+  addrs=$(ip -4 -o addr show scope global | awk '{print $4}')
+  if grep -qE "^(${KHAOS_PREFIX//./\\.}|${CTRL_PREFIX//./\\.})\." <<<"$addrs"; then
+    die "attached to a khaos host's network ($KHAOS_PREFIX.x.x / $CTRL_PREFIX.x.x) — a remote client runs off-host. Refusing to start."
+  fi
 fi
 
 mkdir -p "$STATE" /var/run/tailscale

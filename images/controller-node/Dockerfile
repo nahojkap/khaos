@@ -1,27 +1,31 @@
-# khaos-controller: the controller image (never for khaos nodes): khaos-node plus
-# khaos-nodes (manage khaos nodes on any host via its node manager: khaos-nodes -H <id>;
-# defaults to its own host), tmux, jq, rsync — and Tailscale, which links controllers to each other; khaos is never
-# advertised or forwarded to.
+# khaos-controller: the controller image (never for khaos nodes) — each host's one
+# controller, ctl (docs/adr/0003): khaos-node plus khaos-nodes (manage khaos nodes on any
+# host via its node manager: khaos-nodes -H <id>; defaults to its own host), tmux, jq,
+# rsync — and Tailscale, which links remote clients to the controller networks; khaos is
+# never advertised or forwarded to.
 #
 #   TS_MODE=off (default)      plain controller, no Tailscale
-#   TS_MODE=gateway            on a khaos host's controller network: advertises that
-#                              controller subnet so remote controllers can reach it.
+#   TS_MODE=gateway            the host's ctl with CONTROLLER_TAILSCALE=1: advertises its
+#                              controller subnet so remote clients can reach it.
 #                              Refuses to start if attached to a khaos network.
-#   TS_MODE=remote             anywhere else: a remote controller that joins the tailnet
-#                              and reaches the gateways' controller subnets.
+#   TS_MODE=remote             off-host only: a remote client that joins the tailnet and
+#                              reaches the gateways' controller subnets. Refuses to start
+#                              on a khaos host's networks.
 #
-# Remote controllers reach khaos nodes by hopping through a local controller
-# (ssh -J), so CTRL_TO_KHAOS in khaos.conf still decides what is reachable.
+# Remote clients reach khaos nodes by hopping through a host's controller (ssh -J
+# admin@ctl.h<ID>.khaos.internal), so CTRL_TO_KHAOS in khaos.conf still decides what is
+# reachable.
 #
 # Build (after khaos-base, the khaos-node image without its agent CLIs: see
 # images/khaos-node/Dockerfile), from the folder holding khaos-nodes.sh:
 #   docker build -f images/controller-node/Dockerfile -t khaos-controller .
-# Gateway:  sudo ./khaos-nodes.sh node add gw --tailscale --ip 10.21.<ID>.5 --ts-authkey tskey-... --key-file ~/.ssh/id_ed25519.pub
-# Remote:   see images/controller-node/remote-controller.compose.yaml
+# Controller: sudo ./khaos-nodes.sh controller apply --key-file ~/.ssh/id_ed25519.pub
+#             (settings, e.g. CONTROLLER_TAILSCALE=1 for the gateway, in khaos.conf)
+# Remote:     see images/controller-node/remote-client.compose.yaml
 #
 # Needs at run time: --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun,
 # a state volume on /var/lib/tailscale, internet access, and for a gateway also
-# --sysctl net.ipv4.ip_forward=1 (khaos-nodes.sh --tailscale sets all of this).
+# --sysctl net.ipv4.ip_forward=1 ('controller apply' sets all of this).
 
 ARG BASE_IMAGE=khaos-base:latest
 ARG TAILSCALE_IMAGE=tailscale/tailscale:stable

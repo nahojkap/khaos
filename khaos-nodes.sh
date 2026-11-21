@@ -11,7 +11,7 @@
 #                  the default is its own host (KHAOS_HOST, set when it was created).
 #   -H ID[,ID]     the host(s) with these HOST_IDs, through their node manager
 #                  (nodemgr.ctl.h<ID>.khaos.internal) over SSH — from any controller, any
-#                  host, or a remote controller via Tailscale. On a host (as root) it goes to
+#                  host, or a remote client via Tailscale. On a host (as root) it goes to
 #                  the manager's address, 10.21.<ID>.4, as hosts don't resolve khaos names;
 #                  sudo drops your SSH agent: use 'sudo --preserve-env=SSH_AUTH_SOCK', or -i.
 #                  -H with this host's own ID uses 'docker exec' when possible. Several IDs
@@ -24,29 +24,39 @@
 #                  where you connect from (e.g. a laptop): every host is reached through
 #                  that one bastion (docs/adr/0002). sudo drops it: use
 #                  'sudo --preserve-env=KHAOS_JUMP', or -J. On a host without either,
-#                  --ssh-config jumps through a running controller of that host.
-#   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)del
-#   Through a node manager only khaos nodes can be managed (no --controller, --tailscale,
-#   --publish, manager); --key-file and --github are read on this side and sent as keys.
+#                  --ssh-config jumps through that host's controller, ctl.
+#   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)
+#   Through a node manager only khaos nodes can be managed (not the controller, not the
+#   manager); --key-file and --github are read on this side and sent as keys.
 #
 # Commands:
 #   node add NAME [options] [-- CMD...]
 #                                    create a node; CMD is the app to run (default: just sshd)
 #   node remove NAME [--purge]       remove a node; --purge also deletes its keys and host key
-#   --ssh-config  (node add/remove, manager start/stop) also put the node in YOUR
-#                 ~/.ssh/config and its host key in ~/.ssh/known_hosts — or take them out
-#                 again (replacing old entries for its names and IP: Docker reuses IPs).
-#                 Done where you type it; under sudo, in the invoking user's files. Jump:
-#                 -J / KHAOS_JUMP (see -J), on a host too, else a controller of
-#                 that host (its key is pinned too); none in a controller
+#   --ssh-config  (node add/remove, controller apply/remove, manager start/stop) also put
+#                 the node in YOUR ~/.ssh/config and its host key in ~/.ssh/known_hosts —
+#                 or take them out again (replacing old entries for its names and IP:
+#                 Docker reuses IPs). Done where you type it; under sudo, in the invoking
+#                 user's files. Jump: -J / KHAOS_JUMP (see -J), on a host too, else that
+#                 host's controller (its key is pinned too); none in a controller
 #   node keys NAME [key options]     replace its authorized keys (live, no restart)
 #                [--append]          ...or add to them
 #                [--clear]           ...or remove them all
 #   node info NAME                   IP, DNS names, known_hosts line, ~/.ssh/config snippet
 #   node list                        nodes on this host
-#   manager start [key options] [--ip IP]
-#                                    run the node manager (nodemgr, controller network,
-#                                    default IP .4) so controllers anywhere can manage this
+#
+# The controller — exactly one per host, ctl at 10.21.<ID>.3 (docs/adr/0003; host only):
+#   controller apply [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]
+#                                    create or update it from the CONTROLLER_* settings in
+#                                    khaos.conf (Tailscale gateway, published SSH port,
+#                                    direct internet). Idempotent: recreated only when its
+#                                    settings or image changed (--replace: always); keeps
+#                                    its host key, and its keys unless new ones are given.
+#                                    Refused while anything else is on the controller network.
+#   controller remove [--purge]      remove it (to tear the host down)
+#
+#   manager start [key options]      run the node manager (nodemgr, controller network,
+#                                    always at .4) so controllers anywhere can manage this
 #                                    host's KHAOS nodes with 'khaos-nodes.sh -H <this ID>'.
 #                                    The keys are those allowed to do that; change them
 #                                    later with: node keys nodemgr ...  (host only)
@@ -89,10 +99,7 @@
 #   --no-sudo          no passwordless sudo for the login user
 #   --ip IP            pin the IP (<prefix>.<HOST_ID>.3-127; default: auto, .128 and up)
 #   --alias a,b        extra DNS names (a.h<ID>.khaos.internal, ...)
-#   --controller       put the node on the controller network instead of khaos
-#   --publish H:C      publish a port (controller nodes; on the host, C is added to
-#                      PUBLISHED_TO_CTRL in khaos.conf and applied if it isn't there)
-#   --proxy URL        HTTP(S) proxy for the node (default: NODE_PROXY from khaos.conf,
+#   --proxy URL       HTTP(S) proxy for the node (default: NODE_PROXY from khaos.conf,
 #                      which 'proxy start' sets)
 #   --env K=V          extra environment variable (repeatable)
 #   --run-as USER      run CMD as this user instead of root
@@ -100,19 +107,18 @@
 #   --replace          recreate an existing node, e.g. after an image update; keeps its
 #                      host key, and its keys unless new ones are given
 #
-# Tailscale gateway (controllers only — never khaos; uses the khaos-controller image):
-#   --tailscale              join the tailnet and advertise this host's CONTROLLER subnet,
-#                            so remote controllers can reach it (implies --controller).
-#                            Khaos is never advertised; remote controllers hop through a
-#                            local controller to reach it. Needs internet: with --ip it
-#                            gets it directly (on the host, the IP is added to
-#                            CTRL_INTERNET_IPS in khaos.conf and applied), without --ip
-#                            (or with --proxy) through the proxy, which is slower.
-#   --ts-authkey KEY         auth key for the first login (default: TS_AUTHKEY in khaos.conf;
-#   --ts-authkey-file FILE   without one, 'docker logs NAME' shows a login URL)
-#   --ts-routes LIST         advertise these controller subnets instead, e.g. to also cover
-#                            other hosts' controllers (must be inside CTRL_PREFIX.0.0/16)
-#   --ts-ssh                 also enable Tailscale SSH (tailnet ACLs instead of keys)
+# The controller's settings (khaos.conf, read by 'controller apply'):
+#   CONTROLLER_USER=admin  CONTROLLER_SUDO=1
+#   CONTROLLER_TAILSCALE=1    also this host's Tailscale gateway: it advertises the
+#                             controller subnet (CONTROLLER_TS_ROUTES to list others) so
+#                             remote clients reach it; khaos is never advertised. Needs
+#                             internet: CONTROLLER_INTERNET=1 (direct), else NODE_PROXY
+#                             (slower). Auth key: --ts-authkey(-file), else TS_AUTHKEY,
+#                             else the login URL in 'docker logs ctl'. CONTROLLER_TS_SSH=1:
+#                             Tailscale SSH too.
+#   CONTROLLER_PUBLISH=2222   its SSH on that host port (a bastion)
+#   CONTROLLER_INTERNET=1     direct internet for it (the firewall follows: 'controller
+#                             apply' runs 'khaos-setup.sh apply' when it changed)
 #
 # Node data lives in /etc/khaos/nodes/<name>/ (authorized_keys/<user>, hostkeys/).
 # Settings (HOST_ID, prefixes, DNS domain) are read from khaos.conf next to this script.
@@ -134,11 +140,16 @@ DNS_DOMAIN=khaos.internal
 DNS_CONTAINER=khaos-coredns
 STATE_DIR=/etc/khaos
 NODE_IMAGE=khaos-node:latest
-NODE_CTRL_IMAGE=khaos-controller:latest # default for --controller / --tailscale nodes
+CONTROLLER_IMAGE=khaos-controller:latest # the controller ('controller apply')
 NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('manager start')
+CONTROLLER_USER="admin"
+CONTROLLER_SUDO=1
+CONTROLLER_TAILSCALE=0
+CONTROLLER_TS_ROUTES=""
+CONTROLLER_TS_SSH=0
+CONTROLLER_INTERNET=0
+CONTROLLER_PUBLISH=""
 TS_AUTHKEY=""
-CTRL_INTERNET=0
-CTRL_INTERNET_IPS=()
 NODE_PROXY=""
 EDGE_NET=khaos-edge
 EDGE_SUBNET=10.20.0.0/24
@@ -149,7 +160,7 @@ PROXY_MODE=allowlist # or open (any public destination; private ranges always bl
 TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"   # external resolvers for a Tailscale gateway with direct internet
 SYNC_INTERVAL=30     # seconds between proxy-domain syncs (node manager)
 WG_PEERS=()
-KHAOS_TO_EDGE=() CTRL_TO_EDGE=() PUBLISHED_TO_CTRL=()   # read to keep khaos.conf in line
+KHAOS_TO_EDGE=() CTRL_TO_EDGE=()   # read to keep khaos.conf in line
 
 CONF="${CONF:-$SELF_DIR/khaos.conf}"
 # shellcheck source=/dev/null
@@ -186,8 +197,8 @@ refresh_dns() {   # refresh_dns [NODE] — rewrite the DNS records; with NODE, w
   # ~5s to appear. Wait here, so whatever runs next (ssh, the demo) can use it.
   local node=$1 fqdn i rc
   case $(label "$node" khaos.node) in
-    controller|manager) fqdn=$node.ctl.h$HOST_ID.$DNS_DOMAIN ;;
-    *)                  fqdn=$node.h$HOST_ID.$DNS_DOMAIN ;;
+    manager) fqdn=$node.ctl.h$HOST_ID.$DNS_DOMAIN ;;
+    *)       fqdn=$node.h$HOST_ID.$DNS_DOMAIN ;;    # khaos nodes, and ctl.h<ID>
   esac
   for i in {1..20}; do
     docker exec "$node" getent hosts "$fqdn" >/dev/null 2>&1 && return 0
@@ -238,109 +249,19 @@ node_no_proxy() { echo ".$DNS_DOMAIN,$KHAOS_PREFIX.0.0/16,$CTRL_PREFIX.0.0/16,lo
 
 key_count() { local f=$1; [[ -f $f ]] && grep -c . "$f" || echo 0; }
 
-# ------------------------------------------------------------------ commands --
-cmd_add() {
-  local name=${1:-}; valid_name "$name"; shift
-  local user=admin sudo=1 ip="" aliases="" controller=0 proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
-  local replace=0 from="" publish=() envs=() cmd=() proxy_set=0
-  local image_set=0 tailscale=0 ts_key=$TS_AUTHKEY ts_routes="" ts_routes_set=0 ts_ssh=0
-  while (( $# )); do
-    case $1 in
-      --tailscale)       tailscale=1; shift ;;
-      --ts-authkey)      ts_key=${2:?}; shift 2 ;;
-      --ts-authkey-file) [[ -r ${2:?} ]] || die "can't read $2"; ts_key=$(<"$2"); shift 2 ;;
-      --ts-routes)       ts_routes=${2?}; ts_routes_set=1; shift 2 ;;
-      --ts-ssh)          ts_ssh=1; shift ;;
-      --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
-      --key-file)   [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
-      --github)     fetch_github_keys "${2:?}"; shift 2 ;;
-      --from)       from=${2:?}; shift 2 ;;
-      --user)       user=${2:?}; shift 2 ;;
-      --no-sudo)    sudo=0; shift ;;
-      --ip)         ip=${2:?}; shift 2 ;;
-      --alias)      aliases=${2:?}; shift 2 ;;
-      --controller) controller=1; shift ;;
-      --publish)    publish+=(-p "${2:?}"); shift 2 ;;
-      --proxy)      proxy=${2:?}; proxy_set=1; shift 2 ;;
-      --env)        envs+=(-e "${2:?}"); shift 2 ;;
-      --run-as)     run_as=${2:?}; shift 2 ;;
-      --image)      image=${2:?}; image_set=1; shift 2 ;;
-      --replace)    replace=1; shift ;;
-      --)           shift; cmd=("$@"); break ;;
-      *)            die "unknown option '$1' (see '$0 help')" ;;
-    esac
-  done
-  [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name '$user'"
+CTRL=ctl                                  # this host's one controller (docs/adr/0003)
+ctl_ip() { echo "$CTRL_PREFIX.$1.3"; }     # ...always at .3, on every host
+MGR=nodemgr
+mgr_ip() { echo "$CTRL_PREFIX.$1.4"; }     # every host's node manager is at .4 (other hosts rely on it)
 
-  if [[ $tailscale == 0 && ( $ts_routes_set == 1 || $ts_ssh == 1 ) ]]; then
-    die "--ts-* options need --tailscale"
-  fi
-  [[ $name != nodemgr ]] || die "'nodemgr' is reserved for the node manager — use '$0 manager start'"
-  if [[ $tailscale == 1 ]]; then controller=1; fi
-  # controllers get the controller image (Tailscale off unless --tailscale)
-  if [[ $controller == 1 && $image_set == 0 ]]; then image=$NODE_CTRL_IMAGE; fi
-  if [[ $controller == 0 && ( $image == "$NODE_CTRL_IMAGE" || $image == "$NODE_MGR_IMAGE" ) ]]; then
-    die "$image is for controllers only — never run it on khaos"
-  fi
-  if [[ $tailscale == 1 ]]; then
-    if [[ $ts_routes_set == 1 ]]; then
-      local r
-      for r in ${ts_routes//,/ }; do
-        [[ $r =~ ^${CTRL_PREFIX//./\\.}\.[0-9]+\.[0-9]+/([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 16 )) \
-          || die "--ts-routes: '$r' is not a controller subnet ($CTRL_PREFIX.x.x) — khaos is never advertised"
-      done
-    fi
-    # Tailscale must reach its servers: direct (listed IP / CTRL_INTERNET) or via a proxy
-    local direct=0 cip
-    [[ $CTRL_INTERNET == 1 ]] && direct=1
-    for cip in "${CTRL_INTERNET_IPS[@]}"; do [[ -n $ip && $cip == "$ip" ]] && direct=1; done
-    if [[ $direct == 1 && $proxy_set == 0 ]]; then
-      proxy=""    # direct internet: not NODE_PROXY as well
-    elif [[ $direct == 0 ]]; then
-      if [[ -n $proxy ]]; then
-        warn "Tailscale will go through $proxy: works, but all traffic is relayed (slower)."
-        warn "For direct connections give --ip (on the host, that adds it to CTRL_INTERNET_IPS)."
-      else
-        die "--tailscale needs internet: give --ip (on the host, that adds it to CTRL_INTERNET_IPS), or --proxy"
-      fi
-    fi
-  fi
-
-  local role=khaos net=$KHAOS_NET prefix=$KHAOS_PREFIX search=("h$HOST_ID.$DNS_DOMAIN" "$DNS_DOMAIN")
-  if [[ $controller == 1 ]]; then
-    role=controller net=$CTRL_NET prefix=$CTRL_PREFIX
-    search=("ctl.h$HOST_ID.$DNS_DOMAIN" "h$HOST_ID.$DNS_DOMAIN" "$DNS_DOMAIN")
-  elif (( ${#publish[@]} )); then
-    warn "published ports on khaos nodes are blocked by the firewall — use a controller node"
-  fi
-  local dns_ip=$prefix.$HOST_ID.2
-
-  if [[ -n $ip ]]; then
-    local re="^${prefix//./\\.}\\.${HOST_ID}\\.([0-9]+)$"
-    [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
-      || die "--ip must be $prefix.$HOST_ID.3 - $prefix.$HOST_ID.127 on this host's $role network"
-  fi
-
-  docker network inspect "$net" >/dev/null 2>&1 || die "network '$net' missing — run 'khaos-setup.sh up' first"
-  docker image inspect "$image" >/dev/null 2>&1 \
-    || die "image '$image' not found — build it: docker build -t $image images/khaos-node/"
-
-  if docker container inspect "$name" >/dev/null 2>&1; then
-    [[ $replace == 1 ]] || die "container '$name' exists — use --replace to recreate it"
-    is_node "$name" || die "'$name' exists but wasn't created by this script; not touching it"
-    local oldrole; oldrole=$(label "$name" khaos.node)
-    [[ $oldrole == "$role" ]] || die "'$name' is a $oldrole node; --replace can't turn it into a $role node"
-    log "removing existing $name"
-    docker rm -f "$name" >/dev/null
-  fi
-
-  # authorized keys: new ones, or keep the existing file (renamed if the user changed)
-  local akdir=$NODES_DIR/$name/authorized_keys
+# prepare_keys NAME USER FROM — the node's authorized keys: the new ones (KEYS), or the
+# existing file (renamed if the login user changed); and its host-key directory
+prepare_keys() {
+  local name=$1 user=$2 from=$3 akdir=$NODES_DIR/$1/authorized_keys existing=""
   if (( ${#KEYS[@]} )); then
     write_keys "$name" "$user" 0 "$from"
     find "$akdir" -maxdepth 1 -type f ! -name "$user" ! -name '.*' -delete
   else
-    local existing=""
     [[ -d $akdir ]] && existing=$(find "$akdir" -maxdepth 1 -type f ! -name '.*' | head -n1)
     [[ -n $existing ]] || die "no SSH keys given — use --key, --key-file or --github"
     [[ -z $from ]] || warn "--from only applies to keys given in this command; existing keys unchanged"
@@ -348,59 +269,18 @@ cmd_add() {
     log "keeping existing keys"
   fi
   mkdir -p "$NODES_DIR/$name/hostkeys"; chmod 700 "$NODES_DIR/$name/hostkeys"
+}
 
-  local args=(-d --name "$name" --hostname "$name" --restart unless-stopped
-              --network "$net" --dns "$dns_ip"
-              --label "khaos.node=$role" --label "khaos.ssh-user=$user"
-              -e "SSH_USER=$user" -e "SSH_SUDO=$sudo"
-              -v "$NODES_DIR/$name/hostkeys:/etc/ssh/keys"
-              -v "$akdir:/etc/ssh/authorized_keys:ro")
-  local s; for s in "${search[@]}"; do args+=(--dns-search "$s"); done
-  [[ -n $ip ]]      && args+=(--ip "$ip")
-  [[ -n $aliases ]] && args+=(--label "khaos.dns=$aliases")
-  [[ -n $run_as ]]  && args+=(-e "RUN_AS=$run_as")
-  # controllers: 'khaos-nodes.sh' inside defaults to this host's node manager
-  if [[ $controller == 1 ]]; then
-    args+=(-e "KHAOS_HOST=$HOST_ID" -e "SSH_EXPORT_ENV=KHAOS_HOST")
-  fi
-  if [[ -n $proxy ]]; then
-    local np; np=$(node_no_proxy)
-    args+=(-e "HTTP_PROXY=$proxy" -e "HTTPS_PROXY=$proxy" -e "http_proxy=$proxy" -e "https_proxy=$proxy"
-           -e "NO_PROXY=$np" -e "no_proxy=$np")
-  fi
-  if [[ $tailscale == 1 ]]; then
-    # direct internet: CoreDNS first (internal names), then public resolvers — CoreDNS
-    # answers SERVFAIL for outside names, so Docker's DNS moves on to these.
-    # Via a proxy, none are needed: the proxy resolves Tailscale's hostnames itself.
-    if [[ $direct == 1 ]]; then
-      local rs
-      for rs in $TS_GATEWAY_DNS; do args+=(--dns "$rs"); done
-    fi
-    local tsdir=$NODES_DIR/$name/tailscale
-    mkdir -p "$tsdir"; chmod 700 "$tsdir"
-    args+=(--cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun
-           --sysctl net.ipv4.ip_forward=1
-           -v "$tsdir:/var/lib/tailscale"
-           --label khaos.tailscale=1
-           -e "KHAOS_PREFIX=$KHAOS_PREFIX" -e "CTRL_PREFIX=$CTRL_PREFIX"
-           -e TS_MODE=gateway -e "TS_HOSTNAME=$name-h$HOST_ID" -e "TS_SSH=$ts_ssh")
-    [[ $ts_routes_set == 1 ]] && args+=(-e "TS_ROUTES=$ts_routes")
-    if [[ -n $ts_key ]]; then
-      # stored next to the node data (root-only), not in the container's environment
-      (umask 077; printf '%s' "$ts_key" >"$NODES_DIR/$name/ts-authkey")
-      args+=(-v "$NODES_DIR/$name/ts-authkey:/run/secrets/ts-authkey:ro"
-             -e TS_AUTHKEY_FILE=/run/secrets/ts-authkey)
-    elif [[ -f $NODES_DIR/$name/ts-authkey ]]; then
-      args+=(-v "$NODES_DIR/$name/ts-authkey:/run/secrets/ts-authkey:ro"
-             -e TS_AUTHKEY_FILE=/run/secrets/ts-authkey)
-    fi
-  fi
-  args+=("${publish[@]}" "${envs[@]}")
+RUN_ARGS=()
+proxy_env() {   # proxy_env URL — the node's HTTP(S) proxy settings, into RUN_ARGS
+  local np; np=$(node_no_proxy)
+  RUN_ARGS+=(-e "HTTP_PROXY=$1" -e "HTTPS_PROXY=$1" -e "http_proxy=$1" -e "https_proxy=$1"
+             -e "NO_PROXY=$np" -e "no_proxy=$np")
+}
 
-  log "starting $role node $name"
-  docker run "${args[@]}" "$image" "${cmd[@]}" >/dev/null
-
-  # wait for the host key so we can print it
+start_node() {   # start_node NAME IMAGE [CMD...] — docker run RUN_ARGS; wait for its host key; DNS; info
+  local name=$1 image=$2; shift 2
+  docker run "${RUN_ARGS[@]}" "$image" "$@" >/dev/null
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub i
   for i in $(seq 1 30); do
     [[ -f $pub ]] && break
@@ -411,10 +291,255 @@ cmd_add() {
     sleep 0.5
   done
   [[ -f $pub ]] || warn "host key not generated yet — check 'docker logs $name'"
-
   refresh_dns "$name"
   echo
   cmd_info "$name"
+}
+
+# ------------------------------------------------------------------ commands --
+cmd_add() {   # khaos nodes only: the controller is 'controller apply', the manager 'manager start'
+  local name=${1:-}; valid_name "$name"; shift
+  local user=admin sudo=1 ip="" aliases="" proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
+  local replace=0 from="" envs=() cmd=()
+  while (( $# )); do
+    case $1 in
+      --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
+      --key-file)   [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
+      --github)     fetch_github_keys "${2:?}"; shift 2 ;;
+      --from)       from=${2:?}; shift 2 ;;
+      --user)       user=${2:?}; shift 2 ;;
+      --no-sudo)    sudo=0; shift ;;
+      --ip)         ip=${2:?}; shift 2 ;;
+      --alias)      aliases=${2:?}; shift 2 ;;
+      --proxy)      proxy=${2:?}; shift 2 ;;
+      --env)        envs+=(-e "${2:?}"); shift 2 ;;
+      --run-as)     run_as=${2:?}; shift 2 ;;
+      --image)      image=${2:?}; shift 2 ;;
+      --replace)    replace=1; shift ;;
+      --)           shift; cmd=("$@"); break ;;
+      *)            die "unknown option '$1' (see '$0 help')" ;;
+    esac
+  done
+  [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name '$user'"
+
+  [[ $name != "$MGR" ]] || die "'$MGR' is reserved for the node manager — use '$0 manager start'"
+  [[ $name != "$CTRL" ]] || die "'$CTRL' is this host's controller — use '$0 controller apply'"
+  local a
+  for a in ${aliases//,/ }; do
+    valid_name "$a"
+    [[ $a != "$CTRL" && $a != "$MGR" ]] || die "--alias: '$a' is reserved"
+  done
+  if [[ $image == "$CONTROLLER_IMAGE" || $image == "$NODE_MGR_IMAGE" ]]; then
+    die "$image is for the controller or the node manager only — never run it on khaos"
+  fi
+
+  if [[ -n $ip ]]; then
+    local re="^${KHAOS_PREFIX//./\\.}\\.${HOST_ID}\\.([0-9]+)$"
+    [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
+      || die "--ip must be $KHAOS_PREFIX.$HOST_ID.3 - $KHAOS_PREFIX.$HOST_ID.127 on this host's khaos network"
+  fi
+
+  docker network inspect "$KHAOS_NET" >/dev/null 2>&1 || die "network '$KHAOS_NET' missing — run 'khaos-setup.sh up' first"
+  # never khaos nodes without the controller (docs/adr/0003)
+  docker container inspect "$CTRL" >/dev/null 2>&1 \
+    || die "this host has no controller yet — create it first, on the host: khaos-nodes.sh controller apply --key-file <admin key.pub>"
+  docker image inspect "$image" >/dev/null 2>&1 \
+    || die "image '$image' not found — build it: docker build -t $image images/khaos-node/"
+
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    [[ $replace == 1 ]] || die "container '$name' exists — use --replace to recreate it"
+    is_node "$name" || die "'$name' exists but wasn't created by this script; not touching it"
+    local oldrole; oldrole=$(label "$name" khaos.node)
+    [[ $oldrole == khaos ]] || die "'$name' is a $oldrole node, not a khaos node"
+    log "removing existing $name"
+    docker rm -f "$name" >/dev/null
+  fi
+
+  prepare_keys "$name" "$user" "$from"
+  RUN_ARGS=(-d --name "$name" --hostname "$name" --restart unless-stopped
+            --network "$KHAOS_NET" --dns "$KHAOS_PREFIX.$HOST_ID.2"
+            --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN"
+            --label khaos.node=khaos --label "khaos.ssh-user=$user"
+            -e "SSH_USER=$user" -e "SSH_SUDO=$sudo"
+            -v "$NODES_DIR/$name/hostkeys:/etc/ssh/keys"
+            -v "$NODES_DIR/$name/authorized_keys:/etc/ssh/authorized_keys:ro")
+  [[ -n $ip ]]      && RUN_ARGS+=(--ip "$ip")
+  [[ -n $aliases ]] && RUN_ARGS+=(--label "khaos.dns=$aliases")
+  [[ -n $run_as ]]  && RUN_ARGS+=(-e "RUN_AS=$run_as")
+  [[ -n $proxy ]]   && proxy_env "$proxy"
+  RUN_ARGS+=("${envs[@]}")
+
+  log "starting khaos node $name"
+  start_node "$name" "$image" "${cmd[@]}"
+}
+
+# ---------------------------------------------------------------- controller --
+# Exactly one per host: ctl at <CTRL_PREFIX>.<ID>.3 (docs/adr/0003). The host's
+# khaos-nodes.sh reads CONTROLLER_* from khaos.conf and passes every setting explicitly,
+# so the node manager never depends on its (possibly stale) copy of the file.
+
+# controller_check USER SUDO TAILSCALE TS_SSH INTERNET PUBLISH TS_ROUTES PROXY
+controller_check() {
+  [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "CONTROLLER_USER: invalid user name '$1'"
+  local v
+  for v in "SUDO=$2" "TAILSCALE=$3" "TS_SSH=$4" "INTERNET=$5"; do
+    [[ ${v#*=} =~ ^[01]$ ]] || die "CONTROLLER_${v%%=*} must be 0 or 1, got '${v#*=}'"
+  done
+  if [[ -n $6 ]]; then
+    [[ $6 =~ ^[1-9][0-9]{0,4}$ ]] && (( $6 <= 65535 )) \
+      || die "CONTROLLER_PUBLISH must be a host port (1-65535) or empty, got '$6'"
+  fi
+  [[ $3 == 1 || ( -z $7 && $4 == 0 ) ]] || die "CONTROLLER_TS_ROUTES / CONTROLLER_TS_SSH need CONTROLLER_TAILSCALE=1"
+  local r
+  for r in ${7//,/ }; do
+    [[ $r =~ ^${CTRL_PREFIX//./\\.}\.[0-9]+\.[0-9]+/([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 16 )) \
+      || die "CONTROLLER_TS_ROUTES: '$r' is not a controller subnet ($CTRL_PREFIX.x.x) — khaos is never advertised"
+  done
+  [[ $3 == 0 || $5 == 1 || -n $8 ]] \
+    || die "CONTROLLER_TAILSCALE=1 needs internet: CONTROLLER_INTERNET=1, or the edge proxy (NODE_PROXY, set by 'proxy start')"
+}
+
+ctrl_strays() {   # containers on the controller network other than ctl, the manager and CoreDNS
+  local c n
+  for c in $(docker ps -aq --filter "network=$CTRL_NET"); do
+    n=$(docker inspect -f '{{.Name}}' "$c"); n=${n#/}
+    case $n in "$CTRL"|"$MGR"|"$DNS_CONTAINER") continue ;; esac
+    printf '%s ' "$n"
+  done
+}
+
+controller_apply() {   # in the node manager (host caller only)
+  local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=""
+  local internet=0 publish="" proxy="" image=$CONTROLLER_IMAGE replace=0 from=""
+  while (( $# )); do
+    case $1 in
+      --user)        user=${2:?}; shift 2 ;;
+      --sudo)        sudo=${2:?}; shift 2 ;;
+      --tailscale)   ts=${2:?}; shift 2 ;;
+      --ts-routes)   ts_routes=${2?}; shift 2 ;;
+      --ts-ssh)      ts_ssh=${2:?}; shift 2 ;;
+      --ts-dns)      ts_dns=${2?}; shift 2 ;;
+      --ts-authkey)  ts_key=${2:?}; shift 2 ;;
+      --internet)    internet=${2:?}; shift 2 ;;
+      --publish)     publish=${2?}; shift 2 ;;
+      --proxy)       proxy=${2?}; shift 2 ;;
+      --image)       image=${2:?}; shift 2 ;;
+      --key)         add_keys_from "${2:?--key needs a value}"; shift 2 ;;
+      --from)        from=${2:?}; shift 2 ;;
+      --replace)     replace=1; shift ;;
+      *)             die "unknown option '$1'" ;;
+    esac
+  done
+  controller_check "$user" "$sudo" "$ts" "$ts_ssh" "$internet" "$publish" "$ts_routes" "$proxy"
+
+  local name=$CTRL ip; ip=$(ctl_ip "$HOST_ID")
+  docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
+  docker image inspect "$image" >/dev/null 2>&1 \
+    || die "image '$image' not found — build it: docker build -f images/controller-node/Dockerfile -t $image ."
+  local strays; strays=$(ctrl_strays)
+  [[ -z $strays ]] || die "other containers on the controller network: ${strays% } — a host has exactly one controller ($name); remove them first"
+
+  # a gateway with direct internet: no proxy, and public resolvers after CoreDNS
+  local direct=0; [[ $ts == 1 && $internet == 1 ]] && direct=1
+  [[ $direct == 0 ]] || proxy=""
+  if [[ $ts == 1 && $direct == 0 ]]; then
+    warn "Tailscale will go through $proxy: works, but all traffic is relayed (slower) — CONTROLLER_INTERNET=1 connects it directly"
+  fi
+  local keyfile=$NODES_DIR/$name/ts-authkey
+  if [[ -n $ts_key ]]; then
+    mkdir -p "$NODES_DIR/$name"
+    (umask 077; printf '%s' "$ts_key" >"$keyfile")   # root-only, not in the container's environment
+  fi
+  local has_key=0; [[ $ts == 1 && -f $keyfile ]] && has_key=1
+  # what the container was made from: any change (or a rebuilt image) recreates it
+  local config
+  config=$(printf '%s\n' "$(docker image inspect -f '{{.Id}}' "$image")" "$ip" "$user" "$sudo" "$ts" "$ts_routes" \
+             "$ts_ssh" "$ts_dns" "$has_key" "$internet" "$publish" "$proxy" | sha256sum | cut -c1-16)
+
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    [[ $(label "$name" khaos.node) == controller ]] || die "a container named $name exists and isn't the controller — remove it first"
+    if [[ $replace == 0 && $(label "$name" khaos.ctl-config) == "$config" ]]; then
+      if (( ${#KEYS[@]} )); then
+        write_keys "$name" "$user" 0 "$from"
+        log "$name: $(key_count "$NODES_DIR/$name/authorized_keys/$user") key(s) for $user (active immediately)"
+      fi
+      if [[ $(docker inspect -f '{{.State.Running}}' "$name") != true ]]; then
+        log "starting $name"; docker start "$name" >/dev/null
+      else
+        log "$name is up to date"
+      fi
+      echo; cmd_info "$name"
+      return
+    fi
+    log "recreating $name ($([[ $replace == 1 ]] && echo '--replace' || echo 'its settings or image changed'))"
+    docker rm -f "$name" >/dev/null
+  fi
+
+  prepare_keys "$name" "$user" "$from"
+  RUN_ARGS=(-d --name "$name" --hostname "$name" --restart always
+            --network "$CTRL_NET" --ip "$ip" --dns "$CTRL_PREFIX.$HOST_ID.2"
+            --dns-search "ctl.h$HOST_ID.$DNS_DOMAIN" --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN"
+            --label khaos.node=controller --label "khaos.ssh-user=$user" --label "khaos.ctl-config=$config"
+            -e "SSH_USER=$user" -e "SSH_SUDO=$sudo"
+            # 'khaos-nodes' inside defaults to this host's node manager
+            -e "KHAOS_HOST=$HOST_ID" -e "SSH_EXPORT_ENV=KHAOS_HOST"
+            -v "$NODES_DIR/$name/hostkeys:/etc/ssh/keys"
+            -v "$NODES_DIR/$name/authorized_keys:/etc/ssh/authorized_keys:ro")
+  [[ -n $proxy ]]   && proxy_env "$proxy"
+  [[ -n $publish ]] && RUN_ARGS+=(-p "$publish:22")
+  if [[ $ts == 1 ]]; then
+    # CoreDNS answers SERVFAIL for outside names, so Docker's DNS moves on to these
+    local rs
+    if [[ $direct == 1 ]]; then for rs in $ts_dns; do RUN_ARGS+=(--dns "$rs"); done; fi
+    local tsdir=$NODES_DIR/$name/tailscale
+    mkdir -p "$tsdir"; chmod 700 "$tsdir"
+    RUN_ARGS+=(--cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun
+               --sysctl net.ipv4.ip_forward=1
+               -v "$tsdir:/var/lib/tailscale"
+               --label khaos.tailscale=1
+               -e "KHAOS_PREFIX=$KHAOS_PREFIX" -e "CTRL_PREFIX=$CTRL_PREFIX"
+               -e TS_MODE=gateway -e "TS_HOSTNAME=$name-h$HOST_ID" -e "TS_SSH=$ts_ssh")
+    [[ -n $ts_routes ]] && RUN_ARGS+=(-e "TS_ROUTES=$ts_routes")
+    [[ $has_key == 1 ]] && RUN_ARGS+=(-v "$keyfile:/run/secrets/ts-authkey:ro" -e TS_AUTHKEY_FILE=/run/secrets/ts-authkey)
+  fi
+
+  log "starting the controller $name at $ip"
+  start_node "$name" "$image"
+}
+
+controller_remove() {   # in the node manager (host caller only)
+  local purge=0
+  while (( $# )); do
+    case $1 in
+      --purge) purge=1; shift ;;
+      *)       die "unknown option '$1'" ;;
+    esac
+  done
+  # a host with khaos nodes always has its controller: only for tearing the host down
+  local nodes
+  nodes=$(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}' | sort | tr '\n' ' ')
+  [[ -z $nodes ]] || die "khaos nodes still exist (${nodes% }) — a host with khaos nodes keeps its controller; remove them first"
+  if docker container inspect "$CTRL" >/dev/null 2>&1; then
+    [[ $(label "$CTRL" khaos.node) == controller ]] || die "$CTRL isn't the controller; not touching it"
+    log "removing the controller $CTRL"
+    docker rm -f "$CTRL" >/dev/null
+  else
+    warn "no controller ($CTRL) on this host"
+  fi
+  if [[ $purge == 1 && -d $NODES_DIR/$CTRL ]]; then
+    log "deleting $NODES_DIR/$CTRL (keys, host key, Tailscale state)"
+    rm -rf -- "${NODES_DIR:?}/$CTRL"
+  fi
+  refresh_dns
+}
+
+cmd_controller() {
+  local sub=${1:-}; (( $# )) && shift
+  case $sub in
+    apply)  controller_apply "$@" ;;
+    remove) controller_remove "$@" ;;
+    *)      die "usage: $0 controller apply [key options] [--ts-authkey KEY] [--replace]  |  $0 controller remove [--purge]" ;;
+  esac
 }
 
 cmd_remove() {
@@ -476,43 +601,43 @@ cmd_keys() {
   log "$name: $(key_count "$file") key(s) for $user (active immediately)"
 }
 
-# ssh_snippet ROLE SHORT FQDN USER JUMP PUBPORT — the ~/.ssh/config entry for a node.
+# ssh_snippet ROLE SHORT HOSTNAME USER JUMP PUBPORT — the ~/.ssh/config entry for a node.
 # The comments say how this kind of node is reached. Never print a placeholder as a
 # real setting: ssh would try to use it.
 ssh_snippet() {
-  local role=$1 short=$2 fqdn=$3 user=$4 jump=$5 pubport=$6 from="a controller"
-  [[ $role == khaos ]] || from="another controller"
+  local role=$1 short=$2 hostname=$3 user=$4 jump=$5 pubport=$6 from
+  case $role in
+    controller) from="Its host and other hosts' controllers reach it directly (a fixed address)" ;;
+    manager)    from="The host's controller (and other hosts') reaches it directly" ;;
+    *)          from="The host's controller (ctl) reaches it directly" ;;
+  esac
   echo "Host $short"
-  echo "  HostName $fqdn"
+  echo "  HostName $hostname"
   echo "  User $user"
   if [[ -n $pubport ]]; then
-    echo "  # $from reaches it directly. It publishes SSH on port $pubport of its host"
+    echo "  # $from. It publishes SSH on port $pubport of its host"
     echo "  # (it's a bastion): from outside, connect to that port, no jump."
   elif [[ -n $jump ]]; then
-    echo "  # $from reaches it directly; this jump through the bastion is for outside"
+    echo "  # $from; this jump through the bastion is for outside"
     echo "  ProxyJump $jump"
   else
-    echo "  # $from reaches it directly. From outside khaos or a host, set KHAOS_JUMP"
+    echo "  # $from. From outside khaos, set KHAOS_JUMP"
     echo "  # (your bastion controller) where you run khaos-nodes.sh --ssh-config"
     echo "  # (under sudo: --preserve-env=KHAOS_JUMP), or add a ProxyJump line yourself."
   fi
 }
 
-# host_controller NODE — no jump given, on a host: a running controller here (other than
-# NODE), as "USER@IP KEYTYPE KEY". The host reaches its own controllers directly, and
-# they reach every host's nodes (CTRL_TO_KHAOS, through the tunnel). First by name.
+# host_controller NODE — the jump for NODE's entry when none is given, on a host: the
+# host's controller (it reaches every host's nodes: CTRL_TO_KHAOS, through the tunnel),
+# as "USER@IP STATUS KEYTYPE KEY". Nothing for the controller itself, or without one.
 host_controller() {
-  local c k v
-  local -A d
-  for c in $(docker ps --filter label=khaos.node=controller --format '{{.Names}}' | sort); do
-    [[ $c != "$1" ]] || continue
-    d=()
-    while IFS='=' read -r k v; do [[ -n $k ]] && d[$k]=$v; done \
-      < <(manager_run node info "$c" --machine 2>/dev/null || true)
-    [[ -n ${d[ip]:-} && -n ${d[user]:-} && -n ${d[hostkey]:-} ]] || continue
-    echo "${d[user]}@${d[ip]} ${d[hostkey]}"
-    return
-  done
+  [[ $1 != "$CTRL" ]] || return 0
+  local k v
+  local -A d=()
+  while IFS='=' read -r k v; do [[ -n $k ]] && d[$k]=$v; done \
+    < <(manager_run node info "$CTRL" --machine 2>/dev/null || true)
+  [[ -n ${d[user]:-} && -n ${d[hostkey]:-} ]] || return 0
+  echo "${d[user]}@$(ctl_ip "$HOST_ID") ${d[status]:-?} ${d[hostkey]}"
 }
 
 jump_name() {   # USER@HOST[:PORT] -> its known_hosts name: HOST, or [HOST]:PORT
@@ -545,8 +670,13 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
 
   local role user aliases net zone ip status pubport
   role=$(label "$name" khaos.node); user=$(label "$name" khaos.ssh-user); aliases=$(label "$name" khaos.dns)
-  if [[ $role == controller || $role == manager ]]; then net=$CTRL_NET zone=ctl.h$HOST_ID; else net=$KHAOS_NET zone=h$HOST_ID; fi
+  case $role in
+    controller) net=$CTRL_NET  zone=h$HOST_ID ;;       # ctl.h<ID>
+    manager)    net=$CTRL_NET  zone=ctl.h$HOST_ID ;;
+    *)          net=$KHAOS_NET zone=h$HOST_ID ;;
+  esac
   ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$net\"}}{{.IPAddress}}{{end}}" "$name")
+  [[ $role != controller ]] || ip=$(ctl_ip "$HOST_ID")   # fixed, also while it's stopped
   status=$(docker inspect -f '{{.State.Status}}' "$name")
   # SSH published on the host (a bastion): its first host port
   pubport=$(docker inspect -f '{{with index .HostConfig.PortBindings "22/tcp"}}{{range .}}{{.HostPort}} {{end}}{{end}}' "$name")
@@ -558,9 +688,11 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
 
+  # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
+  local hostname=$fqdn; [[ $role != controller ]] || hostname=$ip
   if [[ $machine == 1 ]]; then
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
-      "user=$user" "hostkey=$hostkey" "pubport=$pubport"
+      "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status"
     return
   fi
 
@@ -582,7 +714,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   fi
   echo
   echo "# ~/.ssh/config  (--ssh-config on 'node add' writes both):"
-  ssh_snippet "$role" "$short" "$fqdn" "$user" "$(client_jump ssh)" "$pubport"
+  ssh_snippet "$role" "$short" "$hostname" "$user" "$(client_jump ssh)" "$pubport"
 }
 
 cmd_list() {
@@ -593,11 +725,15 @@ cmd_list() {
       '{{.Name}}|{{index .Config.Labels "khaos.node"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}|{{index .Config.Labels "khaos.ssh-user"}}|{{.State.Status}}' "$c")
     printf '%-24s %-11s %-16s %-10s %s\n' "${name#/}" "$role" "${ips% }" "$user" "$status"
   done
+  local s; s=$(docker inspect -f '{{.State.Status}}' "$CTRL" 2>/dev/null || true)
+  if [[ -z $s ]]; then
+    warn "this host has no controller — on the host: khaos-nodes.sh controller apply"
+  elif [[ $s != running ]]; then
+    warn "the controller $CTRL is $s — on the host: khaos-nodes.sh controller apply (starts it)"
+  fi
 }
 
 # ---------------------------------------------------------------- manager --
-MGR=nodemgr
-mgr_ip() { echo "$CTRL_PREFIX.$1.4"; }   # every host's node manager is at .4 (other hosts rely on it)
 
 manager_start() {
   local ip image=$NODE_MGR_IMAGE from=""; ip=$(mgr_ip "$HOST_ID")
@@ -607,14 +743,10 @@ manager_start() {
       --key-file) [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
       --github)   fetch_github_keys "${2:?}"; shift 2 ;;
       --from)     from=${2:?}; shift 2 ;;
-      --ip)       ip=${2:?}; shift 2 ;;
       --image)    image=${2:?}; shift 2 ;;
       *)          die "unknown option '$1'" ;;
     esac
   done
-  local re="^${CTRL_PREFIX//./\\.}\\.${HOST_ID}\\.([0-9]+)$"
-  [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
-    || die "--ip must be $CTRL_PREFIX.$HOST_ID.3 - $CTRL_PREFIX.$HOST_ID.127"
   [[ -f $CONF ]] || die "the manager needs $CONF (it runs khaos-nodes.sh with this host's settings)"
   docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
   docker image inspect "$image" >/dev/null 2>&1 \
@@ -637,8 +769,6 @@ manager_start() {
   mkdir -p "$NODES_DIR/$MGR/hostkeys"; chmod 700 "$NODES_DIR/$MGR/hostkeys"
   mkdir -p "$STATE_DIR/sync"; touch "$STATE_DIR/sync/authorized_keys"
   chmod 755 "$STATE_DIR/sync"; chmod 644 "$STATE_DIR/sync/authorized_keys"
-  [[ $ip == "$(mgr_ip "$HOST_ID")" ]] \
-    || warn "other hosts look for the node manager at $(mgr_ip "$HOST_ID") (proxy sync, khaos-nodes.sh -H on a host) — keep the default IP"
 
   log "starting node manager at $ip"
   docker run -d --name "$MGR" --hostname "$MGR" --restart unless-stopped \
@@ -680,7 +810,7 @@ cmd_manager() {
       [[ -z ${1:-} || $1 =~ ^[0-9]{1,5}$ ]] || die "usage: $0 manager logs [N]"
       [[ -f $STATE_DIR/khaos-nodemgr.log ]] || die "no audit log yet ($STATE_DIR/khaos-nodemgr.log)"
       tail -n "${1:-50}" "$STATE_DIR/khaos-nodemgr.log" ;;
-    *) die "usage: $0 manager start [key options] [--ip IP] [--image IMG]  |  $0 manager stop  |  $0 manager logs [N]" ;;
+    *) die "usage: $0 manager start [key options] [--image IMG]  |  $0 manager stop  |  $0 manager logs [N]" ;;
   esac
 }
 
@@ -1022,7 +1152,7 @@ client_args() {   # resolve files and downloads on this side: the manager can't 
 
 # On the host, too, nodes are managed only by the node manager: the command goes
 # through the same gate (nodemgr-run) and audit log as remote ones — as the host's
-# root it may also manage controllers, gateways and the proxy.
+# root it may also manage the controller and the proxy.
 manager_run() {
   if ! docker container inspect "$MGR" >/dev/null 2>&1 || [[ $(label "$MGR" khaos.node) != manager ]]; then
     die "the node manager isn't running, and all node changes go through it — start it: $0 manager start --key-file <admin key.pub>"
@@ -1137,14 +1267,17 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
     host=${f[host]}
     jump=$(client_jump ssh)
     if [[ -z $jump && -z ${KHAOS_HOST:-} && -z ${f[pubport]:-} ]]; then
-      if on_host; then
-        # no jump given: a controller on this host (its key comes from here, so pin it)
-        local hc; hc=$(host_controller "$name")
+      if on_host && [[ $name == "$CTRL" ]]; then
+        :   # the controller itself: its entry uses its fixed address, the host reaches it directly
+      elif on_host; then
+        # no jump given: this host's controller (its key comes from here, so pin it)
+        local hc st; hc=$(host_controller "$name")
         if [[ -n $hc ]]; then
-          jump=${hc%% *} jkey=${hc#* }
-          log "jump host: $jump, a controller on this host (-J or KHAOS_JUMP to pick another)"
+          jump=${hc%% *}; hc=${hc#* }; st=${hc%% *}; jkey=${hc#* }
+          log "jump host: $jump, this host's controller (-J or KHAOS_JUMP to pick another)"
+          [[ $st == running ]] || warn "the controller $CTRL is $st — the jump works once it runs: khaos-nodes.sh controller apply"
         else
-          warn "no jump host: no running controller on this host — start one, or pass -J"
+          warn "no jump host: this host has no controller — khaos-nodes.sh controller apply, or pass -J"
         fi
       elif [[ -n ${SUDO_USER:-} ]]; then
         # sudo resets the environment, so a KHAOS_JUMP from your shell profile is gone here
@@ -1174,7 +1307,7 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
       ssh_marker '>>>' "$name" "$host"
       echo "# managed by khaos-nodes.sh --ssh-config — removing $name with --ssh-config removes it"
       echo "# known_hosts names: $names"
-      ssh_snippet "${f[role]}" "${f[short]}" "${f[fqdn]}" "${f[user]}" "$jump" "${f[pubport]}"
+      ssh_snippet "${f[role]}" "${f[short]}" "${f[hostname]:-${f[fqdn]}}" "${f[user]}" "$jump" "${f[pubport]}"
       ssh_marker '<<<' "$name" "$host"
     } >>"$cfg"
     log "$cfg: added Host ${f[short]}${jump:+ (ProxyJump $jump)}"
@@ -1281,43 +1414,44 @@ proxy_conf() {   # proxy_conf PROXY-START-ARGS... — before the proxy starts
   conf_apply
 }
 
-node_add_conf() {   # node_add_conf NAME OPTIONS... — before a node is added
-  local a prev="" dd=0 controller=0 tailscale=0 ip="" proxy_given=0 publish=()
-  for a in "${@:2}"; do
-    [[ $a == -- ]] && break
-    case $prev in
-      --ip) ip=$a ;; --publish) publish+=("$a") ;; --proxy) proxy_given=1 ;;
-    esac
-    case $a in --controller) controller=1 ;; --tailscale) tailscale=1; controller=1 ;; esac
-    prev=$a
-  done
-  [[ $controller == 1 ]] || return 0
-  # published ports on a controller: let them in (PUBLISHED_TO_CTRL)
-  local p port proto
-  for p in "${publish[@]}"; do
-    port=${p##*:} proto=tcp
-    if [[ $port == */* ]]; then proto=${port#*/}; port=${port%/*}; fi
-    if [[ ! $port =~ ^[0-9]{1,5}$ || ! $proto =~ ^(tcp|udp)$ ]]; then
-      warn "--publish $p: not a single tcp/udp port — add it to PUBLISHED_TO_CTRL in $CONF yourself"
-      continue
-    fi
-    if ! rule_allows "$proto" "" "$port" "${PUBLISHED_TO_CTRL[@]}"; then
-      conf_append PUBLISHED_TO_CTRL "$proto::$port" "published by controller $1"
-      PUBLISHED_TO_CTRL+=("$proto::$port"); APPLY_NEEDED=1
-    fi
-  done
-  # a Tailscale gateway with a pinned IP gets direct internet (CTRL_INTERNET_IPS);
-  # without one — or with an explicit --proxy — it goes through the proxy
-  if [[ $tailscale == 1 && -n $ip && $proxy_given == 0 && $CTRL_INTERNET != 1 ]]; then
-    local re="^${CTRL_PREFIX//./\\.}\\.${HOST_ID}\\.([0-9]+)$" cip known=0
-    [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
-      || die "--ip must be $CTRL_PREFIX.$HOST_ID.3 - $CTRL_PREFIX.$HOST_ID.127 on this host's controller network"
-    for cip in "${CTRL_INTERNET_IPS[@]}"; do [[ $cip == "$ip" ]] && known=1; done
-    if [[ $known == 0 ]]; then
-      conf_append CTRL_INTERNET_IPS "$ip" "direct internet for Tailscale gateway $1"; APPLY_NEEDED=1
-    fi
-  fi
-  conf_apply
+controller_rules() {   # the firewall follows CONTROLLER_INTERNET: re-apply it when it changed
+  local stamp=$STATE_DIR/controller.rules want="CONTROLLER_INTERNET=$CONTROLLER_INTERNET"
+  if [[ -f $stamp && $(<"$stamp") == "$want" ]]; then return 0; fi
+  log "the firewall isn't set up for $want yet — applying it"
+  APPLY_NEEDED=1; conf_apply
+}
+
+# controller apply|remove on the host: the settings come from khaos.conf (CONTROLLER_*),
+# then it goes to the node manager like every node change
+controller_host() {
+  local sub=${1:-}; (( $# )) && shift
+  case $sub in
+    apply)
+      local pass=() ts_key=""
+      while (( $# )); do
+        case $1 in
+          --key|--key-file|--github|--from) pass+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+          --ts-authkey)      ts_key=${2:?}; shift 2 ;;
+          --ts-authkey-file) [[ -r ${2:?} ]] || die "can't read $2"; ts_key=$(<"$2"); shift 2 ;;
+          --replace)         pass+=(--replace); shift ;;
+          *) die "unknown option '$1' — the controller's settings are the CONTROLLER_* lines in $CONF" ;;
+        esac
+      done
+      [[ -n $ts_key || $CONTROLLER_TAILSCALE != 1 ]] || ts_key=$TS_AUTHKEY
+      controller_check "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$CONTROLLER_TAILSCALE" "$CONTROLLER_TS_SSH" \
+        "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY"
+      controller_rules
+      local a=(controller apply --user "$CONTROLLER_USER" --sudo "$CONTROLLER_SUDO"
+               --tailscale "$CONTROLLER_TAILSCALE" --ts-routes "$CONTROLLER_TS_ROUTES"
+               --ts-ssh "$CONTROLLER_TS_SSH" --ts-dns "$TS_GATEWAY_DNS"
+               --internet "$CONTROLLER_INTERNET" --publish "$CONTROLLER_PUBLISH"
+               --proxy "$NODE_PROXY" --image "$CONTROLLER_IMAGE")
+      [[ -z $ts_key ]] || a+=(--ts-authkey "$ts_key")
+      manager_run "${a[@]}" "${pass[@]}" ;;
+    remove)
+      manager_run controller remove "$@" ;;
+    *) die "usage: $0 controller apply [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]  |  $0 controller remove [--purge]" ;;
+  esac
 }
 
 after_cmd() {   # after_cmd COMMAND — host-side work once the node manager is done
@@ -1326,8 +1460,9 @@ after_cmd() {   # after_cmd COMMAND — host-side work once the node manager is 
   case $c in
     add|remove) name=${ARGS[0]:-} ;;
     manager)    name=$MGR ;;
+    controller) name=$CTRL ;;
   esac
-  if [[ $c == remove || ( $c == manager && ${ARGS[0]:-} == stop ) ]]; then
+  if [[ $c == remove || ( $c == manager && ${ARGS[0]:-} == stop ) || ( $c == controller && ${ARGS[0]:-} == remove ) ]]; then
     ssh_config_update remove "$name"
   else
     ssh_config_update add "$name"
@@ -1368,6 +1503,8 @@ if [[ -z ${NODEMGR:-} ]]; then
       if take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
     manager)
       if [[ ${1:-} =~ ^(start|stop)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
+    controller)
+      if [[ ${1:-} =~ ^(apply|remove)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
   esac
   ARGS=("$@")
   if [[ $SSH_CFG == 1 && $TARGET_HOSTS == *,* ]]; then die "--ssh-config needs a single host (-H <id>)"; fi
@@ -1392,7 +1529,7 @@ if [[ $remote == 1 ]]; then
       [[ ${1:-} =~ ^(domains|logs|sync)$ ]] \
         || die "'proxy ${1:-}' runs on the host itself (without -H); remotely: proxy domains ... / sync / logs"
       remote_run "$TARGET_HOSTS" "$cmd" "$@" ;;
-    manager) die "'manager' runs on the host itself (without -H)" ;;
+    manager|controller) die "'$cmd' runs on the host itself (without -H)" ;;
     *)       usage ;;
   esac
 fi
@@ -1412,13 +1549,13 @@ fi
 if [[ -z ${NODEMGR:-} ]]; then
   case $cmd in
     manager) need_root; need_docker; cmd_manager "$@"; after_cmd "$cmd"; exit 0 ;;
+    controller) need_docker; controller_host "$@" || exit; after_cmd "$cmd"; exit 0 ;;
     proxy)
       need_docker
       if [[ ${1:-} == start ]]; then proxy_conf "${@:2}"; fi
       manager_run "$cmd" "$@"; exit ;;
     add|remove|keys|info|list)
       need_docker
-      if [[ $cmd == add ]]; then node_add_conf "$@"; fi
       manager_run node "$cmd" "$@" || exit; after_cmd "$cmd"; exit 0 ;;
     *) usage ;;
   esac
@@ -1431,6 +1568,7 @@ case "$cmd" in
   info)   need_root; need_docker; cmd_info "$@" ;;
   list)   need_docker; cmd_list ;;
   manager) need_root; need_docker; cmd_manager "$@" ;;
+  controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;
   *)      usage ;;
 esac

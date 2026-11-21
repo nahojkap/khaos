@@ -1,17 +1,14 @@
-# Example: khaos nodes and a controller bastion on one host.
+# Example: khaos nodes on one host, with plain Compose.
 # Set HOST_ID and SSH_AUTHORIZED_KEYS in .env (see .env.example).
-# Pinned IPs go in .3-.127 of this host's subnets.
+# Pinned IPs go in .3-.127 of this host's khaos subnet.
+# The controller is not a Compose service: each host has exactly one, ctl at
+# 10.21.<HOST_ID>.3, created with 'khaos-nodes.sh controller apply' (docs/adr/0003).
+# Nothing else may join the controller network.
 
 x-khaos-node: &khaos-node
   image: khaos-node:latest
   dns: ["10.20.${HOST_ID:-1}.2"]                           # this host's CoreDNS (khaos side)
   dns_search: ["h${HOST_ID:-1}.khaos.internal", "khaos.internal"]
-  restart: unless-stopped
-
-x-ctrl-node: &ctrl-node
-  image: khaos-node:latest
-  dns: ["10.21.${HOST_ID:-1}.2"]                           # this host's CoreDNS (controller side)
-  dns_search: ["ctl.h${HOST_ID:-1}.khaos.internal", "h${HOST_ID:-1}.khaos.internal", "khaos.internal"]
   restart: unless-stopped
 
 x-env: &env
@@ -45,22 +42,9 @@ services:
     networks:
       khaos: { ipv4_address: "10.20.${HOST_ID:-1}.20" }
 
-  bastion:                    # controller: SSH entry point to every khaos node
-    <<: *ctrl-node
-    depends_on: [base]
-    hostname: bastion
-    labels: { khaos.dns: "bastion" }
-    environment: *env
-    ports: ["2222:22"]        # needs PUBLISHED_TO_CTRL=( "tcp::22" )
-    volumes: [bastion-ssh:/etc/ssh/keys]
-    networks:
-      khaos-controller: { ipv4_address: "10.21.${HOST_ID:-1}.10" }
-
 networks:
-  khaos:            { external: true }
-  khaos-controller: { external: true }
+  khaos: { external: true }
 
 volumes:
   base-ssh:
   web-ssh:
-  bastion-ssh:

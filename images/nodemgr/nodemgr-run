@@ -73,15 +73,16 @@ if [[ $cmd == node ]]; then
   [[ $sub =~ ^(add|remove|keys|info|list)$ ]] || deny "node: add, remove, keys, info or list"
 fi
 
-# the host itself: every node and proxy command (controllers, gateways, the proxy too);
+# the host itself: every node and proxy command, and the controller (ctl);
 # the manager itself only with 'khaos-nodes.sh manager ...', which never comes here
 if [[ -n $local_caller ]]; then
   case $cmd in
-    node|proxy) ;;
+    node|proxy|controller) ;;
     *) deny "'$cmd' is not a node-manager command" ;;
   esac
   [[ $sub != add || ${args[2]:-} != nodemgr ]] || deny "the node manager is started with 'khaos-nodes.sh manager start'"
   [[ $sub != remove || ${args[2]:-} != nodemgr ]] || deny "the node manager is stopped with 'khaos-nodes.sh manager stop'"
+  [[ ! $sub =~ ^(add|remove)$ || ${args[2]:-} != ctl ]] || deny "the controller is changed with 'khaos-nodes.sh controller apply/remove'"
   audit_cmd
   exec /opt/khaos/khaos-nodes.sh "${args[@]}"
 fi
@@ -107,8 +108,6 @@ esac
 for a in "${args[@]:2}"; do
   [[ $a == -- ]] && break
   case $a in
-    --controller|--tailscale|--ts-*|--publish)
-      deny "$a: only khaos nodes can be managed remotely" ;;
     --key-file|--github)
       deny "$a must be resolved on the client — use khaos-nodes.sh -H <id>" ;;
   esac
@@ -118,6 +117,9 @@ if [[ $sub != list ]]; then
   name=${args[2]:-}
   [[ -n $name && $name != -* ]] || deny "missing node name"
   [[ $name != nodemgr ]] || deny "the node manager can only be changed on its host"
+  # by name, not by its container's label: with the container gone, its keys and host
+  # key are still there, and a node created under its name would get to keep them
+  [[ $name != ctl ]] || deny "ctl is the host's controller — it can only be changed on its host"
   role=$(docker container inspect -f '{{index .Config.Labels "khaos.node"}}' "$name" 2>/dev/null || true)
   if [[ -n $role && $role != khaos ]]; then
     deny "$name is a $role node — only khaos nodes can be managed remotely"
