@@ -3,7 +3,8 @@
 Implements [ADR 0004](../adr/0004-node-volumes.md). The ADR says why; this says exactly
 what to build. Where they differ, fix the ADR or this spec before the code.
 
-- **Status:** Draft, 2026-11-21. Not implemented.
+- **Status:** Implemented, 2026-11-21 (tests: `tests/volumes.sh`, run by `make demo`).
+  Step 9 (`NODE_VOLUMES` defaults) is still open.
 - **Scope:** khaos nodes only. Never `ctl`, the node manager, CoreDNS or the proxy.
 - **Requires:** Docker Engine 25+ (API 1.44) for `bind-recursive=disabled`. `manager start`
   checks `docker version` and refuses `MOUNT_ROOTS` on older engines (volumes and tmpfs

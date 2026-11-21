@@ -45,6 +45,7 @@ All of it is plain Bash, iptables, Docker, WireGuard and CoreDNS. No orchestrato
 - [Quick start (one host)](#quick-start-one-host)
 - [Adding hosts](#adding-hosts)
 - [Managing nodes](#managing-nodes)
+  - [Shared data: volumes, tmpfs, host folders](#shared-data-volumes-tmpfs-host-folders)
 - [Allowing domains](#allowing-domains)
   - [Coding agents: Claude Code and Copilot CLI](#coding-agents-claude-code-and-copilot-cli)
 - [Remote clients via Tailscale](#setting-up-tailscale)
@@ -397,7 +398,9 @@ down, nothing is reachable from outside (see
 ├── khaos-setup.sh            per-host networks, firewall, WireGuard peers, CoreDNS, tests
 ├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
-├── docs/adr/                 architecture decisions (0003: one controller per host)
+├── docs/adr/                 architecture decisions (0003: one controller per host, 0004: volumes)
+├── docs/specs/               implementation specs (node-volumes.md)
+├── tests/volumes.sh          volume, tmpfs and host-folder tests (part of make demo)
 ├── images/                   Docker images (build them with `make images`)
 │   ├── khaos-node/           node image: Debian + sshd (key-only) + login user + hc (herdr-core)
 │   │                         + claude, copilot; its 'base' stage (khaos-base) is without those two
@@ -562,6 +565,67 @@ A khaos node's **home and `/workspace`** live there as well, in `data/home` and
 - **Custom images** that put files in `/home/<user>` won't see them, as the home is
   mounted over it: use `/etc/skel` (copied into a new, empty home) or a system path.
 
+### Shared data: volumes, tmpfs, host folders
+
+Three kinds of mount for khaos nodes (never for `ctl` or the node manager), decided in
+[ADR 0004](docs/adr/0004-node-volumes.md), specified in
+[docs/specs/node-volumes.md](docs/specs/node-volumes.md):
+
+```bash
+# managed volumes: folders khaos keeps in $STATE_DIR/volumes/<V>/data on this host
+sudo ./khaos-nodes.sh volume create shared            # owner 1000:1000 (admin), mode 2770
+sudo ./khaos-nodes.sh volume create sets --owner 1000:1000 --mode 2750
+sudo ./khaos-nodes.sh volume list                     # NAME OWNER MODE SIZE USED-BY
+# a workspace several nodes share (e.g. agents on one repository, a worktree each)
+sudo ./khaos-nodes.sh node add a --key-file id.pub --workspace shared   # at /workspace/data
+sudo ./khaos-nodes.sh node add b --key-file id.pub --workspace shared
+# volumes, scratch space and host folders at /mounts/<name>
+sudo ./khaos-nodes.sh node add web --replace --volume sets:/mounts/sets:ro \
+    --tmpfs /mounts/tmp:256m --mount /srv/khaos-share/src:/mounts/src
+sudo ./khaos-nodes.sh node add web --replace --no-tmpfs   # change mounts: recreate the node
+sudo ./khaos-nodes.sh volume remove sets                  # deletes the data; refused while used
+```
+
+| Kind | Option | Who | Default |
+|---|---|---|---|
+| Workspace volume | `--workspace V` (once) — always at `/workspace/data` | host and remote | rw |
+| Managed volume | `--volume V:DST[:ro\|:rw]` | host and remote | rw |
+| tmpfs (RAM, gone when the node stops) | `--tmpfs DST[:SIZE]` | host and remote | 64m, at most `TMPFS_MAX` (1g) |
+| Host folder | `--mount SRC:DST[:ro\|:rw]` | **the host only**, under `MOUNT_ROOTS` | **ro** |
+
+- **Targets.** Everything but the workspace volume goes to `/mounts/<name>`, exactly one
+  level (never `/etc`, `/home`, `/workspace`…); no target twice; 16 mounts per node at
+  most.
+- **Volumes must exist** (`volume create`): a typo never creates an empty share. Volume
+  commands work remotely too (`khaos-nodes -H 2 volume list`); `volume remove` is refused
+  while any node, running or stopped, uses the volume. `node remove --purge` never
+  deletes a volume.
+- **Changing mounts means `--replace`** — Docker can't change a running container's
+  mounts. Each kind is kept as it was unless you give new ones (they replace the old
+  set) or clear it: `--no-workspace`, `--no-volumes`, `--no-tmpfs`, `--no-mounts`. A
+  plain `node add` (after `node remove`, say) starts with none.
+- **`/workspace/data`**: if a node made its own folder there before it got a workspace
+  volume, the volume hides it; it's back after `--replace --no-workspace` (nothing is
+  deleted, and khaos doesn't warn about it). The rest of `/workspace` stays the node's own.
+- **Ownership.** The default owner (1000:1000, mode 2770) fits the default login user
+  `admin`. For another `--user`, or an app user, create the volume with `--owner`; khaos
+  never re-owns a volume (`volume create` sets it once; change it on the host if needed).
+- **Host folders are host-only**: `--mount` is refused from `ctl`, with `-H`, and
+  over SSH (logged as `DENIED`), because a mount on a node is in effect given to everyone
+  who can manage that host's nodes. Remote callers can keep a node's host mounts on
+  `--replace`, or drop them with `--no-mounts`, but never add or change one. Only
+  folders under `MOUNT_ROOTS` (khaos.conf; restart the manager after changing it) can be
+  mounted, given as their real path (no symlinks), never a file, socket or device, never
+  `/etc`, `/run`, docker's state, `$STATE_DIR` or khaos.conf's folder, and no folder
+  inside or above another node's read-write one. Submounts under a host folder aren't
+  passed on. **A root trusts every host user who can write inside it**: `manager start`
+  warns when a root or a folder above it is writable by others. Needs Docker 25+.
+- **Per host, no sync.** Volumes, roots and host folders are this host's: `-H 2 volume
+  create shared` is host 2's `shared`. Share across hosts with git, or something the
+  nodes reach through the proxy.
+- **Disk.** Volumes have no size limit: `volume list` shows their size. Put `$STATE_DIR`
+  (or `$STATE_DIR/volumes`) on its own filesystem so one node can't fill the host's.
+
 ## Allowing domains
 
 Every host runs its own proxy, and they all share one **global** domain list. Add or
@@ -725,6 +789,8 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `PROXY_MODE` | `allowlist` | edge proxy: `allowlist` or `open`; private ranges are always blocked |
 | `TS_GATEWAY_DNS` | `1.1.1.1 9.9.9.9` | public DNS for the controller as a Tailscale gateway with direct internet |
 | `TS_AUTHKEY` | — | Tailscale auth key for the controller's first login (keep the file root-only) |
+| `MOUNT_ROOTS` | `()` (off) | host folders `node add --mount` may use, e.g. `(/srv/khaos-share)`; read by `manager start` (restart it after a change) |
+| `TMPFS_MAX` | `1g` | largest `node add --tmpfs` size |
 
 ## Command reference
 
@@ -745,9 +811,11 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | Command | |
 |---|---|
 | `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
+| `node add … --workspace V` · `--volume V:DST[:ro\|:rw]` · `--tmpfs DST[:SIZE]` · `--mount SRC:DST[:ro\|:rw]` | mounts ([Shared data](#shared-data-volumes-tmpfs-host-folders)); `--replace` keeps each kind unless given anew or cleared with `--no-workspace` / `--no-volumes` / `--no-tmpfs` / `--no-mounts`. `--mount`: host only |
+| `volume create V [--owner UID:GID] [--mode MODE]` · `volume list` · `volume remove V` | managed volumes on a host (also with `-H`; several IDs only for `list`); `remove` deletes the data and is refused while a node uses it |
 | `node keys NAME` | replace (`--append`, `--clear`) authorized keys, live |
 | `node remove NAME [--purge] [--ssh-config]` | remove a node; its home and `/workspace` are kept. `--purge` deletes them too, with its keys and host key |
-| `node info NAME` / `node list` | details, known_hosts line, ssh config / all nodes |
+| `node info NAME` / `node list` | details, mounts, known_hosts line, ssh config / all nodes (with a `MOUNTS` column) |
 | `--ssh-config` on `node add`, `node remove`, `controller apply`, `controller remove`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`), else on a host that host's `ctl` (its host key pinned too); none in a controller, and none for `ctl`'s own entry (its fixed address). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
 | `controller apply [key options] [--ts-authkey KEY \| --ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
 | `controller remove [--purge]` | remove it (host only; refused while khaos nodes exist) |
@@ -784,6 +852,7 @@ make lint      # shellcheck + hadolint
 make images    # build the three images
 make test      # khaos-setup.sh up + isolation/DNS tests
 make demo      # node manager + controller; add/ssh/remove a khaos node through it
+               # (includes tests/volumes.sh; 'make demo-volumes' runs only that)
 make down      # tear down    (make clean also removes state and images)
 ```
 

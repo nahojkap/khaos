@@ -57,5 +57,13 @@ TS_AUTHKEY=""                       # Tailscale auth key for the controller's fi
 NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets it
 PROXY_MODE=allowlist                # edge proxy: allowlist (only listed domains) or open
 SYNC_INTERVAL=30                    # seconds between proxy-domain syncs with the other hosts
+
+# Mounts on khaos nodes (docs/adr/0004-node-volumes.md). Managed volumes and tmpfs need
+# nothing here. Host folders ('node add --mount SRC:DST', from this host only) must be
+# under one of MOUNT_ROOTS: real paths, no symlinks, nothing like /etc, /run or $STATE_DIR.
+# 'manager start' mounts them read-only into the node manager: restart it after a change.
+# Every host user who can write inside a root decides what nodes see there.
+MOUNT_ROOTS=()                      # e.g. ( /srv/khaos-share /data/sets ); empty = no host folders
+TMPFS_MAX=1g                        # largest --tmpfs SIZE (k, m or g)
 TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"    # public resolvers for the controller as a Tailscale gateway with direct internet
 # (the jump host for outside access is set where you connect from: KHAOS_JUMP or -J)

@@ -1,6 +1,6 @@
 # ADR 0004: Custom volume mounts for khaos nodes
 
-- **Status:** Accepted (2026-11-21) — not implemented yet
+- **Status:** Accepted (2026-11-21); implemented 2026-11-21 except step 9 (`NODE_VOLUMES`)
 - **Date:** 2026-11-20; decisions recorded 2026-11-21
 - **Depends on:** ADR 0003 (one controller per host) and the persistent `/home/<user>` and
   `/workspace` per node. Both are on main.

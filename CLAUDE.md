@@ -28,6 +28,12 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   SSH_ORIGINAL_COMMAND).
 - Bind-mount paths for node data must be identical on host and in the manager
   (`$STATE_DIR` mounted at the same path).
+- Mounts (docs/adr/0004): host folders only from the host (`KHAOS_TRUST=host`, set only
+  by `nodemgr-run`), only under `MOUNT_ROOTS`, and mount options are always built by
+  khaos-nodes.sh (never passed through). Targets only `/mounts/<name>` and the workspace
+  volume's `/workspace/data`. Volume data lives only in `$STATE_DIR/volumes`; `--purge`
+  never deletes volumes. Never mounts on `ctl` or the node manager (except the manager's
+  read-only `MOUNT_ROOTS`). Labels on the node are the only record of its mounts.
 - Scripts are `set -euo pipefail`; keep them idempotent (`up`/`apply` re-runnable).
 
 ## Working here
