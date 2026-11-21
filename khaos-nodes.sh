@@ -32,7 +32,8 @@
 # Commands:
 #   node add NAME [options] [-- CMD...]
 #                                    create a node; CMD is the app to run (default: just sshd)
-#   node remove NAME [--purge]       remove a node; --purge also deletes its keys and host key
+#   node remove NAME [--purge]       remove a node; --purge also deletes its keys, host key,
+#                                    home and /workspace
 #   --ssh-config  (node add/remove, controller apply/remove, manager start/stop) also put
 #                 the node in YOUR ~/.ssh/config and its host key in ~/.ssh/known_hosts —
 #                 or take them out again (replacing old entries for its names and IP:
@@ -105,7 +106,9 @@
 #   --run-as USER      run CMD as this user instead of root
 #   --image IMG        image (default: NODE_IMAGE from khaos.conf, else khaos-node:latest)
 #   --replace          recreate an existing node, e.g. after an image update; keeps its
-#                      host key, and its keys unless new ones are given
+#                      host key, home and /workspace, and its keys unless new ones are given
+#   A khaos node's home and /workspace are kept on the host, root-only, in
+#   $STATE_DIR/nodes/NAME/data; interactive SSH sessions start in /workspace.
 #
 # The controller's settings (khaos.conf, read by 'controller apply'):
 #   CONTROLLER_USER=admin  CONTROLLER_SUDO=1
@@ -296,11 +299,24 @@ start_node() {   # start_node NAME IMAGE [CMD...] — docker run RUN_ARGS; wait 
   cmd_info "$name"
 }
 
+# copy_home NAME DATA — a node from before persistent homes: copy its home out once,
+# before it's replaced, so its logins and files survive. Best effort.
+copy_home() {
+  local name=$1 data=$2 olduser
+  olduser=$(label "$name" khaos.ssh-user)
+  mkdir -p "$data/home"; chmod 700 "$data"
+  if [[ -n $olduser ]] && docker cp "$name:/home/$olduser/." "$data/home/" >/dev/null 2>&1; then
+    log "copied $name's home (/home/$olduser) to $data/home"
+  else
+    warn "couldn't copy $name's home — it starts empty"
+  fi
+}
+
 # ------------------------------------------------------------------ commands --
 cmd_add() {   # khaos nodes only: the controller is 'controller apply', the manager 'manager start'
   local name=${1:-}; valid_name "$name"; shift
   local user=admin sudo=1 ip="" aliases="" proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
-  local replace=0 from="" envs=() cmd=()
+  local replace=0 from="" envs=() cmd=() data=$NODES_DIR/$name/data
   while (( $# )); do
     case $1 in
       --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
@@ -351,18 +367,23 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
     is_node "$name" || die "'$name' exists but wasn't created by this script; not touching it"
     local oldrole; oldrole=$(label "$name" khaos.node)
     [[ $oldrole == khaos ]] || die "'$name' is a $oldrole node, not a khaos node"
+    [[ -d $data ]] || copy_home "$name" "$data"
     log "removing existing $name"
     docker rm -f "$name" >/dev/null
   fi
 
   prepare_keys "$name" "$user" "$from"
+  # home and /workspace live on the host, so they survive --replace and image updates;
+  # root-only there (the files inside belong to the node's user, usually UID 1000)
+  mkdir -p "$data/home" "$data/workspace"; chmod 700 "$data"
   RUN_ARGS=(-d --name "$name" --hostname "$name" --restart unless-stopped
             --network "$KHAOS_NET" --dns "$KHAOS_PREFIX.$HOST_ID.2"
             --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN"
             --label khaos.node=khaos --label "khaos.ssh-user=$user"
             -e "SSH_USER=$user" -e "SSH_SUDO=$sudo"
             -v "$NODES_DIR/$name/hostkeys:/etc/ssh/keys"
-            -v "$NODES_DIR/$name/authorized_keys:/etc/ssh/authorized_keys:ro")
+            -v "$NODES_DIR/$name/authorized_keys:/etc/ssh/authorized_keys:ro"
+            -v "$data/home:/home/$user" -v "$data/workspace:/workspace")
   [[ -n $ip ]]      && RUN_ARGS+=(--ip "$ip")
   [[ -n $aliases ]] && RUN_ARGS+=(--label "khaos.dns=$aliases")
   [[ -n $run_as ]]  && RUN_ARGS+=(-e "RUN_AS=$run_as")
@@ -559,8 +580,10 @@ cmd_remove() {
     warn "no container named $name"
   fi
   if [[ $purge == 1 && -d $NODES_DIR/$name ]]; then
-    log "deleting $NODES_DIR/$name (keys and host key)"
+    log "deleting $NODES_DIR/$name (keys, host key, home and /workspace)"
     rm -rf -- "${NODES_DIR:?}/$name"
+  elif [[ $purge == 0 && -d $NODES_DIR/$name/data ]]; then
+    log "kept $NODES_DIR/$name/data (home and /workspace; --purge deletes it)"
   fi
   refresh_dns
 }
@@ -700,6 +723,9 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   echo "ip:        ${ip:-?}"
   echo "dns:       $fqdn$names"
   echo "login:     $user  ($(key_count "$keyfile") key(s) in $keyfile)"
+  if [[ $role == khaos && -d $NODES_DIR/$name/data ]]; then
+    echo "data:      $NODES_DIR/$name/data  (home and /workspace, kept on --replace)"
+  fi
   if [[ $(label "$name" khaos.tailscale) == 1 ]]; then
     local ts_ip ts_state
     ts_state=$(docker exec "$name" sh -c 'tailscale status --json 2>/dev/null | jq -r .BackendState' 2>/dev/null || true)
