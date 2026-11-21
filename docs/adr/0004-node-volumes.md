@@ -4,6 +4,7 @@
 - **Date:** 2026-11-20; decisions recorded 2026-11-21
 - **Depends on:** ADR 0003 (one controller per host) and the persistent `/home/<user>` and
   `/workspace` per node. Both are on main.
+- **Spec:** [docs/specs/node-volumes.md](../specs/node-volumes.md)
 
 ## Context
 
