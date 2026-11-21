@@ -160,6 +160,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  [ "$$out" = "$$(printf 'admin /workspace\nroot /workspace/vol\nroot /workspace/vol/f')" ]
 	@echo "--- home and /workspace are kept on the host: root-only there, the login user's in the node"
 	[ "$$(sudo stat -c %a:%U $(STATE)/nodes/web/data)" = 700:root ]
+	@echo "    (the manager's umask: nothing it makes is world-writable, though 'docker exec' starts at 0000)"
+	[ "$$(sudo stat -c %a $(STATE)/nodes/web/data/workspace)" = 755 ]
 	docker exec -u admin ctl ssh web.h1 'test -O ~ && test -f ~/.bashrc && [ "$$(stat -c %a ~)" = 700 ]'
 	$(SUDO) ./khaos-nodes.sh node info web | grep -q '^data: .*/nodes/web/data'
 	! docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' ctl | grep -qx -e /workspace -e /home/admin

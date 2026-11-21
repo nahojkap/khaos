@@ -4,6 +4,7 @@
 # from stdin (as sent by khaos-nodes.sh -H — never parsed by a shell), allows only
 # operations on KHAOS nodes, logs them, and hands them to khaos-nodes.sh.
 set -euo pipefail
+umask 022            # 'docker exec' (the host's calls) starts with 0000: no world-writable files
 export NODEMGR=1     # khaos-nodes.sh: we are the node manager (sudo dropped the env)
 # Who called, for khaos-nodes.sh: 'host' only in the host's own branch below. Set here,
 # unconditionally — never passed on from this process's environment (docs/adr/0004).
