@@ -198,12 +198,12 @@ refresh_dns() {   # refresh_dns [NODE] — rewrite the DNS records; with NODE, w
   [[ $(docker inspect -f '{{.State.Running}}' "$DNS_CONTAINER" 2>/dev/null) == true ]] || return 0   # DNS off
   # CoreDNS re-reads the records every few seconds, so a node's name can take up to
   # ~5s to appear. Wait here, so whatever runs next (ssh, the demo) can use it.
-  local node=$1 fqdn i rc
+  local node=$1 fqdn rc
   case $(label "$node" khaos.node) in
     manager) fqdn=$node.ctl.h$HOST_ID.$DNS_DOMAIN ;;
     *)       fqdn=$node.h$HOST_ID.$DNS_DOMAIN ;;    # khaos nodes, and ctl.h<ID>
   esac
-  for i in {1..20}; do
+  for _ in {1..20}; do
     docker exec "$node" getent hosts "$fqdn" >/dev/null 2>&1 && return 0
     rc=$?; (( rc == 126 || rc == 127 )) && return 0   # image without getent: can't check, don't wait
     sleep 0.5
@@ -284,8 +284,8 @@ proxy_env() {   # proxy_env URL — the node's HTTP(S) proxy settings, into RUN_
 start_node() {   # start_node NAME IMAGE [CMD...] — docker run RUN_ARGS; wait for its host key; DNS; info
   local name=$1 image=$2; shift 2
   docker run "${RUN_ARGS[@]}" "$image" "$@" >/dev/null
-  local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub i
-  for i in $(seq 1 30); do
+  local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
+  for _ in $(seq 1 30); do
     [[ -f $pub ]] && break
     if [[ $(docker inspect -f '{{.State.Running}}' "$name") != true ]]; then
       docker logs --tail 20 "$name" >&2 || true
@@ -316,7 +316,7 @@ copy_home() {
 cmd_add() {   # khaos nodes only: the controller is 'controller apply', the manager 'manager start'
   local name=${1:-}; valid_name "$name"; shift
   local user=admin sudo=1 ip="" aliases="" proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
-  local replace=0 from="" envs=() cmd=() data=$NODES_DIR/$name/data
+  local replace=0 from="" envs=() app=() data=$NODES_DIR/$name/data
   while (( $# )); do
     case $1 in
       --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
@@ -332,7 +332,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
       --run-as)     run_as=${2:?}; shift 2 ;;
       --image)      image=${2:?}; shift 2 ;;
       --replace)    replace=1; shift ;;
-      --)           shift; cmd=("$@"); break ;;
+      --)           shift; app=("$@"); break ;;
       *)            die "unknown option '$1' (see '$0 help')" ;;
     esac
   done
@@ -391,7 +391,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
   RUN_ARGS+=("${envs[@]}")
 
   log "starting khaos node $name"
-  start_node "$name" "$image" "${cmd[@]}"
+  start_node "$name" "$image" "${app[@]}"
 }
 
 # ---------------------------------------------------------------- controller --
@@ -811,8 +811,8 @@ manager_start() {
     -e "SYNC_INTERVAL=$SYNC_INTERVAL" \
     "$image" >/dev/null
 
-  local pub=$NODES_DIR/$MGR/hostkeys/ssh_host_ed25519_key.pub i
-  for i in $(seq 1 30); do [[ -f $pub ]] && break; sleep 0.5; done
+  local pub=$NODES_DIR/$MGR/hostkeys/ssh_host_ed25519_key.pub
+  for _ in $(seq 1 30); do [[ -f $pub ]] && break; sleep 0.5; done
   refresh_dns "$MGR"
   echo
   cmd_info "$MGR"

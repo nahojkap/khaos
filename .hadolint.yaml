@@ -1,0 +1,6 @@
+# hadolint settings for 'make lint'
+ignored:
+  - DL3008   # apt packages aren't pinned: images get security updates when they're rebuilt
+  - DL3018   # same for apk
+  - DL3025   # HEALTHCHECK CMD uses the shell form on purpose (|| exit 1, redirections)
+  - DL3046   # useradd -u 1000 isn't a high UID (no huge lastlog)

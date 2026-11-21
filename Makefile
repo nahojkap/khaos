@@ -25,7 +25,9 @@ lint: ## shellcheck all scripts, hadolint all Dockerfiles, no names from before 
 	! grep -nE 'CTRL_INTERNET|PUBLISHED_TO_CTRL|NODE_CTRL_IMAGE' khaos-nodes.sh khaos-setup.sh khaos.conf.example \
 	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh images/nodemgr/nodemgr-run
 	shellcheck -x $(SCRIPTS)
-	@for f in $(DOCKERFILES); do echo "hadolint $$f"; docker run --rm -i hadolint/hadolint < $$f || exit 1; done
+	@for f in $(DOCKERFILES); do echo "hadolint $$f"; \
+	  docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.hadolint.yaml:ro" hadolint/hadolint \
+	    hadolint --config /.hadolint.yaml - < $$f || exit 1; done
 
 images: ## build khaos-base, khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
 	docker build --target base -t khaos-base images/khaos-node/

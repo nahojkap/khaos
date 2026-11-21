@@ -791,6 +791,7 @@ run_test() {
     # (TCP to CoreDNS with bash's /dev/tcp, so the host needs no extra tools)
     # shellcheck disable=SC2016  # $1 is expanded by the inner bash
     check "this host -> host $id controller DNS"   0 timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/53"' _ "$CTRL_PREFIX.$id.2"
+    # shellcheck disable=SC2016  # $1 is expanded by the inner bash
     check "this host -> host $id khaos DNS"        1 timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/53"' _ "$KHAOS_PREFIX.$id.2"
   done
   log "result: $pass passed, $fail failed"
@@ -894,10 +895,10 @@ ago() {   # seconds -> short human string
 
 cmd_peer_list() {
   local -A hs live
-  local now pub psk ep aips t rx tx ka
+  local now pub ep t
   now=$(date +%s)
   if ip link show "$WG_IF" >/dev/null 2>&1 && wg_available; then
-    while IFS=$'\t' read -r pub psk ep aips t rx tx ka; do
+    while IFS=$'\t' read -r pub _ ep _ t _; do
       hs[$pub]=$t; live[$pub]=$ep
     done < <(wg show "$WG_IF" dump | tail -n +2)
   else
@@ -907,7 +908,7 @@ cmd_peer_list() {
   local spec id src state shown sk
   for spec in "${WG_PEERS[@]}"; do
     IFS='|' read -r id pub ep sk <<<"$spec"
-    src=file; conf_has_id "$id" && src=conf
+    src="file"; conf_has_id "$id" && src="conf"
     shown=${ep:-"(${live[$pub]:-none})"}
     [[ ${live[$pub]:-} == "(none)" ]] && shown="-"
     if [[ -z ${hs[$pub]+x} ]]; then state="-"
