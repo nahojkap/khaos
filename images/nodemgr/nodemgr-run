@@ -87,7 +87,7 @@ if [[ -n $local_caller ]]; then
   esac
   [[ $sub != add || ${args[2]:-} != nodemgr ]] || deny "the node manager is started with 'khaos-nodes.sh manager start'"
   [[ $sub != remove || ${args[2]:-} != nodemgr ]] || deny "the node manager is stopped with 'khaos-nodes.sh manager stop'"
-  [[ ! $sub =~ ^(add|remove)$ || ${args[2]:-} != ctl ]] || deny "the controller is changed with 'khaos-nodes.sh controller apply/remove'"
+  [[ ! $sub =~ ^(add|remove)$ || ${args[2]:-} != ctl ]] || deny "the controller is changed with 'khaos-nodes.sh controller start/stop'"
   audit_cmd
   exec /opt/khaos/khaos-nodes.sh "${args[@]}"
 fi

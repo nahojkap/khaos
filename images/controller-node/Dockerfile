@@ -19,13 +19,13 @@
 # Build (after khaos-base, the khaos-node image without its agent CLIs: see
 # images/khaos-node/Dockerfile), from the folder holding khaos-nodes.sh:
 #   docker build -f images/controller-node/Dockerfile -t khaos-controller .
-# Controller: sudo ./khaos-nodes.sh controller apply --key-file ~/.ssh/id_ed25519.pub
+# Controller: sudo ./khaos-nodes.sh controller start --key-file ~/.ssh/id_ed25519.pub
 #             (settings, e.g. CONTROLLER_TAILSCALE=1 for the gateway, in khaos.conf)
 # Remote:     see images/controller-node/remote-client.compose.yaml
 #
 # Needs at run time: --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun,
 # a state volume on /var/lib/tailscale, internet access, and for a gateway also
-# --sysctl net.ipv4.ip_forward=1 ('controller apply' sets all of this).
+# --sysctl net.ipv4.ip_forward=1 ('controller start' sets all of this).
 
 ARG BASE_IMAGE=khaos-base:latest
 ARG TAILSCALE_IMAGE=tailscale/tailscale:stable

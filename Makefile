@@ -49,45 +49,45 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	@echo "--- the node manager is always at .4 (no --ip)"
 	$(SUDO) ./khaos-nodes.sh manager start --ip 10.21.1.9 2>&1 | grep -q "unknown option '--ip'"
 	[ "$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos-controller").IPAddress}}' nodemgr)" = 10.21.1.4 ]
-	@echo "--- the controller: none before 'controller apply', then exactly one, ctl at .3"
+	@echo "--- the controller: none before 'controller start', then exactly one, ctl at .3"
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
 	@echo "--- refused: a khaos node before the controller exists (never khaos without its controller)"
-	$(SUDO) ./khaos-nodes.sh node add early --key-file $(KEY).pub 2>&1 | grep -q 'no controller yet .* controller apply'
+	$(SUDO) ./khaos-nodes.sh node add early --key-file $(KEY).pub 2>&1 | grep -q 'no controller yet .* controller start'
 	! docker container inspect early >/dev/null 2>&1
 	$(SUDO) ./khaos-nodes.sh node list 2>&1 | grep -q 'this host has no controller'
-	$(SUDO) ./khaos-nodes.sh controller apply --key-file $(KEY).pub
+	$(SUDO) ./khaos-nodes.sh controller start --key-file $(KEY).pub
 	[ "$$(docker ps -a --filter label=khaos.node=controller --format '{{.Names}}')" = ctl ]
 	[ "$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos-controller").IPAddress}} {{.HostConfig.RestartPolicy.Name}}' ctl)" = "10.21.1.3 always" ]
 	@echo "--- apply again: nothing to change; --replace: recreated, same host key"
 	id=$$(docker inspect -f '{{.Id}}' ctl); \
-	  $(SUDO) ./khaos-nodes.sh controller apply | grep -q 'ctl is up to date' && \
+	  $(SUDO) ./khaos-nodes.sh controller start | grep -q 'ctl is up to date' && \
 	  [ "$$(docker inspect -f '{{.Id}}' ctl)" = "$$id" ]
 	fp=$$(sudo ssh-keygen -lf $(STATE)/nodes/ctl/hostkeys/ssh_host_ed25519_key.pub); id=$$(docker inspect -f '{{.Id}}' ctl); \
-	  $(SUDO) ./khaos-nodes.sh controller apply --replace && \
+	  $(SUDO) ./khaos-nodes.sh controller start --replace && \
 	  [ "$$(docker inspect -f '{{.Id}}' ctl)" != "$$id" ] && \
 	  [ "$$(sudo ssh-keygen -lf $(STATE)/nodes/ctl/hostkeys/ssh_host_ed25519_key.pub)" = "$$fp" ]
 	@echo "--- refused: the removed options, settings on the command line, node add/remove of ctl"
 	$(SUDO) ./khaos-nodes.sh node add x --controller --key-file $(KEY).pub 2>&1 | grep -q "unknown option '--controller'"
 	$(SUDO) ./khaos-nodes.sh node add x --tailscale --key-file $(KEY).pub 2>&1 | grep -q "unknown option '--tailscale'"
 	$(SUDO) ./khaos-nodes.sh node add x --publish 2222:22 --key-file $(KEY).pub 2>&1 | grep -q "unknown option '--publish'"
-	$(SUDO) ./khaos-nodes.sh controller apply --user root 2>&1 | grep -q "unknown option '--user'"
+	$(SUDO) ./khaos-nodes.sh controller start --user root 2>&1 | grep -q "unknown option '--user'"
 	! docker container inspect x >/dev/null 2>&1
 	$(SUDO) ./khaos-nodes.sh node remove ctl 2>&1 | grep -q "controller is changed with 'khaos-nodes.sh controller"
 	docker container inspect ctl >/dev/null
 	@echo "--- refused: anything else on the controller network"
 	docker run -d --name khaos-stray --network khaos-controller alpine:3 sleep 120 >/dev/null
-	out=$$($(SUDO) ./khaos-nodes.sh controller apply --replace 2>&1); rc=$$?; docker container rm -f khaos-stray >/dev/null; \
+	out=$$($(SUDO) ./khaos-nodes.sh controller start --replace 2>&1); rc=$$?; docker container rm -f khaos-stray >/dev/null; \
 	  echo "$$out"; [ $$rc != 0 ] && echo "$$out" | grep -q 'other containers on the controller network: khaos-stray'
 	@echo "--- published SSH (CONTROLLER_PUBLISH=2222): from another Docker network, through the host's port"
 	t=$$(mktemp); { cat $(CONF); echo 'CONTROLLER_PUBLISH=2222'; } >$$t; \
-	  sudo env CONF=$$t ./khaos-nodes.sh controller apply; rc=$$?; rm -f $$t; [ $$rc = 0 ]
+	  sudo env CONF=$$t ./khaos-nodes.sh controller start; rc=$$?; rm -f $$t; [ $$rc = 0 ]
 	docker port ctl 22/tcp | grep -q ':2222$$'
 	gw=$$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'); \
 	  docker run --rm --network bridge alpine:3 nc -z -w3 $$gw 2222
 	@echo "--- Tailscale gateway mode (CONTROLLER_TAILSCALE=1, through the proxy): ctl's settings; not logged in"
 	if [ -c /dev/net/tun ]; then \
 	  t=$$(mktemp); { cat $(CONF); echo 'CONTROLLER_TAILSCALE=1'; } >$$t; \
-	  sudo env CONF=$$t ./khaos-nodes.sh controller apply; rc=$$?; rm -f $$t; [ $$rc = 0 ] && \
+	  sudo env CONF=$$t ./khaos-nodes.sh controller start; rc=$$?; rm -f $$t; [ $$rc = 0 ] && \
 	  [ "$$(docker inspect -f '{{index .Config.Labels "khaos.tailscale"}}' ctl)" = 1 ] && \
 	  docker inspect -f '{{.HostConfig.CapAdd}}' ctl | grep -q NET_ADMIN && \
 	  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' ctl | grep -qx TS_MODE=gateway && \
@@ -95,12 +95,12 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	else echo "    (no /dev/net/tun here: skipped)"; fi
 	@echo "--- CONTROLLER_INTERNET=1: the firewall is re-applied; ctl gets out, the node manager doesn't"
 	t=$$(mktemp); { cat $(CONF); echo 'CONTROLLER_INTERNET=1'; } >$$t; \
-	  out=$$(sudo env CONF=$$t ./khaos-nodes.sh controller apply 2>&1); rc=$$?; rm -f $$t; echo "$$out"; \
+	  out=$$(sudo env CONF=$$t ./khaos-nodes.sh controller start 2>&1); rc=$$?; rm -f $$t; echo "$$out"; \
 	  [ $$rc = 0 ] && echo "$$out" | grep -q "isn't set up for CONTROLLER_INTERNET=1 yet"
 	docker exec ctl timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
 	! docker exec nodemgr timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
 	@echo "--- back to the plain controller (no published port, no Tailscale, no internet)"
-	$(SUDO) ./khaos-nodes.sh controller apply
+	$(SUDO) ./khaos-nodes.sh controller start
 	[ -z "$$(docker inspect -f '{{index .Config.Labels "khaos.tailscale"}}' ctl)" ]
 	[ -z "$$(docker port ctl)" ]
 	! docker exec ctl timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
@@ -109,13 +109,13 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <$(KEY).pub
 	docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
 	@echo "--- refused: 'controller' from anywhere but the host (khaos-nodes in ctl, and the node manager's gate)"
-	docker exec -u admin ctl khaos-nodes controller apply 2>&1 | grep -q "'controller' runs on the host itself"
+	docker exec -u admin ctl khaos-nodes controller start 2>&1 | grep -q "'controller' runs on the host itself"
 	docker exec -u admin ctl sh -c "printf 'controller\0apply\0' | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new nodemgr@nodemgr nodemgr" 2>&1 \
 	  | grep -q "'controller' is not allowed"
 	@echo "--- the controller's name: ctl.h1.khaos.internal is 10.21.1.3, from the controller and from khaos"
 	docker exec ctl getent hosts ctl.h1.khaos.internal | grep -q '^10\.21\.1\.3 '
 	@echo "--- its own --ssh-config entry: its fixed address, no jump, its host key pinned"
-	$(SUDO) ./khaos-nodes.sh controller apply --ssh-config
+	$(SUDO) ./khaos-nodes.sh controller start --ssh-config
 	sed -n '/>>> khaos-nodes: ctl /,/<<< khaos-nodes: ctl /p' ~/.ssh/config | grep -q '^  HostName 10\.21\.1\.3$$'
 	! sed -n '/>>> khaos-nodes: ctl /,/<<< khaos-nodes: ctl /p' ~/.ssh/config | grep -q '^  ProxyJump'
 	ssh -o StrictHostKeyChecking=yes -o BatchMode=yes ctl.h1 true
@@ -128,7 +128,7 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  ! docker exec nodemgr timeout 5 bash -c "exec 3<>/dev/tcp/$$wip/22" && \
 	  docker exec ctl timeout 5 bash -c "exec 3<>/dev/tcp/$$wip/22"
 	@echo "--- refused: removing the controller while the host has khaos nodes"
-	$(SUDO) ./khaos-nodes.sh controller remove 2>&1 | grep -q 'khaos nodes still exist (web)'
+	$(SUDO) ./khaos-nodes.sh controller stop 2>&1 | grep -q 'khaos nodes still exist (web)'
 	[ "$$(docker inspect -f '{{.State.Running}}' ctl)" = true ]
 	@echo "--- controller -> khaos node over SSH (host key and Host entry from --ssh-config)"
 	docker exec -u admin ctl ssh -o StrictHostKeyChecking=yes web.h1 hostname
@@ -232,8 +232,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  [ $$rc = 0 ] && echo "$$out" | grep -q 'the controller ctl is exited'
 	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.3$$'
 	$(SUDO) ./khaos-nodes.sh node list 2>&1 | grep -q 'the controller ctl is exited'
-	@echo "    ('controller apply' starts it again)"
-	$(SUDO) ./khaos-nodes.sh controller apply | grep -q 'starting ctl'
+	@echo "    ('controller start' starts it again)"
+	$(SUDO) ./khaos-nodes.sh controller start | grep -q 'starting ctl'
 	$(SUDO) ./khaos-nodes.sh node remove out --purge --ssh-config
 	@echo "--- the controller is back for the rest of the demo"
 	for i in $$(seq 1 20); do ssh -o BatchMode=yes -o ConnectTimeout=2 admin@10.21.1.3 true 2>/dev/null && break; sleep 1; done
@@ -279,7 +279,7 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	docker exec -u admin ctl khaos-nodes node remove web --purge --ssh-config
 	! sudo test -e $(STATE)/nodes/web
 	@echo "--- no khaos nodes left: the controller can be removed (keys kept without --purge)"
-	$(SUDO) ./khaos-nodes.sh controller remove --ssh-config
+	$(SUDO) ./khaos-nodes.sh controller stop --ssh-config
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
 	! grep -q '^# >>> khaos-nodes: ctl ' ~/.ssh/config
 	@echo "--- with ctl's container gone, remote callers still can't touch its name or its keys"
@@ -290,8 +290,17 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  [ "$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum)" = "$$sum" ]
 	@echo "--- ...and no khaos node can be added until it's back"
 	$(SUDO) ./khaos-nodes.sh node add late --key-file $(KEY).pub 2>&1 | grep -q 'no controller yet'
+	@echo "--- 'controller start' brings it back with the same keys and host key, like 'manager start'"
+	sum=$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum); \
+	  $(SUDO) ./khaos-nodes.sh controller start | grep -q 'starting the controller ctl' && \
+	  [ "$$(docker inspect -f '{{.State.Running}}' ctl)" = true ] && \
+	  [ "$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum)" = "$$sum" ]
+	$(SUDO) ./khaos-nodes.sh controller stop | grep -q "keys kept; 'controller start' brings it back"
+	@echo "--- the old names are gone: 'controller apply' and 'controller remove'"
+	$(SUDO) ./khaos-nodes.sh controller apply 2>&1 | grep -q 'usage: .*controller start .*controller stop'
+	$(SUDO) ./khaos-nodes.sh controller remove 2>&1 | grep -q 'usage: .*controller start .*controller stop'
 	@echo "--- --purge: its keys and host key are gone too"
-	$(SUDO) ./khaos-nodes.sh controller remove --purge
+	$(SUDO) ./khaos-nodes.sh controller stop --purge
 	! sudo test -e $(STATE)/nodes/ctl
 
 demo-volumes: up images ## only the volume/mount tests (restarts the node manager, applies the controller)
@@ -301,7 +310,7 @@ down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	-$(SUDO) ./khaos-nodes.sh proxy stop
 	-for n in $$(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}'); do \
 	  $(SUDO) ./khaos-nodes.sh node remove $$n --purge; done
-	-$(SUDO) ./khaos-nodes.sh controller remove --purge
+	-$(SUDO) ./khaos-nodes.sh controller stop --purge
 	-$(SUDO) ./khaos-nodes.sh manager stop
 	$(SUDO) ./khaos-setup.sh down
 

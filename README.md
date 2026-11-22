@@ -278,7 +278,7 @@ The node manager holds the Docker socket, so it's locked down:
 - **The host goes through it too:** on the host, `khaos-nodes.sh` doesn't touch Docker
   itself for nodes or the proxy. It hands the command to the node manager with
   `docker exec` (no SSH), into the same `nodemgr-run`. As the host's root, that caller
-  may also manage the controller (`controller apply/remove`) and the proxy. Only
+  may also manage the controller (`controller start/stop`) and the proxy. Only
   `manager start/stop/logs` run directly on the host, so the node manager must be
   running for anything else.
 - **Audit log:** every command, allowed or refused, is logged with the caller's IP and
@@ -294,17 +294,17 @@ Each host has **exactly one controller: `ctl` at `10.21.<HOST_ID>.3`**, named
 It's the admin's way in (SSH bastion and tools, `khaos-nodes`), and optionally the
 host's Tailscale gateway.
 
-- **Created from `khaos.conf`:** `sudo khaos-nodes.sh controller apply --key-file
+- **Created from `khaos.conf`:** `sudo khaos-nodes.sh controller start --key-file
   ~/.ssh/id_ed25519.pub` makes it from the `CONTROLLER_*` settings (user, Tailscale
   gateway, published SSH port, direct internet), through the node manager. Run it again
   after changing them: it recreates `ctl` only when its settings or image changed
   (`--replace` always), keeps its host key and keys, and starts it if it's stopped. When
   `CONTROLLER_INTERNET` changed, it re-applies the firewall too.
-- **Never more:** the name `ctl` and the address `.3` are fixed, and `controller apply`
+- **Never more:** the name `ctl` and the address `.3` are fixed, and `controller start`
   refuses while anything else is on the controller network. There's no other way to make
   a controller.
 - **Never none:** a khaos node can't be added while the host has no `ctl`, and
-  `controller remove` is refused while khaos nodes exist. `ctl` runs with
+  `controller stop` is refused while khaos nodes exist. `ctl` runs with
   `--restart always`; `node list` warns and `khaos-setup.sh test` fails if it's missing
   or stopped.
 - **Only `ctl` has the controller rights:** `CTRL_TO_KHAOS`, `CTRL_TO_EDGE` and
@@ -318,7 +318,7 @@ images; in `khaos.conf` replace `CTRL_INTERNET`, `CTRL_INTERNET_IPS`, `PUBLISHED
 and `NODE_CTRL_IMAGE` with the `CONTROLLER_*` settings (see `khaos.conf.example`); remove
 the old controllers and gateways (`docker rm -f <name>`, their data in
 `/etc/khaos/nodes/<name>/` with it) and anything else attached to `khaos-controller`;
-`khaos-setup.sh apply`; `manager start` again; `controller apply --key-file …`; then
+`khaos-setup.sh apply`; `manager start` again; `controller start --key-file …`; then
 re-run `--ssh-config` where you use it and point `KHAOS_JUMP` at
 `admin@ctl.h<ID>.khaos.internal`.
 
@@ -470,7 +470,7 @@ sudo ./khaos-nodes.sh proxy domains add deb.debian.org .pypi.org files.pythonhos
 
 # 6. the controller, ctl at 10.21.<ID>.3 (settings: CONTROLLER_* in khaos.conf) —
 #    khaos nodes need it
-sudo ./khaos-nodes.sh controller apply --key-file ~/.ssh/id_ed25519.pub --ssh-config
+sudo ./khaos-nodes.sh controller start --key-file ~/.ssh/id_ed25519.pub --ssh-config
 
 # 7. a node (--ssh-config: straight into your ~/.ssh/config and known_hosts)
 sudo ./khaos-nodes.sh node add web --ip 10.20.1.20 --key-file ~/.ssh/id_ed25519.pub --ssh-config -- my-app
@@ -506,7 +506,7 @@ sequenceDiagram
   means that tunnel is down.
 - Keep `CTRL_TO_KHAOS` and `static.hosts` consistent across hosts. Each host enforces
   its own rules for traffic arriving there (from each peer's `ctl` at `10.21.<ID>.3`).
-- Each host needs its own controller: `controller apply` there.
+- Each host needs its own controller: `controller start` there.
 
 ## Managing nodes
 
@@ -742,7 +742,7 @@ if something is still refused, `khaos-nodes proxy logs` shows what was asked for
 1. Make the host's controller its gateway: in `khaos.conf` set `CONTROLLER_TAILSCALE=1`
    and `CONTROLLER_INTERNET=1` (direct connections; without it Tailscale goes through
    the proxy, slower), then
-   `sudo ./khaos-nodes.sh controller apply --ts-authkey-file tskey.txt`
+   `sudo ./khaos-nodes.sh controller start --ts-authkey-file tskey.txt`
    (or `TS_AUTHKEY` in `khaos.conf`; without a key, `docker logs ctl` shows a login URL).
    It re-applies the firewall for `CONTROLLER_INTERNET` and recreates `ctl` as the
    gateway, keeping its host key and keys.
@@ -775,7 +775,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `KHAOS_TO_HOST` / `CTRL_TO_HOST` | — | khaos / the local `ctl` → this host's own services |
 | `CONTROLLER_USER` / `CONTROLLER_SUDO` | `admin` / `1` | the controller's login user, and passwordless sudo for it |
 | `CONTROLLER_PUBLISH` | — | a host port for the controller's SSH (a bastion), e.g. `2222` |
-| `CONTROLLER_INTERNET` | `0` | `1` = direct internet for `ctl` (only; `controller apply` re-applies the firewall) |
+| `CONTROLLER_INTERNET` | `0` | `1` = direct internet for `ctl` (only; `controller start` re-applies the firewall) |
 | `CONTROLLER_TAILSCALE` | `0` | `1` = `ctl` is also this host's Tailscale gateway (needs `CONTROLLER_INTERNET=1` or the proxy) |
 | `CONTROLLER_TS_ROUTES` / `CONTROLLER_TS_SSH` | — / `0` | gateway: controller subnets to advertise (default: this host's); Tailscale SSH |
 | `WG_PEERS` | — | peers as `id\|pubkey\|host:port`; prefer `peer add`, which stores them in `/etc/khaos/peers` |
@@ -816,9 +816,9 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `node keys NAME` | replace (`--append`, `--clear`) authorized keys, live |
 | `node remove NAME [--purge] [--ssh-config]` | remove a node; its home and `/workspace` are kept. `--purge` deletes them too, with its keys and host key |
 | `node info NAME` / `node list` | details, mounts, known_hosts line, ssh config / all nodes (with a `MOUNTS` column) |
-| `--ssh-config` on `node add`, `node remove`, `controller apply`, `controller remove`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`), else on a host that host's `ctl` (its host key pinned too); none in a controller, and none for `ctl`'s own entry (its fixed address). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
-| `controller apply [key options] [--ts-authkey KEY \| --ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
-| `controller remove [--purge]` | remove it (host only; refused while khaos nodes exist) |
+| `--ssh-config` on `node add`, `node remove`, `controller start`, `controller stop`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`), else on a host that host's `ctl` (its host key pinned too); none in a controller, and none for `ctl`'s own entry (its fixed address). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
+| `controller start [key options] [--ts-authkey KEY \| --ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
+| `controller stop [--purge]` | remove its container, keeping its keys and host key (`--purge`: those too); `controller start` brings it back (host only; refused while khaos nodes exist) |
 | `manager start [key options]` / `manager stop` | the node manager, always at `.4` (host only) |
 | `manager logs [N]` | the node manager's audit log: every node and proxy command, the host's own too (host only; also in `docker logs nodemgr`) |
 | `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |
@@ -828,12 +828,12 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `proxy logs [N]` | recent proxy requests (also with `-H`) |
 
 **`Host key verification failed` on a jump.** The controller you jump through was
-recreated with a new host key (`controller remove --purge`, then `apply`) and
+recreated with a new host key (`controller stop --purge`, then `start`) and
 `~/.ssh/known_hosts` still has the old one. The jump runs as its own ssh, so `-o`
 options on your command line don't reach it. Re-run `--ssh-config` on the host (it pins
 the controller's current key), or drop the old key: `ssh-keygen -R 10.21.<ID>.3` /
 `ssh-keygen -R ctl.h<ID>.khaos.internal`, or `ssh-keygen -R '[host]:2222'` for a
-published port, then connect to it once by hand. `controller apply` and
+published port, then connect to it once by hand. `controller start` and
 `node add --replace` keep the host key.
 
 Key options: `--key "ssh-ed25519 …"`, `--key-file FILE`, `--github USER` and
@@ -873,7 +873,7 @@ test.
   holds SSH access to khaos is also on the tailnet (and, with `CONTROLLER_INTERNET=1`,
   on the internet). Khaos is still never advertised.
 - **One controller is enforced, not made impossible.** Root can `docker rm -f ctl`;
-  `node list` warns, `khaos-setup.sh test` fails, and `controller apply` restores it.
+  `node list` warns, `khaos-setup.sh test` fails, and `controller start` restores it.
 - **HTTP(S) only out of khaos.** Anything that can't use an HTTP proxy has no way out.
 - **Root on the host.** The node manager holds the Docker socket, so its SSH keys
   amount to root on that host. Treat them like it.

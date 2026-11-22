@@ -29,7 +29,7 @@ CTRL_TO_KHAOS=(
 # Controller -> local edge (default: everything)
 CTRL_TO_EDGE=( "all::" )
 
-# The host's one controller, ctl at 10.21.<HOST_ID>.3 — 'khaos-nodes.sh controller apply'
+# The host's one controller, ctl at 10.21.<HOST_ID>.3 — 'khaos-nodes.sh controller start'
 # creates it from these, and re-applies the firewall when CONTROLLER_INTERNET changed.
 CONTROLLER_USER=admin       # login user
 CONTROLLER_SUDO=1           # passwordless sudo for it
@@ -51,7 +51,7 @@ WG_PEERS=(
 
 # --- used by khaos-nodes.sh
 NODE_IMAGE=khaos-node:latest
-CONTROLLER_IMAGE=khaos-controller:latest # the controller ('khaos-nodes.sh controller apply')
+CONTROLLER_IMAGE=khaos-controller:latest # the controller ('khaos-nodes.sh controller start')
 NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('khaos-nodes.sh manager start')
 TS_AUTHKEY=""                       # Tailscale auth key for the controller's first login (keep this file root-only)
 NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets it

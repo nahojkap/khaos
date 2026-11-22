@@ -32,7 +32,7 @@ Every host has **exactly one controller: `ctl` at `<CTRL_PREFIX>.<HOST_ID>.3`**,
 1. **Fixed name and address.** `ctl` and `.3` aren't configurable (like the node manager
    at `.4`). Docker refuses a second container with the same name or address, so two
    can't exist even if two commands race. Other hosts and clients can rely on it.
-2. **Created by the node manager, from `khaos.conf`.** `khaos-nodes.sh controller apply`
+2. **Created by the node manager, from `khaos.conf`.** `khaos-nodes.sh controller start`
    (host only, through the node manager like every node change) creates or updates it
    from `CONTROLLER_*` settings in `khaos.conf`. It's idempotent: it recreates the
    container only when its settings or image changed (`--replace` forces it), keeps its
@@ -45,13 +45,13 @@ Every host has **exactly one controller: `ctl` at `<CTRL_PREFIX>.<HOST_ID>.3`**,
    `CTRL_INTERNET_IPS` and `PUBLISHED_TO_CTRL`.
 4. **The name is reserved.** `ctl` can't be a node name or alias. Remote callers can
    never touch it, whether or not its container exists; the host changes it only with
-   `controller apply/remove` (its keys also with `node keys ctl`).
+   `controller start/stop` (its keys also with `node keys ctl`).
 5. **Never none.** A khaos node can't be added while `ctl` doesn't exist, and
-   `controller remove` is refused while khaos nodes exist (it's for tearing a host
+   `controller stop` is refused while khaos nodes exist (it's for tearing a host
    down). `ctl` runs with `--restart always`; `node list` warns when it's missing or
    stopped; `khaos-setup.sh test` checks that exactly one controller runs at `.3`.
    Root can still `docker rm -f ctl` — the rule is enforced by these gates and checks,
-   and `controller apply` restores it exactly.
+   and `controller start` restores it exactly.
 6. **Rights belong to `ctl`, not the subnet.** `CTRL_TO_KHAOS`, `CTRL_TO_EDGE` and
    `CTRL_TO_HOST` apply to the source `<CTRL_PREFIX>.<ID>.3` only, locally and from each
    peer over WireGuard. Controller network ↔ controller network (node managers, `-H`,
@@ -72,17 +72,17 @@ Every host has **exactly one controller: `ctl` at `<CTRL_PREFIX>.<HOST_ID>.3`**,
   access to khaos is also on the tailnet (and on the internet, with
   `CONTROLLER_INTERNET=1`). Tailscale still never advertises khaos; in kernel mode the
   `KHAOS-TS` chain drops tailnet → khaos, in userspace mode khaos simply isn't routed.
-- `controller apply` after a settings change recreates `ctl`, which ends SSH sessions
+- `controller start` after a settings change recreates `ctl`, which ends SSH sessions
   (Tailscale state persists in `$STATE_DIR/nodes/ctl/tailscale`).
 - No migration: existing controllers and gateways are removed by hand, then
-  `controller apply` (see the README).
+  `controller start` (see the README).
 
 ## Tests
 
-`make demo` (one host): exactly one controller after `controller apply`; a second
-`apply` changes nothing; `--replace` keeps the host key; `node add ctl`,
+`make demo` (one host): exactly one controller after `controller start`; a second
+`start` changes nothing; `--replace` keeps the host key; `node add ctl`,
 `--alias ctl` and the removed options are refused; a stray container on the controller
-network blocks `apply` and can't reach khaos; remote callers can't touch `ctl` even
+network blocks `start` and can't reach khaos; remote callers can't touch `ctl` even
 when its container is gone; a khaos node can't be added before `ctl` exists, and `ctl`
 can't be removed while khaos nodes exist; published SSH works; a Tailscale-mode `ctl`
 has the gateway settings (not logged in). `khaos-setup.sh test` checks the controller

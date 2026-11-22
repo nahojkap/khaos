@@ -34,7 +34,7 @@
 #                                    create a node; CMD is the app to run (default: just sshd)
 #   node remove NAME [--purge]       remove a node; --purge also deletes its keys, host key,
 #                                    home and /workspace
-#   --ssh-config  (node add/remove, controller apply/remove, manager start/stop) also put
+#   --ssh-config  (node add/remove, controller start/stop, manager start/stop) also put
 #                 the node in YOUR ~/.ssh/config and its host key in ~/.ssh/known_hosts —
 #                 or take them out again (replacing old entries for its names and IP:
 #                 Docker reuses IPs). Done where you type it; under sudo, in the invoking
@@ -55,14 +55,15 @@
 #                                    running or stopped, uses it
 #
 # The controller — exactly one per host, ctl at 10.21.<ID>.3 (docs/adr/0003; host only):
-#   controller apply [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]
+#   controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]
 #                                    create or update it from the CONTROLLER_* settings in
 #                                    khaos.conf (Tailscale gateway, published SSH port,
 #                                    direct internet). Idempotent: recreated only when its
 #                                    settings or image changed (--replace: always); keeps
 #                                    its host key, and its keys unless new ones are given.
 #                                    Refused while anything else is on the controller network.
-#   controller remove [--purge]      remove it (to tear the host down)
+#   controller stop [--purge]        remove it, keeping its keys and host key (--purge: those
+#                                    too). Refused while khaos nodes exist (to tear a host down)
 #
 #   manager start [key options]      run the node manager (nodemgr, controller network,
 #                                    always at .4) so controllers anywhere can manage this
@@ -129,7 +130,7 @@
 #   --no-workspace, --no-volumes, --no-tmpfs, --no-mounts (only with --replace).
 #   --purge never deletes volumes.
 #
-# The controller's settings (khaos.conf, read by 'controller apply'):
+# The controller's settings (khaos.conf, read by 'controller start'):
 #   CONTROLLER_USER=admin  CONTROLLER_SUDO=1
 #   CONTROLLER_TAILSCALE=1    also this host's Tailscale gateway: it advertises the
 #                             controller subnet (CONTROLLER_TS_ROUTES to list others) so
@@ -167,7 +168,7 @@ DNS_DOMAIN=khaos.internal
 DNS_CONTAINER=khaos-coredns
 STATE_DIR=/etc/khaos
 NODE_IMAGE=khaos-node:latest
-CONTROLLER_IMAGE=khaos-controller:latest # the controller ('controller apply')
+CONTROLLER_IMAGE=khaos-controller:latest # the controller ('controller start')
 NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('manager start')
 CONTROLLER_USER="admin"
 CONTROLLER_SUDO=1
@@ -645,7 +646,7 @@ mount_plan() {
 }
 
 # ------------------------------------------------------------------ commands --
-cmd_add() {   # khaos nodes only: the controller is 'controller apply', the manager 'manager start'
+cmd_add() {   # khaos nodes only: the controller is 'controller start', the manager 'manager start'
   local name=${1:-}; valid_name "$name"; shift
   local user=admin sudo=1 ip="" aliases="" proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
   local replace=0 from="" envs=() app=() data=$NODES_DIR/$name/data
@@ -679,7 +680,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
   [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name '$user'"
 
   [[ $name != "$MGR" ]] || die "'$MGR' is reserved for the node manager — use '$0 manager start'"
-  [[ $name != "$CTRL" ]] || die "'$CTRL' is this host's controller — use '$0 controller apply'"
+  [[ $name != "$CTRL" ]] || die "'$CTRL' is this host's controller — use '$0 controller start'"
   local a
   for a in ${aliases//,/ }; do
     valid_name "$a"
@@ -698,7 +699,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller apply', the mana
   docker network inspect "$KHAOS_NET" >/dev/null 2>&1 || die "network '$KHAOS_NET' missing — run 'khaos-setup.sh up' first"
   # never khaos nodes without the controller (docs/adr/0003)
   docker container inspect "$CTRL" >/dev/null 2>&1 \
-    || die "this host has no controller yet — create it first, on the host: khaos-nodes.sh controller apply --key-file <admin key.pub>"
+    || die "this host has no controller yet — create it first, on the host: khaos-nodes.sh controller start --key-file <admin key.pub>"
   docker image inspect "$image" >/dev/null 2>&1 \
     || die "image '$image' not found — build it: docker build -t $image images/khaos-node/"
 
@@ -781,7 +782,7 @@ ctrl_strays() {   # containers on the controller network other than ctl, the man
   done
 }
 
-controller_apply() {   # in the node manager (host caller only)
+controller_start() {   # in the node manager (host caller only)
   local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=""
   local internet=0 publish="" proxy="" image=$CONTROLLER_IMAGE replace=0 from=""
   while (( $# )); do
@@ -880,7 +881,7 @@ controller_apply() {   # in the node manager (host caller only)
   start_node "$name" "$image"
 }
 
-controller_remove() {   # in the node manager (host caller only)
+controller_stop() {   # in the node manager (host caller only)
   local purge=0
   while (( $# )); do
     case $1 in
@@ -894,7 +895,7 @@ controller_remove() {   # in the node manager (host caller only)
   [[ -z $nodes ]] || die "khaos nodes still exist (${nodes% }) — a host with khaos nodes keeps its controller; remove them first"
   if docker container inspect "$CTRL" >/dev/null 2>&1; then
     [[ $(label "$CTRL" khaos.node) == controller ]] || die "$CTRL isn't the controller; not touching it"
-    log "removing the controller $CTRL"
+    log "stopping the controller $CTRL ($([[ $purge == 1 ]] && echo "--purge: keys go too" || echo "keys kept; 'controller start' brings it back"))"
     docker rm -f "$CTRL" >/dev/null
   else
     warn "no controller ($CTRL) on this host"
@@ -909,9 +910,9 @@ controller_remove() {   # in the node manager (host caller only)
 cmd_controller() {
   local sub=${1:-}; (( $# )) && shift
   case $sub in
-    apply)  controller_apply "$@" ;;
-    remove) controller_remove "$@" ;;
-    *)      die "usage: $0 controller apply [key options] [--ts-authkey KEY] [--replace]  |  $0 controller remove [--purge]" ;;
+    start)  controller_start "$@" ;;
+    stop)   controller_stop "$@" ;;
+    *)      die "usage: $0 controller start [key options] [--ts-authkey KEY] [--replace]  |  $0 controller stop [--purge]" ;;
   esac
 }
 
@@ -1129,9 +1130,9 @@ cmd_list() {
   done
   local s; s=$(docker inspect -f '{{.State.Status}}' "$CTRL" 2>/dev/null || true)
   if [[ -z $s ]]; then
-    warn "this host has no controller — on the host: khaos-nodes.sh controller apply"
+    warn "this host has no controller — on the host: khaos-nodes.sh controller start"
   elif [[ $s != running ]]; then
-    warn "the controller $CTRL is $s — on the host: khaos-nodes.sh controller apply (starts it)"
+    warn "the controller $CTRL is $s — on the host: khaos-nodes.sh controller start"
   fi
 }
 
@@ -1725,9 +1726,9 @@ ssh_config_update() {   # ssh_config_update add|remove NAME
         if [[ -n $hc ]]; then
           jump=${hc%% *}; hc=${hc#* }; st=${hc%% *}; jkey=${hc#* }
           log "jump host: $jump, this host's controller (-J or KHAOS_JUMP to pick another)"
-          [[ $st == running ]] || warn "the controller $CTRL is $st — the jump works once it runs: khaos-nodes.sh controller apply"
+          [[ $st == running ]] || warn "the controller $CTRL is $st — the jump works once it runs: khaos-nodes.sh controller start"
         else
-          warn "no jump host: this host has no controller — khaos-nodes.sh controller apply, or pass -J"
+          warn "no jump host: this host has no controller — khaos-nodes.sh controller start, or pass -J"
         fi
       elif [[ -n ${SUDO_USER:-} ]]; then
         # sudo resets the environment, so a KHAOS_JUMP from your shell profile is gone here
@@ -1880,12 +1881,12 @@ controller_rules() {   # the firewall follows CONTROLLER_INTERNET: re-apply it w
   APPLY_NEEDED=1; conf_apply
 }
 
-# controller apply|remove on the host: the settings come from khaos.conf (CONTROLLER_*),
+# controller start|stop on the host: the settings come from khaos.conf (CONTROLLER_*),
 # then it goes to the node manager like every node change
 controller_host() {
   local sub=${1:-}; (( $# )) && shift
   case $sub in
-    apply)
+    start)
       local pass=() ts_key=""
       while (( $# )); do
         case $1 in
@@ -1900,16 +1901,16 @@ controller_host() {
       controller_check "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$CONTROLLER_TAILSCALE" "$CONTROLLER_TS_SSH" \
         "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY"
       controller_rules
-      local a=(controller apply --user "$CONTROLLER_USER" --sudo "$CONTROLLER_SUDO"
+      local a=(controller start --user "$CONTROLLER_USER" --sudo "$CONTROLLER_SUDO"
                --tailscale "$CONTROLLER_TAILSCALE" --ts-routes "$CONTROLLER_TS_ROUTES"
                --ts-ssh "$CONTROLLER_TS_SSH" --ts-dns "$TS_GATEWAY_DNS"
                --internet "$CONTROLLER_INTERNET" --publish "$CONTROLLER_PUBLISH"
                --proxy "$NODE_PROXY" --image "$CONTROLLER_IMAGE")
       [[ -z $ts_key ]] || a+=(--ts-authkey "$ts_key")
       manager_run "${a[@]}" "${pass[@]}" ;;
-    remove)
-      manager_run controller remove "$@" ;;
-    *) die "usage: $0 controller apply [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]  |  $0 controller remove [--purge]" ;;
+    stop)
+      manager_run controller stop "$@" ;;
+    *) die "usage: $0 controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]  |  $0 controller stop [--purge]" ;;
   esac
 }
 
@@ -1921,7 +1922,7 @@ after_cmd() {   # after_cmd COMMAND — host-side work once the node manager is 
     manager)    name=$MGR ;;
     controller) name=$CTRL ;;
   esac
-  if [[ $c == remove || ( $c == manager && ${ARGS[0]:-} == stop ) || ( $c == controller && ${ARGS[0]:-} == remove ) ]]; then
+  if [[ $c == remove || ( $c == manager && ${ARGS[0]:-} == stop ) || ( $c == controller && ${ARGS[0]:-} == stop ) ]]; then
     ssh_config_update remove "$name"
   else
     ssh_config_update add "$name"
@@ -1963,7 +1964,7 @@ if [[ -z ${NODEMGR:-} ]]; then
     manager)
       if [[ ${1:-} =~ ^(start|stop)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
     controller)
-      if [[ ${1:-} =~ ^(apply|remove)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
+      if [[ ${1:-} =~ ^(start|stop)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
   esac
   ARGS=("$@")
   if [[ $SSH_CFG == 1 && $TARGET_HOSTS == *,* ]]; then die "--ssh-config needs a single host (-H <id>)"; fi

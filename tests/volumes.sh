@@ -76,7 +76,7 @@ kn manager start --key-file "$KEY.pub" >/dev/null
 eq "$(lbl nodemgr khaos.mount-roots)" "$ROOT" "the manager's roots label"
 docker inspect -f '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' nodemgr | matches "$ROOT:$ROOT:false" \
   || fail "the root isn't mounted read-only in the manager"
-kn controller apply --key-file "$KEY.pub" >/dev/null
+kn controller start --key-file "$KEY.pub" >/dev/null
 docker exec -i ctl sh -c 'mkdir -p ~admin/.ssh && cat >~admin/.ssh/id_ed25519' <"$KEY"
 docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <"$KEY.pub"
 docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
@@ -406,7 +406,7 @@ grep -Eq '^ctl +controller .* - +running$' <<<"$list" || { echo "$list"; fail "n
 eq "$(ckn node info vh --machine | grep '^workspace=')" workspace=shared "remote --machine"
 
 step "    no mounts on the controller or the node manager"
-refused "unknown option '--volume'" kn controller apply --volume shared:/mounts/s
+refused "unknown option '--volume'" kn controller start --volume shared:/mounts/s
 refused "unknown option '--mount'" kn manager start --mount "$ROOT:/mounts/x"
 eq "$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' ctl | grep -c /mounts || true)" 0
 

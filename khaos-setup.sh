@@ -6,7 +6,7 @@
 #   khaos       10.20.<ID>.0/24 (br-khaos) No internet. Talks freely to khaos on every host
 #                                         (via WireGuard), plus only the edge IP:ports you allow.
 #   controller  10.21.<ID>.0/24 (br-ctrl)  Management: the host's one controller, ctl at .3
-#                                         (khaos-nodes.sh controller apply), the node manager
+#                                         (khaos-nodes.sh controller start), the node manager
 #                                         (.4) and CoreDNS (.2). ctl reaches khaos (default:
 #                                         ssh + ping, on every host) and local edge. Nothing can
 #                                         connect in, except ctl's published SSH port
@@ -491,7 +491,7 @@ apply_rules() {
   fi
   iptables -t nat -C POSTROUTING -j "$NAT_CHAIN" 2>/dev/null || iptables -t nat -I POSTROUTING 1 -j "$NAT_CHAIN"
 
-  # what 'khaos-nodes.sh controller apply' checks, to re-apply when CONTROLLER_INTERNET changed
+  # what 'khaos-nodes.sh controller start' checks, to re-apply when CONTROLLER_INTERNET changed
   mkdir -p "$STATE_DIR"
   echo "CONTROLLER_INTERNET=$CONTROLLER_INTERNET" >"$STATE_DIR/controller.rules"
   log "rules applied"
@@ -685,7 +685,7 @@ run_test() {
     case $n in "$CTRL_NAME"|nodemgr|"$DNS_CONTAINER"|khaos-t-*) ;; *) strays+="$n " ;; esac
   done
   if [[ -z $ctls ]] && ! docker container inspect nodemgr >/dev/null 2>&1; then
-    echo "  (no node manager and no controller yet — 'khaos-nodes.sh manager start', then 'controller apply')"
+    echo "  (no node manager and no controller yet — 'khaos-nodes.sh manager start', then 'controller start')"
   else
     st=$(docker inspect -f '{{.State.Status}}' "$CTRL_NAME" 2>/dev/null || true)
     cip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$CTRL_NET\"}}{{with .IPAMConfig}}{{.IPv4Address}}{{end}}{{end}}" \

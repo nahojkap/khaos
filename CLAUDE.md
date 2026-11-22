@@ -4,7 +4,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 
 ## Invariants — don't break these
 - Each host has exactly one controller: `ctl` at `<CTRL_PREFIX>.<ID>.3`, created only by
-  `khaos-nodes.sh controller apply` (docs/adr/0003). Nothing else on the controller
+  `khaos-nodes.sh controller start` (docs/adr/0003). Nothing else on the controller
   network but the node manager (.4) and CoreDNS (.2); `ctl` is a reserved name.
 - Khaos never reaches the internet, never initiates to controllers, never is advertised
   on Tailscale. Only a host's `ctl` (or an off-host remote client) runs Tailscale; a
