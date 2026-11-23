@@ -27,7 +27,9 @@
 #   down             remove all of the above (keys and DNS files are kept)
 #   wg-keys          create this host's WireGuard key; print the line other hosts need
 #   peer add LINE    add/update a peer: the line 'wg-keys' printed on that host, or
-#   peer add ID PUBKEY [HOST:PORT]     (leave HOST:PORT out for a peer behind NAT)
+#   peer add ID PUBKEY [HOST:PORT]     (leave HOST:PORT out for a peer behind NAT).
+#                    A host with peers must be a Tailscale gateway (CONTROLLER_TAILSCALE=1,
+#                    docs/adr/0006): peer add, up and apply refuse otherwise
 #   peer remove ID   remove a peer
 #   peer list        configured peers and their tunnel status
 #                    (add/remove re-apply right away; --no-apply to skip)
@@ -68,6 +70,7 @@ CTRL_TO_KHAOS=("tcp::22" "icmp::")   # controller (any host) -> khaos (any host)
 CTRL_TO_EDGE=("all::")        # local controller -> local edge
 CTRL_TO_HOST=()               # local controller -> this host itself
 CONTROLLER_INTERNET=0         # 1 = the controller (ctl) gets direct internet access
+CONTROLLER_TAILSCALE=0        # 1 = ctl is this host's Tailscale gateway; required with peers
 
 LOG_DROPS=1                   # log dropped packets (rate limited) with prefix "khaos-drop: "
 
@@ -133,6 +136,7 @@ CTRL_NAME=ctl CTRL_IP=$CTRL_PREFIX.$HOST_ID.3   # the host's one controller (doc
 # Docker auto-assigns .128-.254 on khaos and controller; pin your own IPs in .3-.127
 [[ $KHAOS_SUBNET != "$EDGE_SUBNET" ]] || die "khaos subnet collides with edge subnet"
 [[ $CONTROLLER_INTERNET =~ ^[01]$ ]] || die "CONTROLLER_INTERNET must be 0 or 1 (got '$CONTROLLER_INTERNET' from $CONF)"
+[[ $CONTROLLER_TAILSCALE =~ ^[01]$ ]] || die "CONTROLLER_TAILSCALE must be 0 or 1 (got '$CONTROLLER_TAILSCALE' from $CONF)"
 WG_KEY=$STATE_DIR/wg.key
 SYNC_KEY=$STATE_DIR/sync_key
 SYNC_DIR=$STATE_DIR/sync
@@ -180,6 +184,14 @@ wg() {
   docker run --rm -i --network host --cap-add NET_ADMIN "${mnt[@]}" "$WG_IMAGE" "$@"
 }
 wg_enabled()  { (( ${#WG_PEERS[@]} > 0 )); }
+# Every host with WireGuard peers is a Tailscale gateway too (docs/adr/0006): remote
+# clients reach each host's ctl directly, not only through one bastion's tunnel.
+GATEWAY_HOWTO="set CONTROLLER_TAILSCALE=1 in $CONF (with CONTROLLER_INTERNET=1, or the edge proxy), then 'khaos-nodes.sh controller start'"
+require_gateway() {   # require_gateway WHAT — refused when this host has peers but no gateway
+  wg_enabled || return 0
+  [[ $CONTROLLER_TAILSCALE == 1 ]] \
+    || die "$1: this host has WireGuard peers, so its controller must be a Tailscale gateway — $GATEWAY_HOWTO"
+}
 peer_ids()    { local s; for s in "${WG_PEERS[@]}"; do echo "${s%%|*}"; done; }
 
 add_allow() {   # add_allow CHAIN "proto:ip:port" <match args...>
@@ -277,6 +289,8 @@ wg_keys() {
     log "generated $WG_KEY"
   fi
   ensure_sync_key
+  [[ $CONTROLLER_TAILSCALE == 1 ]] \
+    || warn "this host isn't a Tailscale gateway yet: 'peer add' needs it, here and on the other hosts — $GATEWAY_HOWTO"
   log "on every other host run (fix the endpoint if needed; empty it if this host is behind NAT):"
   echo "  ./khaos-setup.sh peer add '$(self_line)'     (as root)"
 }
@@ -695,6 +709,10 @@ run_test() {
     check "$CTRL_NAME is running${st:+ ($st)}"                         0 test "$st" = running
   fi
   check "nothing else on the controller network${strays:+ (found: ${strays% })}" 0 test -z "$strays"
+  if wg_enabled; then   # docs/adr/0006
+    check "with peers, $CTRL_NAME is a Tailscale gateway" 0 \
+      test "$(docker inspect -f '{{index .Config.Labels "khaos.tailscale"}}' "$CTRL_NAME" 2>/dev/null)" = 1
+  fi
 
   echo " controller"
   # the rest of the controller network first: a connection wrongly let through would use
@@ -833,6 +851,8 @@ cmd_peer_add() {
     die "usage: $0 peer add 'ID|PUBKEY|HOST:PORT|SYNCKEY'   or   $0 peer add ID PUBKEY [HOST:PORT] [SYNCKEY]"
   fi
   [[ -z $sk || $sk =~ $SYNC_KEY_RE ]] || die "4th field isn't an ed25519 sync key (from 'wg-keys' on that host)"
+  [[ $CONTROLLER_TAILSCALE == 1 ]] \
+    || die "peer add: a host with peers must be a Tailscale gateway (docs/adr/0006) — $GATEWAY_HOWTO"
   [[ $id =~ ^[0-9]+$ ]] && (( id >= 1 && id <= 254 )) || die "peer id must be 1-254"
   [[ $id != "$HOST_ID" ]] || die "id $id is this host's own HOST_ID"
   [[ $pub =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "'$pub' is not a WireGuard public key"
@@ -989,13 +1009,14 @@ EOF
 case "${1:-}" in
   up)
     need_docker
+    require_gateway up
     create_networks
     write_sync_keys
     if wg_enabled; then wg_up; fi
     apply_rules
     if [[ $DNS_ENABLE == 1 ]]; then dns_up; fi ;;
   apply)
-    need_docker; do_apply ;;
+    need_docker; require_gateway apply; do_apply ;;
   peer)
     shift; cmd_peer "$@" ;;
   down)

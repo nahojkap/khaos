@@ -166,7 +166,8 @@
 #
 # The controller's settings (khaos.conf, read by 'controller start'):
 #   CONTROLLER_USER=admin  CONTROLLER_SUDO=1
-#   CONTROLLER_TAILSCALE=1    also this host's Tailscale gateway: it advertises the
+#   CONTROLLER_TAILSCALE=1    also this host's Tailscale gateway (required on a host with
+#                             WireGuard peers, docs/adr/0006): it advertises the
 #                             controller subnet (CONTROLLER_TS_ROUTES to list others) so
 #                             remote clients reach it; khaos is never advertised. Needs
 #                             internet: CONTROLLER_INTERNET=1 (direct), else NODE_PROXY
@@ -1178,6 +1179,10 @@ controller_check() {
   done
   [[ $3 == 0 || $5 == 1 || -n $8 ]] \
     || die "CONTROLLER_TAILSCALE=1 needs internet: CONTROLLER_INTERNET=1, or the edge proxy (NODE_PROXY, set by 'proxy start')"
+  # a host with WireGuard peers is a Tailscale gateway too (docs/adr/0006)
+  if [[ $3 != 1 && -n $(peer_host_ids | tr -dc 0-9) ]]; then
+    die "this host has WireGuard peers, so its controller must be a Tailscale gateway (docs/adr/0006): set CONTROLLER_TAILSCALE=1 in $(conf_shown) (with CONTROLLER_INTERNET=1, or the edge proxy)"
+  fi
 }
 
 ctrl_strays() {   # containers on the controller network other than ctl, the manager and CoreDNS

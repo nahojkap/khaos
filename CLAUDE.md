@@ -8,7 +8,8 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   network but the node manager (.4) and CoreDNS (.2); `ctl` is a reserved name.
 - Khaos never reaches the internet, never initiates to controllers, never is advertised
   on Tailscale. Only a host's `ctl` (or an off-host remote client) runs Tailscale; a
-  gateway refuses to start on khaos.
+  gateway refuses to start on khaos. A host with WireGuard peers must have `ctl` as its
+  Tailscale gateway (docs/adr/0006: peer add/up/apply and controller start refuse).
 - Controller → khaos is governed by `CTRL_TO_KHAOS` only, and only from `ctl`'s address;
   remote access hops through a host's `ctl`.
 - Nothing remote may manage the controller or the node manager — only khaos nodes

@@ -1,6 +1,8 @@
 # ADR 0002: One bastion for outside access; the jump host is set on the client
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR 0006](0006-every-peered-host-is-a-gateway.md)
+  (every host with peers is a Tailscale gateway: the bastion may be any host's `ctl`,
+  and other hosts no longer depend on its tunnels)
 - **Date:** 2026-11-20
 
 ## Context

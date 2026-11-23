@@ -36,7 +36,8 @@ CONTROLLER_SUDO=1           # passwordless sudo for it
 CONTROLLER_PUBLISH=""       # e.g. 2222: its SSH on that host port (a bastion)
 CONTROLLER_INTERNET=0       # 1 = direct internet for ctl (else only through the edge proxy)
 CONTROLLER_TAILSCALE=0      # 1 = also this host's Tailscale gateway (advertises the controller
-                            # subnet, never khaos); needs CONTROLLER_INTERNET=1 or the proxy
+                            # subnet, never khaos); needs CONTROLLER_INTERNET=1 or the proxy.
+                            # Required on a host with WireGuard peers (docs/adr/0006)
 CONTROLLER_TS_ROUTES=""     # advertise these controller subnets instead (default: this host's)
 CONTROLLER_TS_SSH=0         # 1 = Tailscale SSH as well
 

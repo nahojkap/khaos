@@ -135,7 +135,7 @@ flowchart LR
         laptop["remote client<br/>(laptop or remote-client container)"]
     end
     laptop -- "10.21.1.0/24<br/>via host 1's ctl (gateway)" --> c1
-    laptop -. "10.21.2.0/24<br/>(host 2's ctl as gateway, or CONTROLLER_TS_ROUTES)" .-> c2
+    laptop -- "10.21.2.0/24<br/>via host 2's ctl (gateway)" --> c2
 ```
 
 - Each host has its **own** khaos and controller subnet (`10.20.<ID>`, `10.21.<ID>`).
@@ -143,6 +143,9 @@ flowchart LR
   broadcast traffic crossing the tunnel.
 - WireGuard is a **full mesh**: every host peers with every other host, and no host
   relays traffic for another. `khaos-setup.sh peer add/remove` manages the peer list.
+- **Every host with peers is a Tailscale gateway** (`CONTROLLER_TAILSCALE=1`,
+  [ADR 0006](docs/adr/0006-every-peered-host-is-a-gateway.md)): remote clients reach each
+  host's controller subnet directly. Between hosts, WireGuard is still the only path.
 - Only khaos and controller traffic crosses the tunnel. Edge traffic, host services and
   anything else are dropped at both ends.
 - The khaos and controller networks use an MTU of 1420, which leaves room for
@@ -386,8 +389,10 @@ sudo khaos-nodes.sh node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
 ssh web.h1                                # ProxyJump admin@10.21.1.3
 ```
 
-Requirement: the bastion's host has a working tunnel to every other host; if it's
-down, nothing is reachable from outside (see
+Any host's `ctl` can be the bastion: with peers, every host is a gateway
+([ADR 0006](docs/adr/0006-every-peered-host-is-a-gateway.md)), so the node managers are
+reachable directly from the tailnet, and if one host's tunnels are down you can jump
+through another host's `ctl` (see also
 [ADR 0002](docs/adr/0002-one-bastion-client-side-jump.md)).
 
 ---
@@ -400,7 +405,7 @@ down, nothing is reachable from outside (see
 ├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
 ├── docs/adr/                 architecture decisions (0003: one controller per host, 0004: volumes,
-│                             0005: agent credentials)
+│                             0005: agent credentials, 0006: every peered host a gateway)
 ├── docs/specs/               implementation specs (node-volumes.md, agent-credentials.md)
 ├── tests/                    sandbox tests, part of make demo: volumes.sh (volumes, tmpfs, host
 │                             folders), agents.sh (tags, agent credentials), lib.sh (helpers)
@@ -484,7 +489,11 @@ sudo ./khaos-nodes.sh node add web --ip 10.20.1.20 --key-file ~/.ssh/id_ed25519.
 ## Adding hosts
 
 On the new host, copy the repository and `khaos.conf` (with `HOST_ID=` empty — `up` asks for a new one), build the
-images (including `khaos-wg`, unless `wireguard-tools` is installed). Then exchange keys:
+images (including `khaos-wg`, unless `wireguard-tools` is installed). A host with peers
+must be a Tailscale gateway ([ADR 0006](docs/adr/0006-every-peered-host-is-a-gateway.md)):
+on every host, first set `CONTROLLER_TAILSCALE=1` (and `CONTROLLER_INTERNET=1`) and run
+`controller start` ([Setting up Tailscale](#setting-up-tailscale)); `peer add`, `up` and
+`apply` refuse otherwise. Then exchange keys:
 
 ```mermaid
 sequenceDiagram
@@ -511,7 +520,9 @@ sequenceDiagram
   means that tunnel is down.
 - Keep `CTRL_TO_KHAOS` and `static.hosts` consistent across hosts. Each host enforces
   its own rules for traffic arriving there (from each peer's `ctl` at `10.21.<ID>.3`).
-- Each host needs its own controller: `controller start` there.
+- Each host needs its own controller, a Tailscale gateway: `controller start` there,
+  and approve its route in the Tailscale admin console. `khaos-setup.sh test` fails if a
+  host with peers has a controller that isn't a gateway.
 
 ## Managing nodes
 
@@ -816,8 +827,11 @@ sudo ./khaos-nodes.sh agent login claude --to 2,3   # ...or right after signing 
    `images/controller-node/remote-client.compose.yaml` on any machine with Docker
    (not on a khaos host).
 
-To reach other hosts' controller networks, make each host's `ctl` a gateway, or have
-one carry several subnets with `CONTROLLER_TS_ROUTES="10.21.1.0/24,10.21.2.0/24"`.
+A host with WireGuard peers must be a gateway, so with several hosts every host's
+`ctl` advertises its own subnet: approve each route. Split DNS can point at any one
+host's CoreDNS (it forwards the other hosts' zones over the mesh). A gateway can also
+carry other hosts' subnets as a fallback, `CONTROLLER_TS_ROUTES="10.21.1.0/24,10.21.2.0/24"`
+(reached over its tunnels).
 
 ## Configuration reference
 
@@ -838,7 +852,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `CONTROLLER_USER` / `CONTROLLER_SUDO` | `admin` / `1` | the controller's login user, and passwordless sudo for it |
 | `CONTROLLER_PUBLISH` | — | a host port for the controller's SSH (a bastion), e.g. `2222` |
 | `CONTROLLER_INTERNET` | `0` | `1` = direct internet for `ctl` (only; `controller start` re-applies the firewall) |
-| `CONTROLLER_TAILSCALE` | `0` | `1` = `ctl` is also this host's Tailscale gateway (needs `CONTROLLER_INTERNET=1` or the proxy) |
+| `CONTROLLER_TAILSCALE` | `0` | `1` = `ctl` is also this host's Tailscale gateway (needs `CONTROLLER_INTERNET=1` or the proxy). Required on a host with WireGuard peers |
 | `CONTROLLER_TS_ROUTES` / `CONTROLLER_TS_SSH` | — / `0` | gateway: controller subnets to advertise (default: this host's); Tailscale SSH |
 | `WG_PEERS` | — | peers as `id\|pubkey\|host:port`; prefer `peer add`, which stores them in `/etc/khaos/peers` |
 | `WG_PORT` / `WG_MTU` | `51820` / `1420` | WireGuard port; MTU of the khaos and controller networks |
