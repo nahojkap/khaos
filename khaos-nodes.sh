@@ -716,6 +716,12 @@ AGENT_VALUE_RE='^[A-Za-z0-9._~+/=-]{8,4096}$'
 # shellcheck disable=SC2016 # expanded by the node's sh
 AGENT_WRITE='set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); d=$h/.config/khaos
 mkdir -p "$d"; cat >"$d/.agents.env.new"; mv -f "$d/.agents.env.new" "$d/agents.env"'
+# Codex takes an API key only from its own login (~/.codex/auth.json), not from the
+# environment: 'codex login --with-api-key' (the key on stdin) when a node gets it,
+# 'codex logout' when it no longer does (only a login khaos made: the node's record says
+# so). Only where there is a codex. umask: 'docker exec' starts with 0000.
+CODEX_LOGIN='command -v codex >/dev/null 2>&1 || exit 0; umask 077; codex login --with-api-key >/dev/null 2>&1'
+CODEX_LOGOUT='command -v codex >/dev/null 2>&1 || exit 0; codex logout >/dev/null 2>&1 || true'
 # shellcheck disable=SC2016 # expanded by the node's sh
 AGENT_CLEAR='h=$(getent passwd "$(id -u)" | cut -d: -f6); rm -f "$h/.config/khaos/agents.env"'
 
@@ -734,7 +740,9 @@ agent_var() {   # agent_var PROVIDER VALUE -> the environment variable it goes i
     copilot)
       [[ $2 != ghp_* ]] || die "copilot: classic tokens (ghp_...) don't work — use a fine-grained token (github_pat_...) with the 'Copilot Requests' permission"
       echo COPILOT_GITHUB_TOKEN ;;
-    codex)  echo OPENAI_API_KEY ;;
+    codex)
+      [[ $2 =~ ^[A-Za-z0-9_-]+$ ]] || die "codex: an OpenAI API key has only letters, digits, - and _"
+      echo OPENAI_API_KEY ;;
     gemini) echo GEMINI_API_KEY ;;
   esac
 }
@@ -808,8 +816,9 @@ meta_get() { sed -n "s/^$2=//p" "$AGENT_DIR/$1.meta" 2>/dev/null || true; }   # 
 # agent_push_node NAME — give a running khaos node the stored credentials it gets (its
 # khaos.agents label, each provider's scope); with none, its file is removed. Prints one
 # line; fails if the node is stopped or 'docker exec' fails. The caller holds the lock.
+had_codex() { awk '$1 == "codex" {f=1} END {exit !f}' "$AGENT_DIR/nodes/$1" 2>/dev/null; }
 agent_push_node() {
-  local name=$1 user want tags p var val fp content="" got=() rec=""
+  local name=$1 user want tags p var val fp content="" got=() rec="" codex=""
   if [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) != true ]]; then
     echo "  $name: not running — skipped"; return 1
   fi
@@ -820,16 +829,26 @@ agent_push_node() {
     IFS='=' read -r var val <"$AGENT_DIR/$p"
     content+="export $var='$val'"$'\n'
     fp=$(fingerprint "$val"); got+=("$p"); rec+="$p $fp"$'\n'
+    [[ $p != codex ]] || codex=$val
   done
   if (( ${#got[@]} )); then
     printf '# khaos: agent credentials, written by the node manager (agent push) — changes here are overwritten\n%s' "$content" \
       | docker exec -i -u "$user" -w / "$name" sh -c "$AGENT_WRITE" \
       || { echo "  $name: failed to write ~/.config/khaos/agents.env"; return 1; }
-    printf '%s' "$rec" >"$AGENT_DIR/nodes/$name"
-    echo "  $name: ${got[*]}"
   else
     docker exec -u "$user" -w / "$name" sh -c "$AGENT_CLEAR" \
       || { echo "  $name: failed to remove ~/.config/khaos/agents.env"; return 1; }
+  fi
+  if [[ -n $codex ]]; then
+    printf '%s\n' "$codex" | docker exec -i -u "$user" -w / "$name" sh -c "$CODEX_LOGIN" \
+      || { echo "  $name: 'codex login --with-api-key' failed"; return 1; }
+  elif had_codex "$name"; then
+    docker exec -u "$user" -w / "$name" sh -c "$CODEX_LOGOUT" || true
+  fi
+  if (( ${#got[@]} )); then
+    printf '%s' "$rec" >"$AGENT_DIR/nodes/$name"
+    echo "  $name: ${got[*]}"
+  else
     rm -f "$AGENT_DIR/nodes/$name"
     if [[ $want == none ]]; then echo "  $name: none (--agents none)"; else echo "  $name: none"; fi
   fi
@@ -927,6 +946,7 @@ agent_clear() {
       echo "  $n: not running — skipped"; rc=1; continue
     fi
     if docker exec -u "$(label "$n" khaos.ssh-user)" -w / "$n" sh -c "$AGENT_CLEAR"; then
+      if had_codex "$n"; then docker exec -u "$(label "$n" khaos.ssh-user)" -w / "$n" sh -c "$CODEX_LOGOUT" || true; fi
       rm -f "$AGENT_DIR/nodes/$n"; echo "  $n: cleared"
     else
       echo "  $n: failed to remove ~/.config/khaos/agents.env"; rc=1

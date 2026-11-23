@@ -31,6 +31,7 @@ cleanup() {
 kset()  { local v=$1; shift; printf '%s\n' "$v" | kn agent set "$@" --value-file -; }   # kset VALUE PROVIDER [opts]
 ckset() { local v=$1; shift; printf '%s\n' "$v" | docker exec -i -u admin ctl khaos-nodes agent set "$@" --value-file -; }
 envof() { docker exec -u admin "$1" bash -lc "printf %s \"\${$2:-}\""; }   # envof NODE VAR, in a login shell
+codex_status() { docker exec -u admin "$1" sh -c 'umask 022; codex login status 2>&1' || true; }   # as in a login shell
 has_file() { docker exec -u admin "$1" test -f /home/admin/.config/khaos/agents.env; }
 
 step "set-up: a clean slate, the node manager and the controller"
@@ -118,6 +119,9 @@ eq "$(envof tb COPILOT_GITHUB_TOKEN)" "" "tb: not tagged web"
 eq "$(envof td COPILOT_GITHUB_TOKEN)" "" "td: --agents claude,gemini"
 kset "$CODEX" codex --applies-to 't[bc]' >/dev/null
 eq "$(envof tb OPENAI_API_KEY)" "$CODEX" "tb: matches"
+eq "$(docker exec tb sh -c 'find /home/admin/.codex ! -type l -perm /go+w | wc -l')" 0 "tb: nothing in ~/.codex writable by others"
+codex_status tb | matches 'API key configured' || fail "tb: codex isn't logged in"
+codex_status ta | matches 'Not logged in' || fail "ta: codex logged in"
 eq "$(envof ta OPENAI_API_KEY)" "" "ta: doesn't match"
 has_file tc && fail "tc (--agents none) got a file"
 kset "$GEMINI" gemini --tag web --applies-to 'td|tb' >/dev/null
@@ -156,6 +160,7 @@ refused "that doesn't look like a token or key" kset "sk-ant-oat01 with spaces" 
 refused "that doesn't look like a token or key" kset "short" claude
 refused "that doesn't look like a token or key" kset "sk-ant-oat01-a'b" claude
 refused "classic tokens (ghp_...) don't work" kset "ghp_abcdefghijklmnop" copilot
+refused "codex: an OpenAI API key has only letters, digits, - and _" kset "sk-proj.abcdefghij" codex
 refused "unknown provider 'openai'" kset "$CODEX" openai
 refused "no value" kset "" claude
 refused "can't read /nonexistent" kn agent set claude --value-file /nonexistent
@@ -198,6 +203,7 @@ step "12. agent remove: gone from the store and from every node"
 kn agent remove codex >/dev/null
 sudo test ! -e "$AGENTS/codex" || fail "codex still stored"
 for n in ta tb td te; do eq "$(envof "$n" OPENAI_API_KEY)" "" "$n: codex removed"; done
+codex_status tb | matches 'Not logged in' || fail "tb: codex still logged in"
 refused "no codex credentials stored" kn agent remove codex
 refused "unknown option '--tag'" kn agent remove claude --tag web
 refused "unknown provider 'x'" kn agent remove x

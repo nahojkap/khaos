@@ -3,14 +3,15 @@
 #   - non-root login user (default "admin") with optional passwordless sudo
 #   - runs your app (CMD) alongside sshd; with no CMD it just runs sshd
 #   - herdr-core ('hc'), pinned below; removed again in the controller and node manager images
-#   - coding agent CLIs, khaos nodes only (last stage): Claude Code ('claude') and
-#     GitHub Copilot CLI ('copilot'), pinned below
+#   - coding agent CLIs, khaos nodes only (last stage): Claude Code ('claude'), GitHub
+#     Copilot CLI ('copilot'), OpenAI Codex CLI ('codex') and Gemini CLI ('gemini', with
+#     Debian's Node.js), pinned below
 #   - khaos nodes only (last stage): interactive logins start in /workspace; /mounts for
 #     volumes, tmpfs and host folders (khaos-nodes.sh node add --volume/--tmpfs/--mount)
 #
 # Two stages: 'base' (everything but the agent CLIs) is what the controller and node
-# manager images are built from (as khaos-base), so they don't carry ~500 MB of CLIs;
-# the last stage is khaos-node itself.
+# manager images are built from (as khaos-base), so they don't carry the CLIs (and
+# Node.js); the last stage is khaos-node itself.
 #
 # Build:   docker build --target base -t khaos-base .   &&   docker build -t khaos-node .
 # Extend:  FROM khaos-node  ...  CMD ["your-app"]   (ENV RUN_AS=<user> to drop root for the app)
@@ -112,6 +113,49 @@ RUN case "$(dpkg --print-architecture)" in \
  && printf '%s\n' \
       '# khaos-node: the agent CLIs are updated by rebuilding the image' \
       'export DISABLE_AUTOUPDATER=1 COPILOT_AUTO_UPDATE=false' >/etc/profile.d/agent-clis.sh
+
+# OpenAI Codex CLI: a static binary, and Gemini CLI: one npm package without required
+# dependencies (its optional node-pty is left out: Gemini falls back to plain child
+# processes), run by Debian's Node.js. Pinned, checksums kept here; both reach the
+# internet only through the edge proxy. Neither can update itself (root-owned, outside
+# the login user's reach), and Gemini's update checks are off (/etc/gemini-cli below).
+# To update:
+#   Codex: tag rust-v<version> from https://github.com/openai/codex/releases/latest; the
+#     sha256s are the release assets' digests (codex-<arch>-unknown-linux-musl.tar.gz)
+#   Gemini: version from https://registry.npmjs.org/@google/gemini-cli/latest, its
+#     dist.integrity (sha512, base64) from https://registry.npmjs.org/@google/gemini-cli/<version>
+ARG CODEX_VERSION=0.171.0
+ARG CODEX_SHA256_X64=01baa2e47809f8597be5b2f8abd4e4dfe3fb5bcb6e504c2fbaaad97056c15e8d
+ARG CODEX_SHA256_ARM64=bcf50b836385e51bd2976ab2bbe92b1b08a1cbe37712eb8dbe378aa78d24871c
+ARG GEMINI_VERSION=0.70.0
+ARG GEMINI_SHA512=5gilVH8BI2bjSCf+X6zgGpT75bLWzK9UoZS1akjaaBwgWhm1durzKkNC1M3FamcW40YoqV0PDi4hRCIsY3f9Sg==
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nodejs \
+ && rm -rf /var/lib/apt/lists/* \
+ && case "$(dpkg --print-architecture)" in \
+      amd64) arch=x86_64;  codex_sum=$CODEX_SHA256_X64 ;; \
+      arm64) arch=aarch64; codex_sum=$CODEX_SHA256_ARM64 ;; \
+      *) echo "codex: no build for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+ && tmp=$(mktemp -d) \
+ && curl -fsSL -o "$tmp/codex.tar.gz" \
+      "https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION/codex-$arch-unknown-linux-musl.tar.gz" \
+ && printf '%s  %s\n' "$codex_sum" "$tmp/codex.tar.gz" >"$tmp/sum" \
+ && sha256sum -c --quiet "$tmp/sum" \
+ && tar -xzf "$tmp/codex.tar.gz" -C "$tmp" "codex-$arch-unknown-linux-musl" \
+ && install -m 755 "$tmp/codex-$arch-unknown-linux-musl" /usr/local/bin/codex \
+ && curl -fsSL -o "$tmp/gemini.tgz" \
+      "https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-$GEMINI_VERSION.tgz" \
+ && openssl dgst -sha512 -binary -out "$tmp/gemini.sha512" "$tmp/gemini.tgz" \
+ && [ "$(base64 -w0 "$tmp/gemini.sha512")" = "$GEMINI_SHA512" ] \
+ && mkdir -p /opt/gemini-cli \
+ && tar -xzf "$tmp/gemini.tgz" -C /opt/gemini-cli --strip-components=1 --no-same-owner \
+ && chmod -R a+rX,go-w /opt/gemini-cli \
+ && ln -s /opt/gemini-cli/bundle/gemini.js /usr/local/bin/gemini \
+ && rm -rf "$tmp" \
+ && install -d /etc/gemini-cli \
+ && printf '%s\n' '{"general": {"enableAutoUpdate": false, "enableAutoUpdateNotification": false}}' \
+      >/etc/gemini-cli/settings.json
 
 # /workspace: where interactive logins start. khaos-nodes.sh mounts it (and the login
 # user's home) from the host, so both survive re-creation; without that mount it's an
