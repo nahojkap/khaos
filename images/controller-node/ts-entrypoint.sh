@@ -15,6 +15,8 @@
 # Env:
 #   TS_AUTHKEY / TS_AUTHKEY_FILE  auth key for the first login; without one, a login URL
 #                      is printed in 'docker logs'. Not needed once logged in (state persists).
+#                      Prefer the file: TS_AUTHKEY stays in 'docker inspect' (it's only
+#                      passed on as a root-only file, never on a command line).
 #   TS_HOSTNAME        tailnet machine name (default: container hostname)
 #   TS_ROUTES          gateway: controller subnets to advertise, comma-separated
 #                      (default: this host's, from KHAOS_HOST). Must be inside CTRL_PREFIX.
@@ -127,11 +129,19 @@ for _ in $(seq 1 30); do
   [[ -n $state && $state != NoState ]] && break
   sleep 0.5
 done
-key=${TS_AUTHKEY:-}
-if [[ -z $key && -n ${TS_AUTHKEY_FILE:-} && -r ${TS_AUTHKEY_FILE} ]]; then key=$(<"$TS_AUTHKEY_FILE"); fi
+# 'tailscale up' gets the key as file:PATH, never on its command line (readable by
+# everyone on the host); TS_AUTHKEY goes to a root-only file first, and out of the env
+key_file="" tmp_key=""
+if [[ -n ${TS_AUTHKEY:-} ]]; then
+  tmp_key=/run/khaos-ts-authkey key_file=$tmp_key
+  (umask 077; printf '%s' "$TS_AUTHKEY" >"$tmp_key")
+elif [[ -n ${TS_AUTHKEY_FILE:-} && -r ${TS_AUTHKEY_FILE} ]]; then
+  key_file=$TS_AUTHKEY_FILE
+fi
+unset TS_AUTHKEY
 if [[ $state == NeedsLogin ]]; then
-  if [[ -n $key ]]; then
-    up_args+=(--authkey="$key")
+  if [[ -n $key_file ]]; then
+    up_args+=(--auth-key="file:$key_file")
   else
     log "not logged in and no auth key — open the login URL printed below"
   fi
@@ -146,6 +156,7 @@ fi
     fi
   else
     warn "'tailscale up' failed — see messages above"
-  fi ) &
+  fi
+  if [[ -n $tmp_key ]]; then rm -f "$tmp_key"; fi ) &
 
 exec /usr/local/bin/entrypoint.sh "$@"

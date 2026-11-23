@@ -1190,7 +1190,8 @@ ctrl_strays() {   # containers on the controller network other than ctl, the man
 }
 
 controller_start() {   # in the node manager (host caller only)
-  local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=""
+  # the auth key comes only from nodemgr-run (taken off --ts-authkey), never in an argv
+  local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=${KHAOS_TS_AUTHKEY:-}
   local internet=0 publish="" proxy="" image=$CONTROLLER_IMAGE replace=0 from=""
   while (( $# )); do
     case $1 in
@@ -1200,7 +1201,7 @@ controller_start() {   # in the node manager (host caller only)
       --ts-routes)   ts_routes=${2?}; shift 2 ;;
       --ts-ssh)      ts_ssh=${2:?}; shift 2 ;;
       --ts-dns)      ts_dns=${2?}; shift 2 ;;
-      --ts-authkey)  ts_key=${2:?}; shift 2 ;;
+      --ts-authkey)  die "--ts-authkey is read by the node manager's gate (nodemgr-run) — run this through khaos-nodes.sh" ;;
       --internet)    internet=${2:?}; shift 2 ;;
       --publish)     publish=${2?}; shift 2 ;;
       --proxy)       proxy=${2?}; shift 2 ;;
@@ -2387,7 +2388,8 @@ controller_host() {
       while (( $# )); do
         case $1 in
           --key|--key-file|--github|--from) pass+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
-          --ts-authkey)      ts_key=${2:?}; shift 2 ;;
+          --ts-authkey)      ts_key=${2:?}; shift 2
+                             warn "--ts-authkey on the command line ends up in your shell history and in 'ps' — use --ts-authkey-file" ;;
           --ts-authkey-file) [[ -r ${2:?} ]] || die "can't read $2"; ts_key=$(<"$2"); shift 2 ;;
           --replace)         pass+=(--replace); shift ;;
           *) die "unknown option '$1' — the controller's settings are the CONTROLLER_* lines in $CONF" ;;

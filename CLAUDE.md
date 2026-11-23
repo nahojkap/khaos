@@ -37,9 +37,11 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - Agent credentials (docs/adr/0005): long-lived tokens/API keys only, stored per host in
   `$STATE_DIR/agents` (root-only, written only by the node manager); copied into khaos
   nodes with `docker exec -u <user>` from stdin (never mounted, never written into a
-  node's home from the host). A secret is never in an argv, a container's env, a log or
-  output: `--value` travels in the NUL arguments, `nodemgr-run` redacts it and moves it
-  to `KHAOS_AGENT_VALUE`. The login container and `--to`/`share` are host-only.
+  node's home from the host). The login container and `--to`/`share` are host-only.
+- Secrets (agent credentials, Tailscale auth keys) are never in an argv (`/proc/*/cmdline`
+  is world-readable on the host), a log or output: they travel in the NUL arguments,
+  `nodemgr-run` redacts them and moves them into env (`KHAOS_AGENT_VALUE`,
+  `KHAOS_TS_AUTHKEY`); `tailscale up` gets `--auth-key=file:PATH`.
 - Scripts are `set -euo pipefail`; keep them idempotent (`up`/`apply` re-runnable).
 
 ## Working here

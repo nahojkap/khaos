@@ -10,7 +10,7 @@ KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id
 
 SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-agents.sh \
               images/controller-node/ts-entrypoint.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh
+              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh tests/ts-authkey.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
 .PHONY: help lint images up test demo demo-volumes demo-agents down clean
@@ -248,6 +248,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	KEY=$(KEY) tests/volumes.sh
 	@echo "--- node tags and agent credentials (tests/agents.sh)"
 	KEY=$(KEY) tests/agents.sh
+	@echo "--- a Tailscale auth key is never on a command line (tests/ts-authkey.sh)"
+	KEY=$(KEY) tests/ts-authkey.sh
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"
