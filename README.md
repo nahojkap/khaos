@@ -47,7 +47,8 @@ All of it is plain Bash, iptables, Docker, WireGuard and CoreDNS. No orchestrato
 - [Managing nodes](#managing-nodes)
   - [Shared data: volumes, tmpfs, host folders](#shared-data-volumes-tmpfs-host-folders)
 - [Allowing domains](#allowing-domains)
-  - [Coding agents: Claude Code and Copilot CLI](#coding-agents-claude-code-and-copilot-cli)
+  - [Coding agents: Claude Code, Copilot, Codex, Gemini](#coding-agents-claude-code-copilot-codex-gemini)
+  - [Agent credentials: log in once per host](#agent-credentials-log-in-once-per-host)
 - [Remote clients via Tailscale](#setting-up-tailscale)
 - [Configuration reference](#configuration-reference)
 - [Command reference](#command-reference)
@@ -398,16 +399,20 @@ down, nothing is reachable from outside (see
 ├── khaos-setup.sh            per-host networks, firewall, WireGuard peers, CoreDNS, tests
 ├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
-├── docs/adr/                 architecture decisions (0003: one controller per host, 0004: volumes)
-├── docs/specs/               implementation specs (node-volumes.md)
-├── tests/volumes.sh          volume, tmpfs and host-folder tests (part of make demo)
+├── docs/adr/                 architecture decisions (0003: one controller per host, 0004: volumes,
+│                             0005: agent credentials)
+├── docs/specs/               implementation specs (node-volumes.md, agent-credentials.md)
+├── tests/                    sandbox tests, part of make demo: volumes.sh (volumes, tmpfs, host
+│                             folders), agents.sh (tags, agent credentials), lib.sh (helpers)
 ├── images/                   Docker images (build them with `make images`)
 │   ├── khaos-node/           node image: Debian + sshd (key-only) + login user + hc (herdr-core)
-│   │                         + claude, copilot; its 'base' stage (khaos-base) is without those two
+│   │                         + claude, copilot, codex, gemini (+ Node.js); its 'base' stage
+│   │                         (khaos-base) is without those
 │   │   ├── Dockerfile
 │   │   ├── entrypoint.sh
 │   │   ├── sshd_config       key-only; allows ssh -J through it, no agent forwarding
 │   │   ├── workspace.sh      /etc/profile.d: interactive logins start in /workspace
+│   │   ├── khaos-agents.sh   /etc/profile.d: the agent credentials the node manager gave it
 │   │   └── compose.yaml      plain-Compose example
 │   ├── controller-node/      khaos-controller image: khaos-base + khaos-nodes + Tailscale
 │   │   ├── Dockerfile
@@ -449,7 +454,7 @@ cp khaos.conf.example khaos.conf        # allow-lists etc.; `up` asks for the HO
 
 # 2. images
 docker build --target base -t khaos-base images/khaos-node/   # controller + manager base
-docker build -t khaos-node images/khaos-node/                 # + claude, copilot
+docker build -t khaos-node images/khaos-node/                 # + claude, copilot, codex, gemini
 docker build -f images/controller-node/Dockerfile -t khaos-controller .
 docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
 docker build -t khaos-proxy images/edge-proxy/
@@ -690,30 +695,36 @@ sequenceDiagram
   changed. If the proxy rejects a new list, the previous one is restored.
 - **Starting and stopping the proxy, and its mode,** are set on the host only.
 
-### Coding agents: Claude Code and Copilot CLI
+### Coding agents: Claude Code, Copilot, Codex, Gemini
 
-`khaos-node` comes with [Claude Code](https://code.claude.com/docs) (`claude`) and
-[GitHub Copilot CLI](https://github.com/github/copilot-cli) (`copilot`), pinned in
-`images/khaos-node/Dockerfile`. They're standalone binaries, with no Node.js needed.
-Controllers and the node manager don't have them. Their self-updates are off: to update,
-change the pinned versions and rebuild. Each keeps its login and settings in the login
-user's home (`~/.claude` and `~/.claude.json`, `~/.copilot`), which is kept on the host
-(see [Managing nodes](#managing-nodes)): you sign in once per node, and the login
+`khaos-node` comes with [Claude Code](https://code.claude.com/docs) (`claude`),
+[GitHub Copilot CLI](https://github.com/github/copilot-cli) (`copilot`),
+[OpenAI Codex CLI](https://github.com/openai/codex) (`codex`) and
+[Gemini CLI](https://github.com/google-gemini/gemini-cli) (`gemini`, run by Debian's
+Node.js), pinned in `images/khaos-node/Dockerfile`. Controllers and the node manager
+don't have them. Their self-updates are off, and they can't replace themselves anyway
+(root-owned): to update, change the pinned versions and rebuild. Each keeps its settings
+in the login user's home (`~/.claude` and `~/.claude.json`, `~/.copilot`, `~/.codex`,
+`~/.gemini`), which is kept on the host (see [Managing nodes](#managing-nodes)): it
 survives `--replace` and image updates. Only `node remove --purge` deletes it.
 
+Sign in either per node, in a browser (below), or once per host, with long-lived
+tokens and API keys the node manager hands out to the nodes
+([Agent credentials](#agent-credentials-log-in-once-per-host)).
+
 - **Start them in `/workspace`** (interactive sessions start there) or a repository
-  inside it. Both remember which folders you trust: say yes once for `/workspace` and
+  inside it. They remember which folders you trust: say yes once for `/workspace` and
   once for each repository you clone into it. Claude Code never remembers trust for the
   home folder itself, so it would ask every time there.
 - **Copilot asks whether to store its token in plain text**: the node has no keychain,
   so answer yes, or it asks you to sign in again in every session. The token ends up in
   `~/.copilot/config.json`, on the host in the node's root-only `data/` folder.
-- **`ssh node 'claude -p …'`** starts in the home folder: use
-  `ssh node 'cd /workspace && claude -p …'`.
-- Logins aren't shared between nodes: one compromised node would expose them all.
+- **`ssh node 'claude -p …'`** starts in the home folder, in a non-login shell (no
+  proxy, no stored credentials): use `ssh node 'bash -lc "cd /workspace && claude -p …"'`.
+- Browser sign-ins aren't shared between nodes: one compromised node would expose them all.
 
 Like everything in khaos, they reach the internet only through the edge proxy
-(`HTTPS_PROXY` is set in SSH sessions; both CLIs use it). Allow their domains once,
+(`HTTPS_PROXY` is set in SSH sessions; all four use it). Allow their domains once,
 for all hosts:
 
 ```bash
@@ -722,10 +733,15 @@ khaos-nodes proxy domains add api.anthropic.com claude.ai platform.claude.com
 # Copilot CLI: sign-in (device flow), API
 khaos-nodes proxy domains add github.com api.github.com .githubcopilot.com \
   copilot-proxy.githubusercontent.com origin-tracker.githubusercontent.com
+# Codex CLI: API (and auth.openai.com chatgpt.com for a ChatGPT sign-in)
+khaos-nodes proxy domains add api.openai.com
+# Gemini CLI: API (and oauth2.googleapis.com accounts.google.com
+# cloudcode-pa.googleapis.com for a Google sign-in)
+khaos-nodes proxy domains add generativelanguage.googleapis.com
 ```
 
-Sign in from an SSH session (`claude`, or `copilot` then `/login`): each prints a URL
-to open in a browser on your own machine, which doesn't need the proxy.
+Sign in from an SSH session (`claude`; `copilot` then `/login`; `codex`; `gemini`): each
+prints a URL to open in a browser on your own machine, which doesn't need the proxy.
 
 Not in the list above, add them if you want what they're for: for Claude Code,
 `http-intake.logs.us5.datadoghq.com` (telemetry; off with `DISABLE_TELEMETRY=1`),
@@ -735,7 +751,53 @@ connectors), `registry.npmjs.org` and `github.com` (plugins); for Copilot,
 `default.exp-tas.com` (telemetry, experiments). The lists come from
 [Claude Code's network requirements](https://code.claude.com/docs/en/network-config#network-access-requirements)
 and [GitHub's Copilot allowlist](https://docs.github.com/en/copilot/reference/copilot-allowlist-reference);
-if something is still refused, `khaos-nodes proxy logs` shows what was asked for.
+the Codex and Gemini lists are the API hosts only. If something is still refused,
+`khaos-nodes proxy logs` shows what was asked for.
+
+### Agent credentials: log in once per host
+
+Instead of signing in on every node, store long-lived credentials once per host; the
+node manager writes them into the khaos nodes ([ADR 0005](docs/adr/0005-agent-credentials.md)):
+
+| Provider | What to store | The node gets |
+|---|---|---|
+| `claude` | a token from `claude setup-token` (Claude subscription, about a year) or an API key | `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` |
+| `copilot` | a fine-grained GitHub token with the "Copilot Requests" permission (classic `ghp_` tokens don't work) | `COPILOT_GITHUB_TOKEN` |
+| `codex` | an OpenAI API key | `OPENAI_API_KEY`, and a `codex login --with-api-key` |
+| `gemini` | a Gemini API key | `GEMINI_API_KEY` (Gemini asks once to use it) |
+
+```bash
+sudo ./khaos-nodes.sh agent login claude            # a throwaway container runs 'claude setup-token':
+                                                    # sign in, then paste the token it prints
+sudo ./khaos-nodes.sh agent set copilot             # asks for the token (hidden)
+sudo ./khaos-nodes.sh agent set codex --value-file key.txt --tag ai   # only nodes tagged ai
+sudo ./khaos-nodes.sh agent set gemini --applies-to 'dev-.*'          # nodes named dev-...
+sudo ./khaos-nodes.sh agent list                    # fingerprints, scopes, what each node has
+sudo ./khaos-nodes.sh agent push                    # bring nodes up to date (e.g. after a restart)
+sudo ./khaos-nodes.sh agent remove codex            # from the store and every node
+khaos-nodes -H 2,3 agent set claude                 # from a controller: asked once, set on hosts 2 and 3
+sudo ./khaos-nodes.sh agent share claude --to 2,3   # this host's stored value to hosts 2 and 3
+sudo ./khaos-nodes.sh agent login claude --to 2,3   # ...or right after signing in
+```
+
+- **Where they live:** on the host, root-only in `$STATE_DIR/agents`; in a node, in
+  `~/.config/khaos/agents.env` (0600), read by login shells (SSH sessions, `bash -lc`),
+  not by the node's app. Pushing works on running nodes, without a restart; a new node
+  (`node add`, `--replace`) gets them right away. A stopped node keeps its last copy;
+  `agent list` shows it as `old` or `missing` until `agent push`.
+- **Which nodes:** a provider's scope is set with it (`--tag T`, `--applies-to REGEX`, a
+  full match of the node name; both: both must match; none: every node) and kept until
+  it's set again. A node can opt out or limit itself: `node add --agents none` or
+  `--agents claude,codex` (kept on `--replace`). Tags: `node add --tag ai,web`.
+  `agent push|clear --tag/--applies-to` only pick the nodes acted on now.
+- **Never shown:** values aren't printed, logged (the audit log says `<redacted>`), put
+  in a command line or in a container's environment; `agent list` shows fingerprints.
+- **Trust:** everyone who may manage khaos nodes on a host (the host, node-manager key
+  holders) can get and replace these, and every node in scope holds them. Scope them,
+  use keys with limits, rotate them (`agent set` again, then revoke the old one with the
+  provider: `agent remove` doesn't).
+- **`agent login`** needs the proxy and its Claude domains (it warns otherwise); the
+  container is khaos-node's `claude`, read-only, without mounts or capabilities.
 
 ## Setting up Tailscale
 
@@ -810,9 +872,11 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 
 | Command | |
 |---|---|
-| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`, `--tag`/`--no-tags`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
+| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`, `--tag`/`--no-tags`, `--agents all\|none\|P,…`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
 | `node add … --workspace V` · `--volume V:DST[:ro\|:rw]` · `--tmpfs DST[:SIZE]` · `--mount SRC:DST[:ro\|:rw]` | mounts ([Shared data](#shared-data-volumes-tmpfs-host-folders)); `--replace` keeps each kind unless given anew or cleared with `--no-workspace` / `--no-volumes` / `--no-tmpfs` / `--no-mounts`. `--mount`: host only |
 | `volume create V [--owner UID:GID] [--mode MODE]` · `volume list` · `volume remove V` | managed volumes on a host (also with `-H`; several IDs only for `list`); `remove` deletes the data and is refused while a node uses it |
+| `agent set P [--value-file F\|-] [--tag T] [--applies-to RE]` · `agent remove P` · `agent list` · `agent push\|clear [--tag T] [--applies-to RE]` | agent credentials (P: `claude`, `copilot`, `codex`, `gemini`), stored per host and written into khaos nodes ([Agent credentials](#agent-credentials-log-in-once-per-host)); also with `-H` |
+| `agent login claude [--to IDS] [--tag T] [--applies-to RE]` · `agent share P --to IDS […]` | sign in with `claude setup-token` in a throwaway container / send this host's value to other hosts (host only) |
 | `node keys NAME` | replace (`--append`, `--clear`) authorized keys, live |
 | `node remove NAME [--purge] [--ssh-config]` | remove a node; its home and `/workspace` are kept. `--purge` deletes them too, with its keys and host key |
 | `node info NAME` / `node list` | details, mounts, tags, known_hosts line, ssh config / all nodes (with `MOUNTS` and `TAGS` columns) |
@@ -820,7 +884,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `controller start [key options] [--ts-authkey KEY \| --ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
 | `controller stop [--purge]` | remove its container, keeping its keys and host key (`--purge`: those too); `controller start` brings it back (host only; refused while khaos nodes exist) |
 | `manager start [key options]` / `manager stop` | the node manager, always at `.4` (host only) |
-| `manager logs [N]` | the node manager's audit log: every node and proxy command, the host's own too (host only; also in `docker logs nodemgr`) |
+| `manager logs [N]` | the node manager's audit log: every node, volume, agent and proxy command, the host's own too, secrets redacted (host only; also in `docker logs nodemgr`) |
 | `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |
 | `proxy start --update-nodes` | give existing khaos nodes without a proxy the settings in `/etc/profile.d/khaos-proxy.sh`: new SSH sessions use it. A container's environment can't change, so the node's app gets it only when the node is recreated (`node add NAME --replace`, with `NODE_PROXY` set). Nodes with their own `--proxy` are left alone |
 | `proxy domains list` · `add [--local] DOMAIN…` · `remove [--local] DOMAIN…` | allowed domains: global (synced) or this host only (also with `-H`) |
@@ -852,7 +916,8 @@ make lint      # shellcheck + hadolint
 make images    # build the three images
 make test      # khaos-setup.sh up + isolation/DNS tests
 make demo      # node manager + controller; add/ssh/remove a khaos node through it
-               # (includes tests/volumes.sh; 'make demo-volumes' runs only that)
+               # (includes tests/volumes.sh and tests/agents.sh; 'make demo-volumes' and
+               # 'make demo-agents' run only one of them)
 make down      # tear down    (make clean also removes state and images)
 ```
 

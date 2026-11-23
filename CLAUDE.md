@@ -34,6 +34,12 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   volume's `/workspace/data`. Volume data lives only in `$STATE_DIR/volumes`; `--purge`
   never deletes volumes. Never mounts on `ctl` or the node manager (except the manager's
   read-only `MOUNT_ROOTS`). Labels on the node are the only record of its mounts.
+- Agent credentials (docs/adr/0005): long-lived tokens/API keys only, stored per host in
+  `$STATE_DIR/agents` (root-only, written only by the node manager); copied into khaos
+  nodes with `docker exec -u <user>` from stdin (never mounted, never written into a
+  node's home from the host). A secret is never in an argv, a container's env, a log or
+  output: `--value` travels in the NUL arguments, `nodemgr-run` redacts it and moves it
+  to `KHAOS_AGENT_VALUE`. The login container and `--to`/`share` are host-only.
 - Scripts are `set -euo pipefail`; keep them idempotent (`up`/`apply` re-runnable).
 
 ## Working here
