@@ -10,10 +10,10 @@ KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id
 
 SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh \
               images/controller-node/ts-entrypoint.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh tests/volumes.sh
+              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
-.PHONY: help lint images up test demo demo-volumes down clean
+.PHONY: help lint images up test demo demo-volumes demo-agents down clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -244,6 +244,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  echo "$$out"; [ $$rc = 0 ] && ! echo "$$out" | grep -q SSH_JUMP
 	@echo "--- volumes, workspace volumes, tmpfs and host folders (tests/volumes.sh)"
 	KEY=$(KEY) tests/volumes.sh
+	@echo "--- node tags and agent credentials (tests/agents.sh)"
+	KEY=$(KEY) tests/agents.sh
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"
@@ -305,6 +307,9 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 
 demo-volumes: up images ## only the volume/mount tests (restarts the node manager, applies the controller)
 	KEY=$(KEY) tests/volumes.sh
+
+demo-agents: up images ## only the tag/agent credential tests (restarts the node manager, applies the controller)
+	KEY=$(KEY) tests/agents.sh
 
 down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	-$(SUDO) ./khaos-nodes.sh proxy stop

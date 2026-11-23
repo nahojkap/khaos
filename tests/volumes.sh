@@ -18,49 +18,8 @@ ROOT=/srv/khaos-test
 PUB=$(<"$KEY.pub")
 NODES=(va vb vc vh vi vx)
 
-step() { printf '\e[1;36m--- %s\e[0m\n' "$*"; }
-fail() { printf '\e[1;31mFAIL\e[0m %s\n' "$*" >&2; exit 1; }
-kn()   { sudo env CONF="$CONF" ./khaos-nodes.sh "$@"; }
-ckn()  { docker exec -u admin ctl khaos-nodes "$@"; }       # from the controller (remote)
-add()  { kn node add "$@" --key-file "$KEY.pub" >/dev/null; }
-run()  { local n=$1; shift; docker exec -u admin "$n" bash -c "$*"; }   # as the login user
-lbl()  { docker inspect -f "{{index .Config.Labels \"$2\"}}" "$1"; }
-state() { docker inspect -f '{{.Id}} {{json .Config.Labels}} {{.State.Status}}' "$1"; }
-gone() { ! docker container inspect "$1" >/dev/null 2>&1 || fail "$1 exists"; }
-eq()   { [[ $1 == "$2" ]] || fail "expected '$2', got '$1'${3:+ ($3)}"; }
-log_lines() { kn manager logs 99999 | wc -l; }
-# matches GREP-ARGS... — like 'grep -q', but reads all its input: with pipefail, an early
-# exit would fail the pipeline (SIGPIPE) even on a match
-matches() { grep "$@" >/dev/null; }
-
-# refused MSG CMD... — CMD fails, and its output says MSG
-refused() {
-  local msg=$1 out; shift
-  if out=$("$@" 2>&1); then printf '%s\n' "$out"; fail "not refused: $*"; fi
-  grep -qF -- "$msg" <<<"$out" || { printf '%s\n' "$out"; fail "refused, but not with '$msg': $*"; }
-}
-# unchanged NODE MSG CMD... — refused, and NODE (container, labels, status) is as before
-unchanged() {
-  local node=$1 before; shift
-  before=$(state "$node")
-  refused "$@"
-  [[ $(state "$node") == "$before" ]] || fail "$node changed: ${*:2}"
-}
-# raw ARGS... — straight from ctl to the node manager over SSH, past the client's checks
-raw() {
-  docker exec -u admin ctl bash -c 'printf "%s\0" "$@" | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new nodemgr@nodemgr nodemgr' _ "$@"
-}
-# mgr_fn CODE ARGS... — run CODE with khaos-nodes.sh's functions (everything before main)
-# loaded, in the node manager, as the manager runs them
-mgr_fn() {
-  docker exec -e CONF=/opt/khaos/khaos.conf -e NODEMGR=1 nodemgr bash -c \
-    'set -euo pipefail; eval "$(sed "/^# -* main --\$/,\$d" /opt/khaos/khaos-nodes.sh)"; '"$1" _ "${@:2}"
-}
-conf_with() {   # conf_with LINE — a copy of the dev conf in /tmp, with LINE added (path on stdout)
-  local t; t=$(mktemp /tmp/khaos-conf.XXXXXX)
-  { cat "$CONF"; echo "$1"; } >"$t"
-  echo "$t"
-}
+# shellcheck source=tests/lib.sh
+. tests/lib.sh
 cleanup() {
   local n
   for n in "${NODES[@]}"; do kn node remove "$n" --purge >/dev/null 2>&1 || true; done
@@ -77,9 +36,7 @@ eq "$(lbl nodemgr khaos.mount-roots)" "$ROOT" "the manager's roots label"
 docker inspect -f '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' nodemgr | matches "$ROOT:$ROOT:false" \
   || fail "the root isn't mounted read-only in the manager"
 kn controller start --key-file "$KEY.pub" >/dev/null
-docker exec -i ctl sh -c 'mkdir -p ~admin/.ssh && cat >~admin/.ssh/id_ed25519' <"$KEY"
-docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <"$KEY.pub"
-docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
+ctl_key
 for _ in $(seq 1 20); do ckn volume list >/dev/null 2>&1 && break; sleep 1; done
 
 # ------------------------------------------------------------------ volumes --
@@ -400,8 +357,8 @@ done
 eq "$(kn node info va --machine | grep -E '^(workspace|volumes|mounts|tmpfs)=' | tr '\n' ' ')" "workspace= volumes= mounts= tmpfs= " "no mounts"
 add vh --replace --no-tmpfs
 list=$(kn node list)
-grep -Eq '^vh +khaos .* admin +ws:shared \+2 +running$' <<<"$list" || { echo "$list"; fail "node list: vh"; }
-grep -Eq '^va +khaos .* admin +- +running$' <<<"$list" || { echo "$list"; fail "node list: va"; }
+grep -Eq '^vh +khaos .* admin +ws:shared \+2 +- +running$' <<<"$list" || { echo "$list"; fail "node list: vh"; }
+grep -Eq '^va +khaos .* admin +- +- +running$' <<<"$list" || { echo "$list"; fail "node list: va"; }
 grep -Eq '^ctl +controller .* - +running$' <<<"$list" || { echo "$list"; fail "node list: ctl"; }
 eq "$(ckn node info vh --machine | grep '^workspace=')" workspace=shared "remote --machine"
 

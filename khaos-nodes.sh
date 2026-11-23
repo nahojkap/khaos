@@ -116,6 +116,9 @@
 #   --image IMG        image (default: NODE_IMAGE from khaos.conf, else khaos-node:latest)
 #   --replace          recreate an existing node, e.g. after an image update; keeps its
 #                      host key, home and /workspace, and its keys unless new ones are given
+#   --tag a,b          tags for the node (repeatable; at most 16; lowercase letters, digits,
+#                      '-'), for picking nodes: 'agent push --tag a'. Kept on --replace
+#                      unless given, or cleared with --no-tags (only with --replace)
 #   A khaos node's home and /workspace are kept on the host, root-only, in
 #   $STATE_DIR/nodes/NAME/data; interactive SSH sessions start in /workspace.
 #
@@ -409,6 +412,23 @@ size_bytes() {   # size_bytes WHAT SIZE -> bytes (SIZE like 64m); call as $(...)
 colons() { local c=${1//[^:]/}; echo "${#c}"; }
 ro_opt() { if [[ $1 == ro ]]; then echo ,readonly; fi; }   # the --mount option for MODE
 
+TAG_MAX=16                                 # tags per node
+valid_tag() {
+  [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || die "invalid tag '${1:-}' (lowercase letters, digits and '-')"
+}
+norm_tags() {   # norm_tags "a,b" "a" -> "a,b": each checked; sorted, no duplicates
+  local a t parts tl=()
+  for a in "$@"; do
+    IFS=, read -ra parts <<<"$a,"
+    for t in "${parts[@]}"; do valid_tag "$t"; tl+=("$t"); done
+  done
+  (( ${#tl[@]} )) || return 0
+  mapfile -t tl < <(printf '%s\n' "${tl[@]}" | sort -u)
+  (( ${#tl[@]} <= TAG_MAX )) || die "${#tl[@]} tags — at most $TAG_MAX per node"
+  (IFS=,; echo "${tl[*]}")
+}
+
 conf_host() {   # khaos.conf's real path on the host (in the manager: from its label)
   if [[ -n ${NODEMGR:-} ]]; then label "$MGR" khaos.conf 2>/dev/null || true
   else readlink -f "$CONF"; fi
@@ -650,6 +670,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   local name=${1:-}; valid_name "$name"; shift
   local user=admin sudo=1 ip="" aliases="" proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
   local replace=0 from="" envs=() app=() data=$NODES_DIR/$name/data
+  local tags="" tag_args=() set_tags=0   # 1 = --tag given, 2 = --no-tags
   while (( $# )); do
     case $1 in
       --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
@@ -665,6 +686,10 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
       --run-as)     run_as=${2:?}; shift 2 ;;
       --image)      image=${2:?}; shift 2 ;;
       --replace)    replace=1; shift ;;
+      --tag)        [[ $set_tags != 2 ]] || die "--tag and --no-tags can't be used together"
+                    set_tags=1; tag_args+=("${2?--tag needs NAME[,NAME...]}"); shift 2 ;;
+      --no-tags)    [[ $set_tags != 1 ]] || die "--tag and --no-tags can't be used together"
+                    set_tags=2; shift ;;
       --workspace)  mount_opt WS given;   M_WS=${2:?--workspace needs a volume}; shift 2 ;;
       --volume)     mount_opt VOLS given; M_VOLS+=("${2:?--volume needs V:DST[:ro|rw]}"); shift 2 ;;
       --mount)      mount_opt MNTS given; M_MNTS+=("${2:?--mount needs SRC:DST[:ro|rw]}"); shift 2 ;;
@@ -678,6 +703,8 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
     esac
   done
   [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name '$user'"
+  [[ $set_tags != 2 || $replace == 1 ]] || die "--no-tags only with --replace"
+  tags=$(norm_tags "${tag_args[@]}") || exit 1
 
   [[ $name != "$MGR" ]] || die "'$MGR' is reserved for the node manager — use '$0 manager start'"
   [[ $name != "$CTRL" ]] || die "'$CTRL' is this host's controller — use '$0 controller start'"
@@ -713,6 +740,8 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   fi
   # volumes, tmpfs, host folders: all checked before the old container goes
   mount_plan "$name" "$exists" "$replace"
+  # tags: kept on --replace unless given or cleared
+  if [[ $exists == 1 && $set_tags == 0 ]]; then tags=$(label "$name" khaos.tags); fi
   [[ -z $MOUNT_WS ]] || ws_guard "$data" die
   if [[ $exists == 1 ]]; then
     [[ -d $data ]] || copy_home "$name" "$data"
@@ -734,6 +763,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
             -v "$data/home:/home/$user" -v "$data/workspace:/workspace")
   [[ -n $ip ]]      && RUN_ARGS+=(--ip "$ip")
   [[ -n $aliases ]] && RUN_ARGS+=(--label "khaos.dns=$aliases")
+  [[ -n $tags ]]    && RUN_ARGS+=(--label "khaos.tags=$tags")
   [[ -n $run_as ]]  && RUN_ARGS+=(-e "RUN_AS=$run_as")
   [[ -n $proxy ]]   && proxy_env "$proxy"
   RUN_ARGS+=("${envs[@]}")
@@ -1064,16 +1094,16 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
 
-  local ws vols mnts tmps
-  IFS='|' read -r ws vols mnts tmps < <(docker inspect -f \
-    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}' "$name")
+  local ws vols mnts tmps tags
+  IFS='|' read -r ws vols mnts tmps tags < <(docker inspect -f \
+    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}' "$name")
 
   # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
   local hostname=$fqdn; [[ $role != controller ]] || hostname=$ip
   if [[ $machine == 1 ]]; then
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
       "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status" \
-      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps"
+      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps" "tags=$tags"
     return
   fi
 
@@ -1084,6 +1114,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   if [[ $role == khaos && -d $NODES_DIR/$name/data ]]; then
     echo "data:      $NODES_DIR/$name/data  (home and /workspace, kept on --replace)"
   fi
+  [[ -z $tags ]] || echo "tags:      ${tags//,/, }"
   [[ -z $ws ]] || echo "workspace: $ws  ($WS_DST, rw)"
   local e w=0 a b c
   for e in ${vols//,/ } ${mnts//,/ } ${tmps//,/ }; do
@@ -1120,13 +1151,13 @@ mounts_short() {   # mounts_short WS VOLS MNTS TMPS -> "ws:V +N", "+N" or "-"
 }
 
 cmd_list() {
-  local c name role ips user status ws vols mnts tmps
-  printf '%-24s %-11s %-16s %-10s %-16s %s\n' NAME ROLE IP USER MOUNTS STATUS
+  local c name role ips user status ws vols mnts tmps tags
+  printf '%-24s %-11s %-16s %-10s %-16s %-20s %s\n' NAME ROLE IP USER MOUNTS TAGS STATUS
   for c in $(docker ps -aq --filter label=khaos.node); do
-    IFS='|' read -r name role ips user status ws vols mnts tmps < <(docker inspect -f \
-      '{{.Name}}|{{index .Config.Labels "khaos.node"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}|{{index .Config.Labels "khaos.ssh-user"}}|{{.State.Status}}|{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}' "$c")
-    printf '%-24s %-11s %-16s %-10s %-16s %s\n' "${name#/}" "$role" "${ips% }" "$user" \
-      "$(mounts_short "$ws" "$vols" "$mnts" "$tmps")" "$status"
+    IFS='|' read -r name role ips user status ws vols mnts tmps tags < <(docker inspect -f \
+      '{{.Name}}|{{index .Config.Labels "khaos.node"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}|{{index .Config.Labels "khaos.ssh-user"}}|{{.State.Status}}|{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}' "$c")
+    printf '%-24s %-11s %-16s %-10s %-16s %-20s %s\n' "${name#/}" "$role" "${ips% }" "$user" \
+      "$(mounts_short "$ws" "$vols" "$mnts" "$tmps")" "${tags:--}" "$status"
   done
   local s; s=$(docker inspect -f '{{.State.Status}}' "$CTRL" 2>/dev/null || true)
   if [[ -z $s ]]; then
