@@ -54,6 +54,25 @@
 #   volume remove V                  delete it and its data; refused while any node,
 #                                    running or stopped, uses it
 #
+# Agent credentials — long-lived tokens and API keys for the coding agents, stored per
+# host (root-only, $STATE_DIR/agents) and copied into khaos nodes as
+# ~/.config/khaos/agents.env, read by login shells (docs/adr/0005). PROVIDER: claude
+# ('claude setup-token' token or API key), copilot (fine-grained GitHub token), codex
+# (OpenAI API key), gemini (Gemini API key). -H ID[,ID...] works for all of these:
+#   agent set PROVIDER [--value-file FILE|-] [--tag T] [--applies-to REGEX]
+#                                    store it (asked for, hidden, unless --value-file; -:
+#                                    stdin) and give it to the nodes. --tag / --applies-to
+#                                    (a full match of the node name; both: both must match)
+#                                    limit which nodes get it, until it's set again
+#   agent remove PROVIDER            delete it, from the store and from every node
+#   agent list                       what's stored (fingerprints, never values), for which
+#                                    nodes, and what each node has
+#   agent push [--tag T] [--applies-to REGEX]
+#                                    give the nodes what they should have now
+#   agent clear [--tag T] [--applies-to REGEX]
+#                                    delete the file from those nodes ('agent push' brings
+#                                    it back; --agents none keeps it away)
+#
 # The controller — exactly one per host, ctl at 10.21.<ID>.3 (docs/adr/0003; host only):
 #   controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]
 #                                    create or update it from the CONTROLLER_* settings in
@@ -119,6 +138,8 @@
 #   --tag a,b          tags for the node (repeatable; at most 16; lowercase letters, digits,
 #                      '-'), for picking nodes: 'agent push --tag a'. Kept on --replace
 #                      unless given, or cleared with --no-tags (only with --replace)
+#   --agents LIST      the agent credentials it gets: all (default), none, or providers,
+#                      e.g. claude,codex. Kept on --replace unless given
 #   A khaos node's home and /workspace are kept on the host, root-only, in
 #   $STATE_DIR/nodes/NAME/data; interactive SSH sessions start in /workspace.
 #
@@ -204,6 +225,7 @@ PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generate
 STATE_FILE=$PROXY_DIR/domains.state       # global list, synced between hosts
 LOCAL_FILE=$PROXY_DIR/local-domains       # this host only
 VOL_DIR=$STATE_DIR/volumes                # managed volumes: VOL_DIR/<V>/data
+AGENT_DIR=$STATE_DIR/agents               # agent credentials (docs/adr/0005)
 [[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
 
 # Who called the node manager: 'host' (the host's own khaos-nodes.sh, via docker exec) or
@@ -665,12 +687,273 @@ mount_plan() {
   return 0
 }
 
+# ----------------------------------------------------------- agent credentials --
+# docs/adr/0005, docs/specs/agent-credentials.md. A store per host, in the manager:
+# $AGENT_DIR/<provider> ("VAR=value"), <provider>.meta (set=, by=, and its scope: tag=,
+# re= — which nodes get it), and what each node was given, $AGENT_DIR/nodes/<node>
+# ("provider fingerprint" lines). A node gets a provider when it's stored, the node's
+# khaos.agents label wants it, and the node is in its scope.
+# Long-lived credentials only (tokens, API keys): nothing in a node refreshes them, so
+# copies on many nodes and hosts can't invalidate each other. A node gets them as
+# ~/.config/khaos/agents.env (export lines, sourced by login shells), written with
+# 'docker exec' as its login user from stdin: a secret is never in any argv or a
+# container's environment. In the manager the value comes in KHAOS_AGENT_VALUE, which
+# nodemgr-run sets (it takes '--value V' off the command line).
+
+AGENT_PROVIDERS=(claude copilot codex gemini)
+AGENT_VALUE_RE='^[A-Za-z0-9._~+/=-]{8,4096}$'
+# in the node, as its login user: the file from stdin, replaced in one step; or removed
+# shellcheck disable=SC2016 # expanded by the node's sh
+AGENT_WRITE='set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); d=$h/.config/khaos
+mkdir -p "$d"; cat >"$d/.agents.env.new"; mv -f "$d/.agents.env.new" "$d/agents.env"'
+# shellcheck disable=SC2016 # expanded by the node's sh
+AGENT_CLEAR='h=$(getent passwd "$(id -u)" | cut -d: -f6); rm -f "$h/.config/khaos/agents.env"'
+
+valid_provider() {
+  [[ " ${AGENT_PROVIDERS[*]} " == *" ${1:-} "* && -n ${1:-} ]] \
+    || die "unknown provider '${1:-}' — one of: ${AGENT_PROVIDERS[*]}"
+}
+agent_var() {   # agent_var PROVIDER VALUE -> the environment variable it goes into
+  case $1 in
+    claude)
+      case $2 in
+        sk-ant-oat*) echo CLAUDE_CODE_OAUTH_TOKEN ;;
+        sk-ant-api*) echo ANTHROPIC_API_KEY ;;
+        *) die "claude: not a token from 'claude setup-token' (sk-ant-oat...) or an API key (sk-ant-api...)" ;;
+      esac ;;
+    copilot)
+      [[ $2 != ghp_* ]] || die "copilot: classic tokens (ghp_...) don't work — use a fine-grained token (github_pat_...) with the 'Copilot Requests' permission"
+      echo COPILOT_GITHUB_TOKEN ;;
+    codex)  echo OPENAI_API_KEY ;;
+    gemini) echo GEMINI_API_KEY ;;
+  esac
+}
+agent_stored() {   # is anything in the store?
+  local p
+  for p in "${AGENT_PROVIDERS[@]}"; do [[ -f $AGENT_DIR/$p ]] && return 0; done
+  return 1
+}
+fingerprint() { printf '%s' "$1" | sha256sum | cut -c1-12; }
+
+norm_agents() {   # norm_agents all|none|P[,P...] -> all, none, or the providers sorted
+  local p parts pl=()
+  case $1 in all|none) echo "$1"; return ;; esac
+  IFS=, read -ra parts <<<"$1,"
+  for p in "${parts[@]}"; do
+    [[ -n $p && " ${AGENT_PROVIDERS[*]} " == *" $p "* ]] \
+      || die "--agents: all, none, or providers from: $(IFS=,; echo "${AGENT_PROVIDERS[*]}") (got '$1')"
+    pl+=("$p")
+  done
+  mapfile -t pl < <(printf '%s\n' "${pl[@]}" | sort -u)
+  (IFS=,; echo "${pl[*]}")
+}
+agent_wants() {   # agent_wants LABEL PROVIDER — does a node with khaos.agents=LABEL get it?
+  case ${1:-all} in
+    all)  return 0 ;;
+    none) return 1 ;;
+    *)    [[ ,$1, == *,$2,* ]] ;;
+  esac
+}
+
+agent_lock() {
+  mkdir -p "$AGENT_DIR/nodes"; chmod 700 "$AGENT_DIR"
+  [[ ! -L $AGENT_DIR && ! -L $AGENT_DIR/nodes ]] || die "$AGENT_DIR: a symlink — not using it"
+  exec 7>"$AGENT_DIR/.lock"; flock 7
+}
+
+# Which nodes: --tag T (nodes with that tag) and --applies-to REGEX (a full match of the
+# node name); both given: both must match. On 'agent set' it's the provider's scope,
+# kept in the store; on push/clear, the nodes acted on now. Sets SEL_TAG and SEL_RE.
+SEL_TAG="" SEL_RE=""
+sel_opt() {   # sel_opt OPTION VALUE
+  case $1 in
+    --tag)
+      [[ -z $SEL_TAG ]] || die "--tag: once (nodes with all of several tags: --applies-to)"
+      valid_tag "$2"; SEL_TAG=$2 ;;
+    --applies-to)
+      [[ -z $SEL_RE ]] || die "--applies-to: once (use | inside the expression)"
+      [[ -n $2 && ${#2} -le 256 && $2 != *$'\n'* ]] || die "--applies-to: a regular expression of 1-256 characters, one line"
+      # [[ =~ ]] returns 2 for a regex that doesn't compile
+      local rc=0
+      # shellcheck disable=SC2319 # that status is the one wanted
+      [[ "" =~ ^($2)$ ]] || rc=$?
+      (( rc != 2 )) || die "--applies-to: not a valid regular expression: '$2'"
+      SEL_RE=$2 ;;
+  esac
+}
+in_scope() {   # in_scope NAME TAGS TAG RE — is the node (with TAGS) picked by TAG and RE?
+  if [[ -n $3 && ,$2, != *,"$3",* ]]; then return 1; fi
+  if [[ -n $4 ]] && ! [[ $1 =~ ^($4)$ ]]; then return 1; fi
+  return 0
+}
+agent_nodes() {   # khaos nodes (running or stopped) that the selection picks, one per line
+  local n tags
+  while IFS='|' read -r n tags; do
+    [[ -n $n ]] || continue
+    if in_scope "$n" "$tags" "$SEL_TAG" "$SEL_RE"; then echo "$n"; fi
+  done < <(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}|{{.Label "khaos.tags"}}' | sort)
+}
+meta_get() { sed -n "s/^$2=//p" "$AGENT_DIR/$1.meta" 2>/dev/null || true; }   # meta_get PROVIDER KEY
+
+# agent_push_node NAME — give a running khaos node the stored credentials it gets (its
+# khaos.agents label, each provider's scope); with none, its file is removed. Prints one
+# line; fails if the node is stopped or 'docker exec' fails. The caller holds the lock.
+agent_push_node() {
+  local name=$1 user want tags p var val fp content="" got=() rec=""
+  if [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) != true ]]; then
+    echo "  $name: not running — skipped"; return 1
+  fi
+  user=$(label "$name" khaos.ssh-user); want=$(label "$name" khaos.agents); tags=$(label "$name" khaos.tags)
+  for p in "${AGENT_PROVIDERS[@]}"; do
+    agent_wants "$want" "$p" && [[ -f $AGENT_DIR/$p ]] || continue
+    in_scope "$name" "$tags" "$(meta_get "$p" tag)" "$(meta_get "$p" re)" || continue
+    IFS='=' read -r var val <"$AGENT_DIR/$p"
+    content+="export $var='$val'"$'\n'
+    fp=$(fingerprint "$val"); got+=("$p"); rec+="$p $fp"$'\n'
+  done
+  if (( ${#got[@]} )); then
+    printf '# khaos: agent credentials, written by the node manager (agent push) — changes here are overwritten\n%s' "$content" \
+      | docker exec -i -u "$user" -w / "$name" sh -c "$AGENT_WRITE" \
+      || { echo "  $name: failed to write ~/.config/khaos/agents.env"; return 1; }
+    printf '%s' "$rec" >"$AGENT_DIR/nodes/$name"
+    echo "  $name: ${got[*]}"
+  else
+    docker exec -u "$user" -w / "$name" sh -c "$AGENT_CLEAR" \
+      || { echo "  $name: failed to remove ~/.config/khaos/agents.env"; return 1; }
+    rm -f "$AGENT_DIR/nodes/$name"
+    if [[ $want == none ]]; then echo "  $name: none (--agents none)"; else echo "  $name: none"; fi
+  fi
+}
+agent_push() {   # agent_push — every node the selection picks; fails if any failed
+  local n rc=0 any=0
+  while IFS= read -r n; do
+    [[ -n $n ]] || continue
+    any=1
+    agent_push_node "$n" || rc=1
+  done < <(agent_nodes)
+  (( any )) || echo "  (no khaos nodes${SEL_TAG:+ tagged $SEL_TAG}${SEL_RE:+ matching \"$SEL_RE\"})"
+  return "$rc"
+}
+
+agent_set() {
+  local p=${1:-} value=${KHAOS_AGENT_VALUE:-} var; valid_provider "$p"; shift
+  while (( $# )); do
+    case $1 in
+      --tag|--applies-to) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
+      --value) die "--value is read by the node manager's gate (nodemgr-run) — run this through khaos-nodes.sh" ;;
+      *) die "unknown option '$1'" ;;
+    esac
+  done
+  [[ -n $value ]] || die "no value — give it at the prompt, or with --value-file FILE (- for stdin)"
+  [[ $value =~ $AGENT_VALUE_RE ]] || die "$p: that doesn't look like a token or key (8-4096 of A-Z a-z 0-9 . _ ~ + / = -)"
+  var=$(agent_var "$p" "$value") || exit 1
+  agent_lock
+  printf '%s=%s\n' "$var" "$value" >"$AGENT_DIR/.$p.new"; chmod 600 "$AGENT_DIR/.$p.new"
+  printf 'set=%s\nby=%s\ntag=%s\nre=%s\n' "$(date -Is)" "${KHAOS_CLIENT:-?}" "$SEL_TAG" "$SEL_RE" >"$AGENT_DIR/.$p.meta.new"
+  mv -f "$AGENT_DIR/.$p.new" "$AGENT_DIR/$p"
+  mv -f "$AGENT_DIR/.$p.meta.new" "$AGENT_DIR/$p.meta"
+  log "$p stored on host $HOST_ID ($var, fingerprint $(fingerprint "$value"), for $(scope_text "$SEL_TAG" "$SEL_RE")); the nodes now have:"
+  SEL_TAG="" SEL_RE=""   # every node: the new scope may also take it away from some
+  agent_push
+}
+scope_text() {   # scope_text TAG RE -> "every node", "nodes tagged T", ...
+  local t=""
+  [[ -z $1 ]] || t="tagged $1"
+  [[ -z $2 ]] || t="${t:+$t and }matching \"$2\""
+  if [[ -n $t ]]; then echo "nodes $t"; else echo "every node"; fi
+}
+
+agent_remove() {
+  local p=${1:-}; valid_provider "$p"; shift
+  (( $# == 0 )) || die "unknown option '$1' (agent remove takes every node: the store is the host's)"
+  agent_lock
+  [[ -f $AGENT_DIR/$p ]] || die "no $p credentials stored on host $HOST_ID"
+  rm -f "$AGENT_DIR/$p" "$AGENT_DIR/$p.meta"
+  log "$p removed from host $HOST_ID; the nodes now have:"
+  agent_push
+}
+
+agent_list() {
+  (( $# == 0 )) || die "unknown option '$1'"
+  local p var val when by n got held
+  printf '%-8s %-24s %-12s %-25s %-24s %s\n' PROVIDER VARIABLE FINGERPRINT SET BY FOR
+  for p in "${AGENT_PROVIDERS[@]}"; do
+    [[ -f $AGENT_DIR/$p ]] || continue
+    IFS='=' read -r var val <"$AGENT_DIR/$p"
+    when=$(meta_get "$p" set); by=$(meta_get "$p" by)
+    printf '%-8s %-24s %-12s %-25s %-24s %s\n' "$p" "$var" "$(fingerprint "$val")" "${when:-?}" "${by:-?}" \
+      "$(scope_text "$(meta_get "$p" tag)" "$(meta_get "$p" re)")"
+  done
+  echo
+  # HAS: what the node was given — p(old): an older value, p(missing): not yet (stopped,
+  # or added before it was stored), p(removed): no longer meant for it
+  printf '%-24s %-24s %s\n' NODE AGENTS HAS
+  local want tags should had
+  while IFS= read -r n; do
+    [[ -n $n ]] || continue
+    want=$(label "$n" khaos.agents); tags=$(label "$n" khaos.tags); held=()
+    for p in "${AGENT_PROVIDERS[@]}"; do
+      should=0 val=""
+      if [[ -f $AGENT_DIR/$p ]]; then IFS='=' read -r var val <"$AGENT_DIR/$p"; fi
+      if [[ -n $val ]] && agent_wants "$want" "$p" \
+         && in_scope "$n" "$tags" "$(meta_get "$p" tag)" "$(meta_get "$p" re)"; then should=1; fi
+      had=$(awk -v p="$p" '$1 == p {print $2}' "$AGENT_DIR/nodes/$n" 2>/dev/null || true)
+      if (( should )) && [[ -n $had ]]; then
+        if [[ $had == "$(fingerprint "$val")" ]]; then held+=("$p"); else held+=("$p(old)"); fi
+      elif (( should )); then held+=("$p(missing)")
+      elif [[ -n $had ]]; then held+=("$p(removed)"); fi
+    done
+    got=${held[*]}
+    printf '%-24s %-24s %s\n' "$n" "${want:-all}" "${got:--}"
+  done < <(agent_nodes)
+}
+
+agent_clear() {
+  local n rc=0
+  agent_lock
+  while IFS= read -r n; do
+    [[ -n $n ]] || continue
+    if [[ $(docker inspect -f '{{.State.Running}}' "$n") != true ]]; then
+      echo "  $n: not running — skipped"; rc=1; continue
+    fi
+    if docker exec -u "$(label "$n" khaos.ssh-user)" -w / "$n" sh -c "$AGENT_CLEAR"; then
+      rm -f "$AGENT_DIR/nodes/$n"; echo "  $n: cleared"
+    else
+      echo "  $n: failed to remove ~/.config/khaos/agents.env"; rc=1
+    fi
+  done < <(agent_nodes)
+  return "$rc"
+}
+
+cmd_agent() {
+  local sub=${1:-}; (( $# )) && shift
+  case $sub in
+    set)    agent_set "$@" ;;
+    remove) agent_remove "$@" ;;
+    list)   agent_list "$@" ;;
+    push|clear)
+      while (( $# )); do
+        case $1 in
+          --tag|--applies-to) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
+          *) die "unknown option '$1'" ;;
+        esac
+      done
+      if [[ $sub == push ]]; then
+        agent_lock; log "giving the stored agent credentials to the nodes:"; agent_push
+      else
+        log "removing agent credentials from the nodes:"; agent_clear
+      fi ;;
+    *) die "usage: $0 agent set PROVIDER [--value-file F] [--tag T] [--applies-to RE] | remove PROVIDER | list | push|clear [--tag T] [--applies-to RE]" ;;
+  esac
+}
+
 # ------------------------------------------------------------------ commands --
 cmd_add() {   # khaos nodes only: the controller is 'controller start', the manager 'manager start'
   local name=${1:-}; valid_name "$name"; shift
   local user=admin sudo=1 ip="" aliases="" proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
   local replace=0 from="" envs=() app=() data=$NODES_DIR/$name/data
   local tags="" tag_args=() set_tags=0   # 1 = --tag given, 2 = --no-tags
+  local agents=""                        # --agents: kept on --replace unless given
   while (( $# )); do
     case $1 in
       --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
@@ -690,6 +973,8 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
                     set_tags=1; tag_args+=("${2?--tag needs NAME[,NAME...]}"); shift 2 ;;
       --no-tags)    [[ $set_tags != 1 ]] || die "--tag and --no-tags can't be used together"
                     set_tags=2; shift ;;
+      --agents)     agents=$(norm_agents "${2?--agents needs all, none or PROVIDER[,PROVIDER...]}") || exit 1
+                    shift 2 ;;
       --workspace)  mount_opt WS given;   M_WS=${2:?--workspace needs a volume}; shift 2 ;;
       --volume)     mount_opt VOLS given; M_VOLS+=("${2:?--volume needs V:DST[:ro|rw]}"); shift 2 ;;
       --mount)      mount_opt MNTS given; M_MNTS+=("${2:?--mount needs SRC:DST[:ro|rw]}"); shift 2 ;;
@@ -742,6 +1027,10 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   mount_plan "$name" "$exists" "$replace"
   # tags: kept on --replace unless given or cleared
   if [[ $exists == 1 && $set_tags == 0 ]]; then tags=$(label "$name" khaos.tags); fi
+  if [[ -z $agents ]]; then
+    agents=all
+    if [[ $exists == 1 ]]; then agents=$(label "$name" khaos.agents); agents=${agents:-all}; fi
+  fi
   [[ -z $MOUNT_WS ]] || ws_guard "$data" die
   if [[ $exists == 1 ]]; then
     [[ -d $data ]] || copy_home "$name" "$data"
@@ -764,6 +1053,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   [[ -n $ip ]]      && RUN_ARGS+=(--ip "$ip")
   [[ -n $aliases ]] && RUN_ARGS+=(--label "khaos.dns=$aliases")
   [[ -n $tags ]]    && RUN_ARGS+=(--label "khaos.tags=$tags")
+  RUN_ARGS+=(--label "khaos.agents=$agents")
   [[ -n $run_as ]]  && RUN_ARGS+=(-e "RUN_AS=$run_as")
   [[ -n $proxy ]]   && proxy_env "$proxy"
   RUN_ARGS+=("${envs[@]}")
@@ -775,6 +1065,12 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
 
   log "starting khaos node $name"
   start_node "$name" "$image" "${app[@]}"
+  # the stored agent credentials it asks for (docs/adr/0005), or none any more
+  agent_lock
+  if agent_stored || [[ -f $AGENT_DIR/nodes/$name ]]; then
+    echo; log "agent credentials:"
+    agent_push_node "$name" || warn "$name: agent credentials not updated — 'agent push --applies-to $name'"
+  fi
 }
 
 # ---------------------------------------------------------------- controller --
@@ -965,6 +1261,7 @@ cmd_remove() {
   if [[ $purge == 1 && -d $NODES_DIR/$name ]]; then
     log "deleting $NODES_DIR/$name (keys, host key, home and /workspace)"
     rm -rf -- "${NODES_DIR:?}/$name"
+    rm -f -- "$AGENT_DIR/nodes/$name"
   elif [[ $purge == 0 && -d $NODES_DIR/$name/data ]]; then
     log "kept $NODES_DIR/$name/data (home and /workspace; --purge deletes it)"
   fi
@@ -1094,16 +1391,17 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
 
-  local ws vols mnts tmps tags
-  IFS='|' read -r ws vols mnts tmps tags < <(docker inspect -f \
-    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}' "$name")
+  local ws vols mnts tmps tags agents
+  IFS='|' read -r ws vols mnts tmps tags agents < <(docker inspect -f \
+    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}|{{index .Config.Labels "khaos.agents"}}' "$name")
+  [[ $role != khaos || -n $agents ]] || agents=all
 
   # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
   local hostname=$fqdn; [[ $role != controller ]] || hostname=$ip
   if [[ $machine == 1 ]]; then
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
       "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status" \
-      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps" "tags=$tags"
+      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps" "tags=$tags" "agents=$agents"
     return
   fi
 
@@ -1115,6 +1413,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
     echo "data:      $NODES_DIR/$name/data  (home and /workspace, kept on --replace)"
   fi
   [[ -z $tags ]] || echo "tags:      ${tags//,/, }"
+  [[ -z $agents ]] || echo "agents:    ${agents//,/, }  (agent credentials it gets: 'agent list')"
   [[ -z $ws ]] || echo "workspace: $ws  ($WS_DST, rw)"
   local e w=0 a b c
   for e in ${vols//,/ } ${mnts//,/ } ${tmps//,/ }; do
@@ -1622,6 +1921,11 @@ client_args() {   # resolve files and downloads on this side: the manager can't 
       --ts-authkey-file)
                   [[ -r ${2:-} ]] || die "can't read ${2:-<missing>}"
                   CLIENT_ARGS+=(--ts-authkey "$(<"$2")"); shift 2 ;;
+      --value-file)   # agent set: FILE, or - for stdin; trailing newlines and CRs dropped
+                  if [[ ${2:-} == - ]]; then CLIENT_ARGS+=(--value "$(tr -d '\r')")
+                  else [[ -r ${2:-} ]] || die "can't read ${2:-<missing>}"
+                       CLIENT_ARGS+=(--value "$(tr -d '\r' <"$2")"); fi
+                  shift 2 ;;
       --github)   command -v curl >/dev/null || die "curl is needed for --github"
                   keys=$(curl -fsSL "https://github.com/${2:?}.keys") \
                     || die "could not fetch keys for GitHub user '$2' (no internet here?)"
@@ -1680,6 +1984,24 @@ remote_run() {
     fi
   done
   exit "$rc"
+}
+
+# agent_value_prompt ARGS... — 'agent set' without --value-file: ask for the value here
+# (hidden), once, also for several hosts. Sets ARGS.
+agent_value_prompt() {
+  ARGS=("$@")
+  if has_flag --value "$@"; then
+    warn "--value on the command line ends up in your shell history and in 'ps' — use the prompt or --value-file"
+    return 0
+  fi
+  if has_flag --value-file "$@"; then return 0; fi
+  local v
+  { : <>/dev/tty; } 2>/dev/null || die "agent set: no terminal for the prompt — use --value-file FILE (- for stdin)"
+  exec 3<>/dev/tty
+  printf '%s token or key (not shown): ' "${2:-?}" >&3
+  IFS= read -rs v <&3 || true
+  printf '\n' >&3; exec 3>&-
+  ARGS+=(--value "$v")
 }
 
 on_host() {   # can this command run locally? (khaos host with Docker access)
@@ -1996,6 +2318,8 @@ if [[ -z ${NODEMGR:-} ]]; then
       if [[ ${1:-} =~ ^(start|stop)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
     controller)
       if [[ ${1:-} =~ ^(start|stop)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
+    agent)
+      if [[ ${1:-} == set ]]; then agent_value_prompt "$@"; set -- "${ARGS[@]}"; fi ;;
   esac
   ARGS=("$@")
   if [[ $SSH_CFG == 1 && $TARGET_HOSTS == *,* ]]; then die "--ssh-config needs a single host (-H <id>)"; fi
@@ -2027,6 +2351,10 @@ if [[ $remote == 1 ]]; then
       [[ ${1:-} =~ ^(domains|logs|sync)$ ]] \
         || die "'proxy ${1:-}' runs on the host itself (without -H); remotely: proxy domains ... / sync / logs"
       remote_run "$TARGET_HOSTS" "$cmd" "$@" ;;
+    agent)
+      [[ ${1:-} =~ ^(set|remove|list|push|clear)$ ]] \
+        || die "'agent ${1:-}' runs on the host itself (without -H); remotely: agent set, remove, list, push, clear"
+      remote_run "$TARGET_HOSTS" agent "$@" ;;
     manager|controller) die "'$cmd' runs on the host itself (without -H)" ;;
     *)       usage ;;
   esac
@@ -2057,6 +2385,7 @@ if [[ -z ${NODEMGR:-} ]]; then
       if [[ $cmd == add ]] && has_flag --mount "$@"; then roots_current; fi
       manager_run node "$cmd" "$@" || exit; after_cmd "$cmd"; exit 0 ;;
     volume) need_docker; manager_run volume "$@"; exit ;;
+    agent)  need_docker; manager_run agent "$@"; exit ;;
     *) usage ;;
   esac
 fi
@@ -2071,5 +2400,6 @@ case "$cmd" in
   controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;
   volume)  need_root; need_docker; cmd_volume "$@" ;;
+  agent)   need_root; need_docker; cmd_agent "$@" ;;
   *)      usage ;;
 esac

@@ -8,7 +8,7 @@ STATE := $(shell bash -c '. "$$1" && echo "$$STATE_DIR"' _ $(CONF))
 # the invoking user's key, also under sudo
 KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id_ed25519
 
-SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh \
+SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-agents.sh \
               images/controller-node/ts-entrypoint.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
               .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile

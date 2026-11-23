@@ -9,6 +9,9 @@ export NODEMGR=1     # khaos-nodes.sh: we are the node manager (sudo dropped the
 # Who called, for khaos-nodes.sh: 'host' only in the host's own branch below. Set here,
 # unconditionally — never passed on from this process's environment (docs/adr/0004).
 export KHAOS_TRUST=remote
+# An agent credential (agent set) reaches khaos-nodes.sh only here, never in its argv
+# (/proc/*/cmdline is readable by everyone on the host); taken off '--value V' below.
+unset KHAOS_AGENT_VALUE
 
 # Audit log in the host's state dir (mounted at the same path), which comes from the
 # host's khaos.conf (mounted read-only; khaos-nodes.sh reads the same file). Never from
@@ -44,7 +47,7 @@ audit() {   # to $LOG, and to the container's log ('docker logs nodemgr') via PI
 audit_cmd() {   # the command, with secrets blanked out
   local a prev="" out=()
   for a in "${args[@]}"; do
-    if [[ $prev == --ts-authkey ]]; then out+=("<redacted>"); else out+=("$a"); fi
+    if [[ $prev == --ts-authkey || $prev == --value ]]; then out+=("<redacted>"); else out+=("$a"); fi
     prev=$a
   done
   audit "$(printf '%q ' "${out[@]}" | cut -c1-600)"
@@ -57,6 +60,24 @@ mapfile -d '' -t args || true
 (( ${#args[@]} <= 200 )) || deny "too many arguments"
 
 cmd=${args[0]}
+# who called, for khaos-nodes.sh's records (agent credentials: who set them)
+KHAOS_CLIENT=$(client); export KHAOS_CLIENT
+
+# agent_value — 'agent set ... --value V': V goes to KHAOS_AGENT_VALUE, out of the
+# arguments (once; the audit line is written before, with V redacted)
+agent_value() {
+  local i rest=() seen=0
+  for (( i = 0; i < ${#args[@]}; i++ )); do
+    if [[ ${args[i]} == --value ]]; then
+      (( ! seen )) || deny "agent: --value more than once"
+      (( i + 1 < ${#args[@]} )) || deny "agent: --value needs a value"
+      seen=1; i=$(( i + 1 )); export KHAOS_AGENT_VALUE=${args[i]}
+    else
+      rest+=("${args[i]}")
+    fi
+  done
+  args=("${rest[@]}")
+}
 
 # Another host's node manager, logging in with its sync key, may only read the
 # proxy domain list — nothing else.
@@ -82,13 +103,14 @@ fi
 if [[ -n $local_caller ]]; then
   export KHAOS_TRUST=host
   case $cmd in
-    node|proxy|controller|volume) ;;
+    node|proxy|controller|volume|agent) ;;
     *) deny "'$cmd' is not a node-manager command" ;;
   esac
   [[ $sub != add || ${args[2]:-} != nodemgr ]] || deny "the node manager is started with 'khaos-nodes.sh manager start'"
   [[ $sub != remove || ${args[2]:-} != nodemgr ]] || deny "the node manager is stopped with 'khaos-nodes.sh manager stop'"
   [[ ! $sub =~ ^(add|remove)$ || ${args[2]:-} != ctl ]] || deny "the controller is changed with 'khaos-nodes.sh controller start/stop'"
   audit_cmd
+  [[ $cmd != agent ]] || agent_value
   exec /opt/khaos/khaos-nodes.sh "${args[@]}"
 fi
 
@@ -116,7 +138,22 @@ case $cmd in
     esac
     audit_cmd
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
-  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, volume, proxy domains, proxy logs)" ;;
+  agent)
+    # agent credentials (docs/adr/0005): set|remove PROVIDER [options], list, push|clear
+    # [options]. The login container and sharing with other hosts are host-only.
+    case ${args[1]:-} in
+      set|remove) [[ -n ${args[2]:-} && ${args[2]} != -* ]] || deny "agent ${args[1]}: missing provider" ;;
+      list)       [[ ${#args[@]} == 2 ]] || deny "agent list takes no arguments" ;;
+      push|clear) ;;
+      *)          deny "agent: set, remove, list, push or clear" ;;
+    esac
+    for a in "${args[@]:2}"; do
+      [[ $a != --value-file ]] || deny "--value-file must be resolved on the client — use khaos-nodes.sh -H <id>"
+    done
+    audit_cmd
+    agent_value
+    exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
+  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, volume, agent, proxy domains, proxy logs)" ;;
 esac
 
 for a in "${args[@]:2}"; do

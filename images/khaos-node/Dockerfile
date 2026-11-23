@@ -117,6 +117,8 @@ RUN case "$(dpkg --print-architecture)" in \
 # user's home) from the host, so both survive re-creation; without that mount it's an
 # ordinary folder in the container.
 COPY workspace.sh /etc/profile.d/khaos-workspace.sh
+# agent credentials from the node manager ('khaos-nodes.sh agent push'), in login shells
+COPY khaos-agents.sh /etc/profile.d/khaos-agents.sh
 RUN install -d -o "$SSH_USER" -g "$SSH_USER" /workspace \
  # /mounts/<name>: where 'node add --volume/--tmpfs/--mount' put their mounts (docs/adr/0004)
  && install -d -m 755 /mounts
