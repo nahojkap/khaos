@@ -231,6 +231,52 @@ sudo test -f "$AGENTS/nodes/tb" || fail "no record for tb"
 kn node remove tb --purge >/dev/null
 sudo test ! -e "$AGENTS/nodes/tb" || fail "record kept after --purge"
 
+step "16. agent login: refused without a terminal, for other providers, for this host, remotely"
+refused "agent login: only claude" kn agent login copilot
+refused "agent login needs a terminal" kn agent login claude </dev/null
+refused "--to: 1 is this host" kn agent login claude --to 1
+refused "--to: host ids" kn agent login claude --to 2,x
+refused "unknown option '--value'" kn agent login claude --value "$CLAUDE"
+refused "agent: set, remove, list, push or clear" raw agent login-create claude
+refused "agent: set, remove, list, push or clear" raw agent login-done
+refused "agent login: only on the host itself" mgr_fn 'cmd_agent login-create claude'
+refused "'agent share' runs on the host itself" ckn agent share claude --to 2
+refused "agent share: --to ID" kn agent share claude
+refused "--to: 1 is this host" kn agent share claude --to 1
+refused "no codex credentials stored on this host" kn agent share codex --to 2
+
+step "17. the login container: khaos-node's claude, on khaos with the proxy; no mounts, read-only, no capabilities"
+kn agent login-create claude >/dev/null
+eq "$(docker inspect -f '{{.Config.User}}|{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{.Config.Tty}}|{{.Config.OpenStdin}}|{{index .Config.Labels "khaos.node"}}|{{.HostConfig.Privileged}}' khaos-agent-login)" \
+  '1000:1000|["/usr/local/bin/claude"]|["setup-token"]|true|["ALL"]|["no-new-privileges"]|true|true|login|false' "its settings"
+eq "$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}|{{json .HostConfig.Binds}}|{{range .Mounts}}{{.Type}}:{{.Destination}} {{end}}' khaos-agent-login)" \
+  'khaos |null|volume:/etc/ssh/keys ' "network and mounts (only the image's own anonymous volume)"
+docker inspect -f '{{json .Config.Env}}' khaos-agent-login | matches -F '"HTTPS_PROXY=http://10.20.0.10:3128"' || fail "no proxy"
+kn agent login-done
+gone khaos-agent-login
+docker run -d --name khaos-agent-login alpine:3 sleep 60 >/dev/null
+refused "isn't the login container; not touching it" kn agent login-create claude
+docker rm -f khaos-agent-login >/dev/null
+
+step "18. agent login on a terminal (a stand-in claude that prints a token): stored, pushed, container gone"
+# the stand-in is khaos-node:latest for a moment (the manager's NODE_IMAGE); the real one
+# waits under another tag (an untagged image may be gone at once)
+docker tag khaos-node:latest khaos-node:agents-test-orig
+restore() { docker tag khaos-node:agents-test-orig khaos-node:latest && docker rmi khaos-node:agents-test-orig >/dev/null; }
+trap restore EXIT
+printf '%s\n' 'FROM khaos-node:latest' \
+  "RUN printf '#!/bin/sh\\necho \"args: \$*\"; echo \"uid: \$(id -u)\"; echo \"proxy: \$HTTPS_PROXY\"; echo token follows\\n' >/usr/local/bin/claude" \
+  | docker build -q -t khaos-node:latest - >/dev/null
+out=$( (sleep 8; printf '%s\n' "$CLAUDE") | script -qec "sudo env CONF=$CONF ./khaos-nodes.sh agent login claude --applies-to ta" /dev/null | tr -d '\r')
+restore; trap - EXIT
+for l in 'args: setup-token' 'uid: 1000' 'proxy: http://10.20.0.10:3128' "claude stored on host 1 (CLAUDE_CODE_OAUTH_TOKEN" '  ta: claude'; do
+  grep -qF -- "$l" <<<"$out" || { echo "$out"; fail "agent login: no '$l'"; }
+done
+grep -qF -- "$CLAUDE" <<<"$out" && { echo "$out"; fail "the token was echoed"; }
+gone khaos-agent-login
+eq "$(envof ta CLAUDE_CODE_OAUTH_TOKEN)" "$CLAUDE" "ta got the token"
+kn agent list | matches -E '^claude .* nodes matching "ta"$' || { kn agent list; fail "scope from agent login"; }
+
 step "clean-up"
 cleanup
 echo "agents: all checks passed"

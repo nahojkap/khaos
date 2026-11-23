@@ -72,6 +72,16 @@
 #   agent clear [--tag T] [--applies-to REGEX]
 #                                    delete the file from those nodes ('agent push' brings
 #                                    it back; --agents none keeps it away)
+# On the host itself only (sending to other hosts takes your SSH access to their node
+# managers, as -H does):
+#   agent login claude [--to ID[,ID]] [--tag T] [--applies-to REGEX]
+#                                    sign in with 'claude setup-token' in a throwaway
+#                                    container (khaos-node, through the proxy: allow
+#                                    claude.ai platform.claude.com api.anthropic.com), paste
+#                                    the token it shows; stored as 'agent set claude', also
+#                                    on the --to hosts
+#   agent share PROVIDER --to ID[,ID] [--tag T] [--applies-to REGEX]
+#                                    send this host's stored value to other hosts
 #
 # The controller — exactly one per host, ctl at 10.21.<ID>.3 (docs/adr/0003; host only):
 #   controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]
@@ -925,10 +935,61 @@ agent_clear() {
   return "$rc"
 }
 
+# The login container (agent login, host only): khaos-node's claude, nothing else — no
+# mounts, read-only, no capabilities, an unprivileged user, on khaos with the proxy like
+# a node. The manager creates it; the host's khaos-nodes.sh attaches your terminal
+# ('docker start -ai') and asks for the token it shows; then the manager removes it.
+LOGIN=khaos-agent-login
+LOGIN_DOMAINS=(claude.ai platform.claude.com api.anthropic.com)
+login_create() {
+  local p=${1:-}; shift || true
+  [[ $TRUST == host ]] || die "agent login: only on the host itself"
+  [[ $p == claude ]] || die "agent login: only claude — for the others: agent set PROVIDER (a key or token you paste)"
+  (( $# == 0 )) || die "unknown option '$1'"
+  [[ -n $NODE_PROXY ]] || die "no proxy for khaos nodes (NODE_PROXY): the login needs it — run 'proxy start' first"
+  if [[ $NODE_IMAGE == "$CONTROLLER_IMAGE" || $NODE_IMAGE == "$NODE_MGR_IMAGE" ]]; then
+    die "$NODE_IMAGE is for the controller or the node manager only — never run it on khaos"
+  fi
+  docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || die "image '$NODE_IMAGE' not found"
+  login_remove
+  local d e ok missing=() allowed=()
+  if ! proxy_running; then
+    warn "the edge proxy isn't running on this host — the login can't reach claude.ai"
+  elif [[ $PROXY_MODE == allowlist ]]; then
+    if [[ -f $PROXY_LIST ]]; then mapfile -t allowed <"$PROXY_LIST"; fi
+    for d in "${LOGIN_DOMAINS[@]}"; do
+      ok=0
+      for e in "${allowed[@]}"; do if covers "$e" "$d"; then ok=1; break; fi; done
+      (( ok )) || missing+=("$d")
+    done
+    (( ${#missing[@]} == 0 )) || warn "the proxy doesn't allow ${missing[*]} — the login needs them: proxy domains add ${missing[*]}"
+  fi
+  RUN_ARGS=(-it --name "$LOGIN" --label khaos.node=login
+            --network "$KHAOS_NET" --dns "$KHAOS_PREFIX.$HOST_ID.2"
+            --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN"
+            --user 1000:1000 -e HOME=/tmp -e DISABLE_AUTOUPDATER=1 -w /tmp
+            --read-only --tmpfs "/tmp:size=64m,mode=1777" --cap-drop ALL
+            --security-opt no-new-privileges --pids-limit 256
+            --entrypoint /usr/local/bin/claude)
+  proxy_env "$NODE_PROXY"
+  docker create "${RUN_ARGS[@]}" "$NODE_IMAGE" setup-token >/dev/null
+  echo "$LOGIN"
+}
+login_remove() {   # the login container, if there is one (and it's really ours)
+  docker container inspect "$LOGIN" >/dev/null 2>&1 || return 0
+  [[ $(label "$LOGIN" khaos.node) == login ]] || die "a container named $LOGIN exists that isn't the login container; not touching it"
+  docker rm -fv "$LOGIN" >/dev/null   # -v: its anonymous volume (the image's /etc/ssh/keys)
+}
+
 cmd_agent() {
   local sub=${1:-}; (( $# )) && shift
   case $sub in
     set)    agent_set "$@" ;;
+    login-create) login_create "$@" ;;
+    login-done)
+      [[ $TRUST == host ]] || die "agent login: only on the host itself"
+      (( $# == 0 )) || die "unknown option '$1'"
+      login_remove ;;
     remove) agent_remove "$@" ;;
     list)   agent_list "$@" ;;
     push|clear)
@@ -1950,7 +2011,8 @@ manager_run() {
     | docker exec -i -e "KHAOS_CALLER=$caller" "$MGR" /usr/local/bin/nodemgr-run
 }
 
-remote_run() {
+# remote_send HOSTS ARGS... — like remote_run, but returns (non-zero if any host failed)
+remote_send() {
   local hosts=$1; shift
   client_args "$@"
   local out=("${CLIENT_ARGS[@]}")
@@ -1980,10 +2042,71 @@ remote_run() {
     (( ${#ids[@]} > 1 )) && printf '\n### host %s\n' "$id"
     if ! printf '%s\0' "${out[@]}" | ssh "${ssh_opts[@]}" "nodemgr@$target" nodemgr; then
       rc=1
-      (( ${#ids[@]} > 1 )) || exit 1
+      (( ${#ids[@]} > 1 )) || return 1
     fi
   done
-  exit "$rc"
+  return "$rc"
+}
+remote_run() { local rc=0; remote_send "$@" || rc=$?; exit "$rc"; }
+
+# agent_login [--to ID[,ID]] [--tag T] [--applies-to RE] — on the host: the login
+# container (created by the manager) on your terminal, then the token it showed, asked
+# for here; stored and pushed here, then sent to the --to hosts' node managers.
+agent_login() {
+  local p=${1:-} to="" rest=() v rc=0; shift || true
+  [[ $p == claude ]] || die "agent login: only claude — for the others: agent set PROVIDER (a key or token you paste)"
+  while (( $# )); do
+    case $1 in
+      --to) to=${2:?--to needs ID[,ID...]}; shift 2 ;;
+      --tag|--applies-to) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
+      *) die "unknown option '$1'" ;;
+    esac
+  done
+  [[ -z $to ]] || valid_to "$to"
+  [[ -t 0 && -t 1 ]] || die "agent login needs a terminal (or: claude setup-token elsewhere, then agent set claude)"
+  manager_run agent login-create claude >/dev/null || exit 1
+  trap 'manager_run agent login-done >/dev/null 2>&1 || true' EXIT
+  [[ $(label "$LOGIN" khaos.node) == login ]] || die "$LOGIN isn't the login container"
+  log "Claude Code: sign in with the URL it shows (in a browser anywhere), then copy the token it prints"
+  docker start -ai "$LOGIN" || true
+  exec 3<>/dev/tty
+  printf '\nThe token (sk-ant-oat01-..., not shown; empty: cancel): ' >&3
+  IFS= read -rs v <&3 || true
+  printf '\n' >&3; exec 3>&-
+  v=$(tr -d '\r\n\t ' <<<"$v")
+  [[ -n $v ]] || die "no token — nothing stored"
+  manager_run agent set claude --value "$v" "${rest[@]}" || rc=1
+  manager_run agent login-done >/dev/null; trap - EXIT
+  if [[ -n $to ]]; then
+    log "sending it to host(s) $to"
+    remote_send "$to" agent set claude --value "$v" "${rest[@]}" || rc=1
+  fi
+  return "$rc"
+}
+valid_to() {   # valid_to ID[,ID...] — other hosts only
+  local id ids
+  [[ $1 =~ ^[0-9]+(,[0-9]+)*$ ]] || die "--to: host ids, e.g. 2,3 (got '$1')"
+  IFS=, read -ra ids <<<"$1"
+  for id in "${ids[@]}"; do [[ $id != "$HOST_ID" ]] || die "--to: $id is this host"; done
+}
+# agent_share PROVIDER --to ID[,ID] [--tag T] [--applies-to RE] — this host's stored
+# value to other hosts' node managers (as 'agent set' there: their scope from these options)
+agent_share() {
+  local p=${1:-} to="" rest=() var val; shift || true
+  valid_provider "$p"
+  while (( $# )); do
+    case $1 in
+      --to) to=${2:?--to needs ID[,ID...]}; shift 2 ;;
+      --tag|--applies-to) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
+      *) die "unknown option '$1'" ;;
+    esac
+  done
+  [[ -n $to ]] || die "agent share: --to ID[,ID...] — the hosts to send it to"
+  valid_to "$to"
+  [[ -f $AGENT_DIR/$p && ! -L $AGENT_DIR/$p ]] || die "no $p credentials stored on this host"
+  IFS='=' read -r var val <"$AGENT_DIR/$p"
+  log "sending $p ($var, fingerprint $(fingerprint "$val")) to host(s) $to"
+  remote_send "$to" agent set "$p" --value "$val" "${rest[@]}"
 }
 
 # agent_value_prompt ARGS... — 'agent set' without --value-file: ask for the value here
@@ -2385,7 +2508,13 @@ if [[ -z ${NODEMGR:-} ]]; then
       if [[ $cmd == add ]] && has_flag --mount "$@"; then roots_current; fi
       manager_run node "$cmd" "$@" || exit; after_cmd "$cmd"; exit 0 ;;
     volume) need_docker; manager_run volume "$@"; exit ;;
-    agent)  need_docker; manager_run agent "$@"; exit ;;
+    agent)
+      need_docker
+      case ${1:-} in
+        login) need_root; agent_login "${@:2}"; exit ;;
+        share) need_root; agent_share "${@:2}"; exit ;;
+      esac
+      manager_run agent "$@"; exit ;;
     *) usage ;;
   esac
 fi
