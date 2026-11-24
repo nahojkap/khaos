@@ -157,7 +157,8 @@ flowchart LR
   no host needs an inbound port. The host's UDP 51820 accepts only its peers' gateways,
   through `ctl`, and is closed to everything else. Khaos traffic stays inside WireGuard:
   the tailnet only carries its encrypted packets between gateways, and khaos is still
-  never advertised.
+  never advertised. Why khaos keeps its own tunnel instead of routing over Tailscale:
+  [ADR 0008](docs/adr/0008-keep-wireguard-inside-the-tailnet.md).
 - Only khaos and controller traffic crosses the tunnel. Edge traffic, host services and
   anything else are dropped at both ends.
 - MTU: the tunnel and the khaos network use 1220, which is Tailscale's 1280 less
@@ -419,7 +420,7 @@ through another host's `ctl` (see also
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
 ├── docs/adr/                 architecture decisions (0003: one controller per host, 0004: volumes,
 │                             0005: agent credentials, 0006: every peered host a gateway,
-│                             0007: the tunnel over the tailnet)
+│                             0007: the tunnel over the tailnet, 0008: keeping WireGuard)
 ├── docs/specs/               implementation specs (node-volumes.md, agent-credentials.md)
 ├── tests/                    sandbox tests, part of make demo: volumes.sh (volumes, tmpfs, host
 │                             folders), agents.sh (tags, agent credentials), ts-authkey.sh,
