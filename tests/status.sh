@@ -148,42 +148,46 @@ jqf=$(host_fn "$CONF" 'printf %s "$TS_JQ"')
 json='{"BackendState":"Running","AuthURL":"",
  "Self":{"HostName":"ctl-h1","DNSName":"ctl-h1.tail1.ts.net.","TailscaleIPs":["100.64.0.1","fd7a::1"],"PrimaryRoutes":["10.21.1.0/24"]},
  "Peer":{
-  "k2":{"HostName":"ctl","DNSName":"ctl-h2.tail1.ts.net.","Online":true,"Active":true,"CurAddr":"203.0.113.5:41641","Relay":"fra"},
-  "k3":{"HostName":"ctl-h3","DNSName":"ctl-h3.tail1.ts.net.","Online":true,"Active":true,"CurAddr":"10.21.3.3:41641","Relay":"fra"},
-  "k4":{"HostName":"ctl-h4","DNSName":"","Online":true,"Active":true,"CurAddr":"","Relay":"fra"},
-  "k5":{"HostName":"laptop","DNSName":"laptop.tail1.ts.net.","Online":true,"Active":true,"CurAddr":"198.51.100.1:41641","Relay":""},
-  "k6":{"HostName":"ctl-h6","DNSName":"ctl-h6.tail1.ts.net.","Online":false,"Active":false}}}'
+  "k2":{"HostName":"ctl","DNSName":"ctl-h2.tail1.ts.net.","TailscaleIPs":["100.64.0.2"],"Online":true,"Active":true,"CurAddr":"203.0.113.5:41641","Relay":"fra"},
+  "k3":{"HostName":"ctl-h3","DNSName":"ctl-h3.tail1.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":true,"Active":true,"CurAddr":"10.21.3.3:41641","Relay":"fra"},
+  "k4":{"HostName":"ctl-h4","DNSName":"","TailscaleIPs":["100.64.0.4"],"Online":true,"Active":true,"CurAddr":"","Relay":"hel"},
+  "k5":{"HostName":"laptop","DNSName":"laptop.tail1.ts.net.","TailscaleIPs":["100.64.0.99"],"Online":true,"Active":true,"CurAddr":"198.51.100.1:41641","Relay":""},
+  "k6":{"HostName":"ctl","DNSName":"ctl-h6-1.tail1.ts.net.","TailscaleIPs":["100.64.0.6"],"Online":false,"Active":false},
+  "k8":{"HostName":"x","TailscaleIPs":null}}}'
 lines=$(docker exec -i ctl jq -r "$jqf" <<<"$json")
-eq "$(sort <<<"$lines")" "peer|ctl-h2|true|true|203.0.113.5:41641|fra
-peer|ctl-h3|true|true|10.21.3.3:41641|fra
-peer|ctl-h4|true|true||fra
-peer|ctl-h6|false|false||
+eq "$(LC_ALL=C sort <<<"$lines")" "peer|100.64.0.2|ctl-h2|true|true|203.0.113.5:41641|fra
+peer|100.64.0.3|ctl-h3|true|true|10.21.3.3:41641|fra
+peer|100.64.0.4|ctl-h4|true|true||hel
+peer|100.64.0.6|ctl-h6-1|false|false||
+peer|100.64.0.99|laptop|true|true|198.51.100.1:41641|
+peer||x|null|null||
 self|Running|100.64.0.1|ctl-h1|10.21.1.0/24|" "TS_JQ's lines"
 eq "$(docker exec -i ctl jq -r "$jqf" <<<'{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/x","Self":null}')" \
   "self|NeedsLogin||||https://login.tailscale.com/a/x" "TS_JQ, logged out"
 
-step "9. ts_report: direct, a loop through the tunnel, relayed, offline, idle, missing"
+step "9. ts_report: peers' gateways by tailnet address — direct, a loop, relayed, offline, renamed, idle, missing"
 mk() { printf 'WG_PEERS=('; local i; for i in "$@"; do printf '"%s|%s|100.64.0.%s:51820|" ' "$i" "$(head -c 32 /dev/urandom | base64)" "$i"; done; echo ')'; }
 t=$(conf_with "$(mk 2 3 4 5 6 7)"); tmps+=("$t")
 report() { host_fn "$t" 'ts_report; echo "bad=$ST_BAD"' <<<"$1"; }
 out=$(report "$lines
-peer|ctl-h7|true|false||fra")
+peer|100.64.0.7|ctl-h7|true|false||fra")
 has "$out" '^  ok tailscale  100\.64\.0\.1 as ctl-h1$'
 has "$out" '^  ok routes     10\.21\.1\.0/24 \(approved\)$'
-has "$out" '^  ok ctl-h2     online, direct to 203\.0\.113\.5:41641$'
-has "$out" '^  xx ctl-h3     direct to 10\.21\.3\.3:41641 — through the khaos tunnel, inside itself \(a loop'
-has "$out" "^  !! ctl-h4     online, through Tailscale's relay \(fra\): works, but slower"
-has "$out" '^  xx ctl-h5     a WireGuard peer, but not on this tailnet'
-has "$out" '^  !! ctl-h6     offline'
-has "$out" '^  ok ctl-h7     online, idle$'
+has "$out" '^  ok host 2     ctl-h2 100\.64\.0\.2: online, direct to 203\.0\.113\.5:41641$'
+has "$out" '^  xx host 3     ctl-h3 100\.64\.0\.3: direct to 10\.21\.3\.3:41641 — through the khaos tunnel, inside itself \(a loop'
+has "$out" "^  !! host 4     ctl-h4 100\.64\.0\.4: online, through Tailscale's relay \(hel\): works, but slower"
+has "$out" "^  xx host 5     its gateway 100\.64\.0\.5 \(its peer line's endpoint\) isn't on this tailnet"
+has "$out" "^  !! host 6     ctl-h6 \(named 'ctl-h6-1' on the tailnet, not ctl-h6\) 100\.64\.0\.6: offline"
+has "$out" '^  ok host 7     ctl-h7 100\.64\.0\.7: online, idle$'
+hasnt "$out" 'laptop|100\.64\.0\.99'
 has "$out" '^bad=1$'
 out=$(report 'self|Running|100.64.0.1|ctl-h1||
-peer|ctl-h2|true|true|203.0.113.5:41641|
-peer|ctl-h3|true|false||
-peer|ctl-h4|true|true||
-peer|ctl-h5|false|false||
-peer|ctl-h6|true|false||fra
-peer|ctl-h7|true|false||fra')
+peer|100.64.0.2|ctl-h2|true|true|203.0.113.5:41641|
+peer|100.64.0.3|ctl-h3|true|false|||
+peer|100.64.0.4|ctl-h4|true|true|||
+peer|100.64.0.5|ctl-h5|false|false|||
+peer|100.64.0.6|ctl-h6|true|false||fra
+peer|100.64.0.7|ctl-h7|true|false||fra')
 has "$out" "^  !! routes     the controller subnet isn't approved yet"
 has "$out" '^bad=0$'
 out=$(report 'self|NeedsLogin||||https://login.tailscale.com/a/x')
@@ -193,10 +197,11 @@ has "$out" '^  xx tailscale  Starting — docker logs ctl$'
 out=$(report '')
 has "$out" '^  xx tailscale  no answer from tailscaled — docker logs ctl$'
 has "$out" '^bad=1$'
-out=$(host_fn "$CONF" 'ts_report; echo "bad=$ST_BAD"' <<<'self|Running|100.64.0.1|ctl-h1|10.21.1.0/24|')
+out=$(host_fn "$CONF" 'ts_report; echo "bad=$ST_BAD"' <<<'self|Running|100.64.0.1|ctl-h1|10.21.1.0/24|
+peer|100.64.0.2|ctl-h2|true|true|203.0.113.5:41641|')
 eq "$out" "  ok tailscale  100.64.0.1 as ctl-h1
   ok routes     10.21.1.0/24 (approved)
-bad=0" "no peers: nothing else"
+bad=0" "no peers: no gateway lines"
 
 step "10. node status: running nodes, a rebuilt image — exit 0"
 add sa

@@ -1792,20 +1792,30 @@ manager_status() {   # on the host
   return "$ST_BAD"
 }
 
+peer_gateways() {   # "ID 100.x" per WireGuard peer: its gateway's tailnet address (its endpoint)
+  local s id key ep
+  { for s in "${WG_PEERS[@]}"; do echo "$s"; done
+    if [[ -f $STATE_DIR/peers ]]; then grep -v '^#' "$STATE_DIR/peers" || true; fi
+  } | while IFS='|' read -r id key ep _; do
+    [[ -n $id ]] && echo "$id ${ep%:*}"
+  done | sort -un
+}
+
 # What tailscaled in ctl says, as lines for ts_report:
 #   self|STATE|100.x|HOSTNAME|PRIMARY-ROUTES|AUTH-URL
-#   peer|ctl-h<ID>|ONLINE|ACTIVE|CUR-ADDR|RELAY     (the other hosts' gateways only)
+#   peer|100.x|NAME|ONLINE|ACTIVE|CUR-ADDR|RELAY      (every peer; NAME: its MagicDNS name)
 # shellcheck disable=SC2016  # jq, not shell
 TS_JQ='"self|\(.BackendState // "")|\(.Self.TailscaleIPs[0] // "")|\(.Self.HostName // "")|\((.Self.PrimaryRoutes // []) | join(","))|\(.AuthURL // "")",
   (.Peer // {} | .[]
    | (((.DNSName // "") | split(".")[0]) // "") as $d
-   | (if ($d | test("^ctl-h[0-9]+$")) then $d else (.HostName // "") end) as $n
-   | select($n | test("^ctl-h[0-9]+$"))
-   | "peer|\($n)|\(.Online)|\(.Active)|\(.CurAddr // "")|\(.Relay // "")")'
+   | "peer|\(.TailscaleIPs[0] // "")|\(if $d != "" then $d else (.HostName // "") end)|\(.Online)|\(.Active)|\(.CurAddr // "")|\(.Relay // "")")'
 
-ts_report() {   # ts_report — TS_JQ's lines on stdin; the tailnet and gateway lines
-  local kind a b c d e seen=" " id self=0
-  while IFS='|' read -r kind a b c d e; do
+# ts_report — TS_JQ's lines on stdin; the tailnet lines, and one per WireGuard peer's
+# gateway, found by its tailnet address (the peer line's endpoint), not by its name
+ts_report() {
+  local kind a b c d e f self=0 gws id ip seen=" " who
+  gws=$(peer_gateways | awk -v me="$HOST_ID" '$1 != me')
+  while IFS='|' read -r kind a b c d e f; do
     case $kind in
       self)
         self=1
@@ -1818,21 +1828,25 @@ ts_report() {   # ts_report — TS_JQ's lines on stdin; the tailnet and gateway 
           *)          st bad tailscale "${a:-no answer from tailscaled} — docker logs $CTRL" ;;
         esac ;;
       peer)
-        seen+="${a#ctl-h} "
-        if [[ $b != true ]]; then st warn "$a" "offline (that host's controller is down or logged out)"
-        elif [[ $d == "$CTRL_PREFIX".* ]]; then
-          st bad "$a" "direct to $d — through the khaos tunnel, inside itself (a loop: tailscaled and WireGuard busy) — khaos-setup.sh apply on both hosts"
-        elif [[ -n $d ]]; then st ok "$a" "online, direct to $d"
-        elif [[ $c == true && -n $e ]]; then st warn "$a" "online, through Tailscale's relay ($e): works, but slower — UDP blocked on the way?"
-        else st ok "$a" "online, idle"; fi ;;
+        [[ -n $a ]] || continue
+        id=$(awk -v ip="$a" '$2 == ip {print $1; exit}' <<<"$gws")
+        [[ -n $id ]] || continue      # not a gateway of ours (a laptop, a remote client)
+        seen+="$id "
+        who=ctl-h$id; [[ $b == "$who" ]] || who+=" (named '$b' on the tailnet, not $who)"
+        if [[ $c != true ]]; then st warn "host $id" "$who $a: offline (that host's controller is down or logged out)"
+        elif [[ $e == "$CTRL_PREFIX".* ]]; then
+          st bad "host $id" "$who $a: direct to $e — through the khaos tunnel, inside itself (a loop: tailscaled and WireGuard busy) — khaos-setup.sh apply on both hosts"
+        elif [[ -n $e ]]; then st ok "host $id" "$who $a: online, direct to $e"
+        elif [[ $d == true && -n $f ]]; then st warn "host $id" "$who $a: online, through Tailscale's relay ($f): works, but slower — no direct UDP path (tailscale netcheck on both hosts)"
+        else st ok "host $id" "$who $a: online, idle"; fi ;;
     esac
   done
   [[ $self == 1 ]] || st bad tailscale "no answer from tailscaled — docker logs $CTRL"
   # every WireGuard peer's gateway must be on the tailnet: the tunnel runs through it
-  for id in $(peer_host_ids | sort -un); do
-    [[ $id == "$HOST_ID" || $seen == *" $id "* ]] \
-      || st bad "ctl-h$id" "a WireGuard peer, but not on this tailnet (logged out? another tailnet? ACLs?)"
-  done
+  while read -r id ip; do
+    [[ -z $id || $seen == *" $id "* ]] \
+      || st bad "host $id" "its gateway $ip (its peer line's endpoint) isn't on this tailnet — logged out? re-registered with a new address (then a new 'wg-keys' line)? ACLs?"
+  done <<<"$gws"
 }
 
 controller_status() {   # on the host
