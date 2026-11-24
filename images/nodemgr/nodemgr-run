@@ -97,7 +97,7 @@ fi
 sub=""
 if [[ $cmd == node ]]; then
   sub=${args[1]:-}
-  [[ $sub =~ ^(add|remove|keys|info|list)$ ]] || deny "node: add, remove, keys, info or list"
+  [[ $sub =~ ^(add|remove|keys|info|list|status)$ ]] || deny "node: add, remove, keys, info, list or status"
 fi
 
 # the host itself: every node and proxy command, and the controller (ctl);
@@ -158,7 +158,7 @@ case $cmd in
     audit_cmd
     take_secret --value KHAOS_AGENT_VALUE
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
-  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, volume, agent, proxy domains, proxy logs)" ;;
+  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, node status, volume, agent, proxy domains, proxy logs)" ;;
 esac
 
 for a in "${args[@]:2}"; do
@@ -172,7 +172,17 @@ for a in "${args[@]:2}"; do
   esac
 done
 
-if [[ $sub != list ]]; then
+if [[ $sub == status ]]; then
+  # read-only: khaos nodes by name, any number (none: all of them); no options
+  (( ${#args[@]} <= 66 )) || deny "node status: at most 64 names"
+  for name in "${args[@]:2}"; do
+    [[ $name != -* ]] || deny "node status takes node names, no options"
+    [[ $name != nodemgr && $name != ctl ]] \
+      || deny "$name: node status is for khaos nodes — on its host: khaos-nodes.sh controller status / manager status"
+    role=$(docker container inspect -f '{{index .Config.Labels "khaos.node"}}' "$name" 2>/dev/null || true)
+    [[ -z $role || $role == khaos ]] || deny "$name is a $role node — node status is for khaos nodes"
+  done
+elif [[ $sub != list ]]; then
   name=${args[2]:-}
   [[ -n $name && $name != -* ]] || deny "missing node name"
   [[ $name != nodemgr ]] || deny "the node manager can only be changed on its host"

@@ -45,6 +45,9 @@
 #                [--clear]           ...or remove them all
 #   node info NAME                   IP, DNS names, mounts, known_hosts line, ~/.ssh/config snippet
 #   node list                        nodes on this host
+#   node status [NAME...]            khaos nodes: running? healthy (sshd)? since when,
+#                                    restarts, and whether their image was rebuilt since
+#                                    (then: node add NAME --replace). Exit 1 if one is down
 #
 # Managed volumes — folders in $STATE_DIR/volumes/V/data that nodes on the same host can
 # share (docs/adr/0004). Per host: -H ID works; several IDs only for 'volume list':
@@ -93,6 +96,13 @@
 #                                    Refused while anything else is on the controller network.
 #   controller stop [--purge]        remove it, keeping its keys and host key (--purge: those
 #                                    too). Refused while khaos nodes exist (to tear a host down)
+#   controller status                running and healthy? made from khaos.conf as it is now
+#                                    (else: controller start)? its keys; as a Tailscale
+#                                    gateway: logged in, its routes approved, the tunnel
+#                                    relayed, and how it reaches the other hosts' gateways
+#                                    (direct, relay, offline — or through the tunnel itself:
+#                                    a loop). Works while the node manager is down. Exit 1
+#                                    if anything is broken
 #
 #   manager start [key options]      run the node manager (nodemgr, controller network,
 #                                    always at .4) so controllers anywhere can manage this
@@ -102,6 +112,10 @@
 #   manager stop                     stop it (host only)
 #   manager logs [N]                 last N lines of its audit log, $STATE_DIR/khaos-nodemgr.log
 #                                    (host only; 'docker logs nodemgr' has them too)
+#   manager status                   running and healthy? current image, khaos.conf and
+#                                    MOUNT_ROOTS (else: manager start)? its keys, the proxy
+#                                    domain sync with each peer host, its last log entry.
+#                                    Host only; exit 1 if anything is broken
 #
 # Edge proxy (the only way out of khaos; it does the DNS lookups):
 #   proxy start [--mode allowlist|open] [--ip IP] [--update-nodes]
@@ -322,7 +336,7 @@ write_keys() {   # write_keys NAME USER APPEND(0|1) FROM
 
 node_no_proxy() { echo ".$DNS_DOMAIN,$KHAOS_PREFIX.0.0/16,$CTRL_PREFIX.0.0/16,localhost,127.0.0.1"; }
 
-key_count() { local f=$1; [[ -f $f ]] && grep -c . "$f" || echo 0; }
+key_count() { local f=$1; if [[ -f $f ]]; then grep -c . "$f" || true; else echo 0; fi; }   # grep -c says 0 too
 
 CTRL=ctl                                  # this host's one controller (docs/adr/0003)
 ctl_ip() { echo "$CTRL_PREFIX.$1.3"; }     # ...always at .3, on every host
@@ -1197,6 +1211,11 @@ ctrl_strays() {   # containers on the controller network other than ctl, the man
   done
 }
 
+# ctl_config IMAGE-ID IP USER SUDO TS ROUTES TS-SSH TS-DNS HAS-KEY INTERNET PUBLISH PROXY
+# WG-PORT — what the controller is made from (its khaos.ctl-config label): any change
+# recreates it. 'controller status' compares it with khaos.conf's.
+ctl_config() { printf '%s\n' "$@" | sha256sum | cut -c1-16; }
+
 controller_start() {   # in the node manager (host caller only)
   # the auth key comes only from nodemgr-run (taken off --ts-authkey), never in an argv
   local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=${KHAOS_TS_AUTHKEY:-}
@@ -1244,8 +1263,8 @@ controller_start() {   # in the node manager (host caller only)
   local has_key=0; [[ $ts == 1 && -f $keyfile ]] && has_key=1
   # what the container was made from: any change (or a rebuilt image) recreates it
   local config
-  config=$(printf '%s\n' "$(docker image inspect -f '{{.Id}}' "$image")" "$ip" "$user" "$sudo" "$ts" "$ts_routes" \
-             "$ts_ssh" "$ts_dns" "$has_key" "$internet" "$publish" "$proxy" "$wg_port" | sha256sum | cut -c1-16)
+  config=$(ctl_config "$(docker image inspect -f '{{.Id}}' "$image")" "$ip" "$user" "$sudo" "$ts" "$ts_routes" \
+             "$ts_ssh" "$ts_dns" "$has_key" "$internet" "$publish" "$proxy" "$wg_port")
 
   if docker container inspect "$name" >/dev/null 2>&1; then
     [[ $(label "$name" khaos.node) == controller ]] || die "a container named $name exists and isn't the controller — remove it first"
@@ -1683,8 +1702,218 @@ cmd_manager() {
       [[ -z ${1:-} || $1 =~ ^[0-9]{1,5}$ ]] || die "usage: $0 manager logs [N]"
       [[ -f $STATE_DIR/khaos-nodemgr.log ]] || die "no audit log yet ($STATE_DIR/khaos-nodemgr.log)"
       tail -n "${1:-50}" "$STATE_DIR/khaos-nodemgr.log" ;;
-    *) die "usage: $0 manager start [key options] [--image IMG]  |  $0 manager stop  |  $0 manager logs [N]" ;;
+    status) manager_status "$@" ;;
+    *) die "usage: $0 manager start [key options] [--image IMG]  |  $0 manager stop  |  $0 manager logs [N]  |  $0 manager status" ;;
   esac
+}
+
+# ------------------------------------------------------------------- status --
+# controller status / manager status: on the host, straight from Docker (read-only), so
+# they work while the node manager is down. node status: through the node manager, like
+# node list (-H too). One line per check — ok, !! (works, but look at it) or xx (broken);
+# the exit status is 1 if anything is broken.
+ST_BAD=0
+st() {   # st ok|warn|bad WHAT TEXT
+  local m
+  case $1 in
+    ok)   m='ok' ;;
+    warn) m='!!'; [[ ! -t 1 ]] || m='\e[1;33m!!\e[0m' ;;
+    bad)  m='xx'; [[ ! -t 1 ]] || m='\e[1;31mxx\e[0m'; ST_BAD=1 ;;
+  esac
+  printf '  %b %-10s %s\n' "$m" "$2" "$3"
+}
+since() { date -d "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$1"; }
+
+st_container() {   # st_container NAME — state, health, uptime, restarts; 1 if not running
+  local s h started rc ex more
+  IFS='|' read -r s h started rc ex < <(docker inspect -f \
+    '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.StartedAt}}|{{.RestartCount}}|{{.State.ExitCode}}' "$1")
+  more="restarts: $rc"
+  case $s in
+    running)
+      case $h in
+        unhealthy) st bad container "running since $(since "$started"), unhealthy, $more — docker inspect -f '{{json .State.Health}}' $1" ;;
+        starting)  st ok  container "running since $(since "$started"), health check pending, $more" ;;
+        *)         st ok  container "running since $(since "$started")${h:+, $h}, $more" ;;
+      esac ;;
+    exited) st bad container "exited (code $ex), $more — docker logs $1" ;;
+    *)      st bad container "$s, $more — docker logs $1" ;;
+  esac
+  [[ $s == running ]]
+}
+
+st_image() {   # st_image NAME IMAGE HOW — does NAME run IMAGE's current build?
+  local want have
+  want=$(docker image inspect -f '{{.Id}}' "$2" 2>/dev/null || true)
+  have=$(docker inspect -f '{{.Image}}' "$1")
+  if [[ -z $want ]]; then st warn image "$2 isn't on this host any more (it runs ${have:7:12})"
+  elif [[ $want == "$have" ]]; then st ok image "$2 (${have:7:12})"
+  else st warn image "$2 was rebuilt since it started — $3 to update"; fi
+}
+
+manager_status() {   # on the host
+  (( $# == 0 )) || die "usage: $0 manager status"
+  ST_BAD=0
+  echo "node manager $MGR (host $HOST_ID, $(mgr_ip "$HOST_ID"))"
+  if ! docker container inspect "$MGR" >/dev/null 2>&1; then
+    st bad container "none — khaos-nodes.sh manager start --key-file <admin key.pub>"; return 1
+  fi
+  [[ $(label "$MGR" khaos.node) == manager ]] || { st bad container "$MGR exists, but isn't the node manager"; return 1; }
+  local up=0; if st_container "$MGR"; then up=1; fi
+  st_image "$MGR" "$NODE_MGR_IMAGE" "khaos-nodes.sh manager start"
+  local c want have
+  c=$(label "$MGR" khaos.conf)
+  if [[ $c == "$(readlink -f "$CONF")" ]]; then st ok conf "$c"
+  else st warn conf "started with ${c:-another khaos.conf}, not $(readlink -f "$CONF") — manager start"; fi
+  want=$(IFS=,; echo "${MOUNT_ROOTS[*]}"); have=$(label "$MGR" khaos.mount-roots)
+  if [[ $want != "$have" ]]; then st warn mounts "MOUNT_ROOTS changed (it has: ${have:-none}; khaos.conf: ${want:-none}) — manager start"
+  elif [[ -n $want ]]; then st ok mounts "host folders for --mount: ${want//,/ }"; fi
+  local n s; n=$(key_count "$NODES_DIR/$MGR/authorized_keys/$MGR"); s=$(key_count "$STATE_DIR/sync/authorized_keys")
+  if (( n )); then st ok keys "$n admin key(s), $s sync key(s) (other hosts' managers)"
+  else st warn keys "no admin keys: only this host can use it — manager start --key-file <admin key.pub>"; fi
+  # the proxy-domain sync with the other hosts' managers (the .down-ID marks are its own)
+  local ids id
+  ids=$(peer_host_ids | sort -un | awk -v me="$HOST_ID" '$1 != me')
+  if [[ -z $ids ]]; then
+    st ok sync "no WireGuard peers: nothing to sync"
+  elif [[ ! -f $STATE_DIR/sync_key ]]; then
+    st bad sync "no sync key — khaos-setup.sh wg-keys, and exchange peer lines again"
+  else
+    for id in $ids; do
+      if [[ $up == 0 ]]; then st bad sync "host $id: not syncing (the manager isn't running)"
+      elif [[ -f $STATE_DIR/sync/.down-$id ]]; then
+        st warn sync "host $id: its node manager unreachable since $(since "@$(stat -c %Y "$STATE_DIR/sync/.down-$id")") — is the tunnel up? its sync key exchanged?"
+      else st ok sync "host $id: proxy domains in sync (every ${SYNC_INTERVAL}s)"; fi
+    done
+  fi
+  local last=""
+  [[ ! -f $STATE_DIR/khaos-nodemgr.log ]] || last=$(tail -n 1 "$STATE_DIR/khaos-nodemgr.log" | cut -d' ' -f1)
+  st ok log "$STATE_DIR/khaos-nodemgr.log (last entry: $(if [[ -n $last ]]; then since "$last"; else echo none; fi)) — manager logs"
+  return "$ST_BAD"
+}
+
+# What tailscaled in ctl says, as lines for ts_report:
+#   self|STATE|100.x|HOSTNAME|PRIMARY-ROUTES|AUTH-URL
+#   peer|ctl-h<ID>|ONLINE|ACTIVE|CUR-ADDR|RELAY     (the other hosts' gateways only)
+# shellcheck disable=SC2016  # jq, not shell
+TS_JQ='"self|\(.BackendState // "")|\(.Self.TailscaleIPs[0] // "")|\(.Self.HostName // "")|\((.Self.PrimaryRoutes // []) | join(","))|\(.AuthURL // "")",
+  (.Peer // {} | .[]
+   | (((.DNSName // "") | split(".")[0]) // "") as $d
+   | (if ($d | test("^ctl-h[0-9]+$")) then $d else (.HostName // "") end) as $n
+   | select($n | test("^ctl-h[0-9]+$"))
+   | "peer|\($n)|\(.Online)|\(.Active)|\(.CurAddr // "")|\(.Relay // "")")'
+
+ts_report() {   # ts_report — TS_JQ's lines on stdin; the tailnet and gateway lines
+  local kind a b c d e seen=" " id self=0
+  while IFS='|' read -r kind a b c d e; do
+    case $kind in
+      self)
+        self=1
+        case $a in
+          Running)
+            st ok tailscale "$b as $c"
+            if [[ -n $d ]]; then st ok routes "${d//,/ } (approved)"
+            else st warn routes "the controller subnet isn't approved yet: remote clients can't reach it — approve it in the Tailscale admin console"; fi ;;
+          NeedsLogin) st bad tailscale "not logged in — ${e:-the login URL is in: docker logs $CTRL}" ;;
+          *)          st bad tailscale "${a:-no answer from tailscaled} — docker logs $CTRL" ;;
+        esac ;;
+      peer)
+        seen+="${a#ctl-h} "
+        if [[ $b != true ]]; then st warn "$a" "offline (that host's controller is down or logged out)"
+        elif [[ $d == "$CTRL_PREFIX".* ]]; then
+          st bad "$a" "direct to $d — through the khaos tunnel, inside itself (a loop: tailscaled and WireGuard busy) — khaos-setup.sh apply on both hosts"
+        elif [[ -n $d ]]; then st ok "$a" "online, direct to $d"
+        elif [[ $c == true && -n $e ]]; then st warn "$a" "online, through Tailscale's relay ($e): works, but slower — UDP blocked on the way?"
+        else st ok "$a" "online, idle"; fi ;;
+    esac
+  done
+  [[ $self == 1 ]] || st bad tailscale "no answer from tailscaled — docker logs $CTRL"
+  # every WireGuard peer's gateway must be on the tailnet: the tunnel runs through it
+  for id in $(peer_host_ids | sort -un); do
+    [[ $id == "$HOST_ID" || $seen == *" $id "* ]] \
+      || st bad "ctl-h$id" "a WireGuard peer, but not on this tailnet (logged out? another tailnet? ACLs?)"
+  done
+}
+
+controller_status() {   # on the host
+  (( $# == 0 )) || die "usage: $0 controller status"
+  ST_BAD=0
+  echo "controller $CTRL (host $HOST_ID, $(ctl_ip "$HOST_ID"))"
+  if ! docker container inspect "$CTRL" >/dev/null 2>&1; then
+    st bad container "none — khaos-nodes.sh controller start"; return 1
+  fi
+  [[ $(label "$CTRL" khaos.node) == controller ]] || { st bad container "$CTRL exists, but isn't the controller"; return 1; }
+  local up=0; if st_container "$CTRL"; then up=1; fi
+  # settings: what 'controller start' would make of khaos.conf now (as controller_host
+  # and controller_start do), against what it was made from
+  local out img ts=$CONTROLLER_TAILSCALE proxy=$NODE_PROXY has_key=0
+  if ! out=$(controller_check "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$CONTROLLER_TAILSCALE" "$CONTROLLER_TS_SSH" \
+               "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY" "$WG_PORT" 2>&1); then
+    st bad settings "khaos.conf: ${out#*$'\e[0m' }"
+  elif ! img=$(docker image inspect -f '{{.Id}}' "$CONTROLLER_IMAGE" 2>/dev/null); then
+    st warn settings "$CONTROLLER_IMAGE isn't on this host — 'controller start' needs it"
+  else
+    [[ ! ( $ts == 1 && $CONTROLLER_INTERNET == 1 ) ]] || proxy=""
+    [[ $ts != 1 || ! ( -f $NODES_DIR/$CTRL/ts-authkey || -n $TS_AUTHKEY ) ]] || has_key=1
+    if [[ $(ctl_config "$img" "$(ctl_ip "$HOST_ID")" "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$ts" \
+              "$CONTROLLER_TS_ROUTES" "$CONTROLLER_TS_SSH" "$TS_GATEWAY_DNS" "$has_key" "$CONTROLLER_INTERNET" \
+              "$CONTROLLER_PUBLISH" "$proxy" "$WG_PORT") == "$(label "$CTRL" khaos.ctl-config)" ]]; then
+      st ok settings "as in khaos.conf, on the current $CONTROLLER_IMAGE"
+    else
+      st warn settings "khaos.conf (CONTROLLER_*, NODE_PROXY, WG_PORT) or $CONTROLLER_IMAGE changed since it was made — controller start"
+    fi
+  fi
+  local user pub n; user=$(label "$CTRL" khaos.ssh-user)
+  n=$(key_count "$NODES_DIR/$CTRL/authorized_keys/$user")
+  pub=$(docker inspect -f '{{with index .HostConfig.PortBindings "22/tcp"}}{{range .}}{{.HostPort}} {{end}}{{end}}' "$CTRL")
+  pub=${pub%% *}
+  if (( n )); then st ok ssh "$user, $n key(s)${pub:+; published on host port $pub}"
+  else st warn ssh "no keys for $user: nobody can log in — controller start --key-file <key.pub>"; fi
+  local peers; peers=$(peer_host_ids | sort -un | awk -v me="$HOST_ID" '$1 != me' | tr '\n' ' ')
+  if [[ $(label "$CTRL" khaos.tailscale) != 1 ]]; then
+    st ok tailscale "off (not a gateway)"
+  elif [[ $up == 0 ]]; then
+    st bad tailscale "down with the container"
+  else
+    ts_report < <(docker exec "$CTRL" tailscale status --json 2>/dev/null \
+                    | docker exec -i "$CTRL" jq -r "$TS_JQ" 2>/dev/null || true)
+    [[ -n $peers ]] || return "$ST_BAD"
+    # the tunnel to the other hosts runs through it (docs/adr/0007)
+    if docker exec "$CTRL" iptables -t nat -S KHAOS-TS-PRE 2>/dev/null \
+         | grep -qF -- "--to-destination $CTRL_PREFIX.$HOST_ID.1:$WG_PORT"; then
+      st ok relay "the tunnel (udp/$WG_PORT) to this host"
+    else
+      st bad relay "doesn't relay the tunnel (udp/$WG_PORT) — controller start (needs /dev/net/tun)"
+    fi
+  fi
+  return "$ST_BAD"
+}
+
+cmd_status() {   # node status [NAME...] — in the node manager: khaos nodes
+  local nodes=() n s h started rc ex img id want state image bad=0
+  for n in "$@"; do
+    valid_name "$n"
+    docker container inspect "$n" >/dev/null 2>&1 || die "no container named $n"
+    [[ $(label "$n" khaos.node) == khaos ]] || die "'$n' isn't a khaos node — on its host: khaos-nodes.sh controller status / manager status"
+    nodes+=("$n")
+  done
+  (( $# )) || mapfile -t nodes < <(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}' | sort)
+  (( ${#nodes[@]} )) || { echo "no khaos nodes on host $HOST_ID"; return 0; }
+  printf '%-24s %-14s %-10s %-17s %-8s %s\n' NAME STATE HEALTH SINCE RESTARTS IMAGE
+  for n in "${nodes[@]}"; do
+    IFS='|' read -r s h started rc ex img id < <(docker inspect -f \
+      '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.StartedAt}}|{{.RestartCount}}|{{.State.ExitCode}}|{{.Config.Image}}|{{.Image}}' "$n")
+    state=$s; [[ $s != exited ]] || state="exited ($ex)"
+    [[ $s == running ]] || h=""   # a stopped container keeps its last health check's
+    want=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null || true)
+    if [[ -z $want ]]; then image="$img (gone)"
+    elif [[ $want == "$id" ]]; then image=$img
+    else image="$img (rebuilt: node add $n --replace)"; fi
+    [[ $s == running && $h != unhealthy ]] || bad=1
+    printf '%-24s %-14s %-10s %-17s %-8s %s\n' "$n" "$state" "${h:--}" \
+      "$(if [[ $s == running ]]; then since "$started"; else echo -; fi)" "$rc" "$image"
+  done
+  return "$bad"
 }
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 1; }
@@ -1857,7 +2086,7 @@ cmd_proxy_state() {   # print the global state (read by other hosts' node manage
 peer_host_ids() {   # HOST_IDs of the WireGuard peers (khaos.conf + peers file)
   local s
   for s in "${WG_PEERS[@]}"; do echo "${s%%|*}"; done
-  if [[ -f $STATE_DIR/peers ]]; then grep -v '^#' "$STATE_DIR/peers" | cut -d'|' -f1; fi
+  if [[ -f $STATE_DIR/peers ]]; then { grep -v '^#' "$STATE_DIR/peers" || true; } | cut -d'|' -f1; fi
 }
 
 cmd_proxy_sync() {   # pull the other hosts' global lists, merge, apply
@@ -2418,7 +2647,9 @@ controller_host() {
       manager_run "${a[@]}" "${pass[@]}" ;;
     stop)
       manager_run controller stop "$@" ;;
-    *) die "usage: $0 controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]  |  $0 controller stop [--purge]" ;;
+    status)   # read-only, straight from Docker: works while the node manager is down
+      controller_status "$@" ;;
+    *) die "usage: $0 controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]  |  $0 controller stop [--purge]  |  $0 controller status" ;;
   esac
 }
 
@@ -2458,10 +2689,10 @@ cmd=${1:-}; (( $# )) && shift
 # is SUB; the dispatch below never sees a bare 'add', 'list', ... from the command line.
 case $cmd in
   node)
-    [[ ${1:-} =~ ^(add|remove|keys|info|list)$ ]] \
-      || die "usage: $0 node add|remove|keys|info|list ...  (see '$0 --help')"
+    [[ ${1:-} =~ ^(add|remove|keys|info|list|status)$ ]] \
+      || die "usage: $0 node add|remove|keys|info|list|status ...  (see '$0 --help')"
     cmd=$1; shift ;;
-  add|remove|keys|info|list) usage ;;
+  add|remove|keys|info|list|status) usage ;;
 esac
 
 # host-side options (never inside the node manager, never sent to it)
@@ -2501,7 +2732,7 @@ if [[ $remote == 1 ]]; then
       [[ ${1:-} == list || $TARGET_HOSTS != *,* ]] || die "several hosts (-H $TARGET_HOSTS) only for 'volume list'"
       remote_run "$TARGET_HOSTS" volume "$@" ;;
     add|remove) (remote_run "$TARGET_HOSTS" node "$cmd" "$@") || exit; after_cmd "$cmd"; exit 0 ;;
-    keys|info|list) remote_run "$TARGET_HOSTS" node "$cmd" "$@" ;;
+    keys|info|list|status) remote_run "$TARGET_HOSTS" node "$cmd" "$@" ;;
     proxy)
       [[ ${1:-} =~ ^(domains|logs|sync)$ ]] \
         || die "'proxy ${1:-}' runs on the host itself (without -H); remotely: proxy domains ... / sync / logs"
@@ -2535,7 +2766,7 @@ if [[ -z ${NODEMGR:-} ]]; then
       need_docker
       if [[ ${1:-} == start ]]; then proxy_conf "${@:2}"; fi
       manager_run "$cmd" "$@"; exit ;;
-    add|remove|keys|info|list)
+    add|remove|keys|info|list|status)
       need_docker
       if [[ $cmd == add ]] && has_flag --mount "$@"; then roots_current; fi
       manager_run node "$cmd" "$@" || exit; after_cmd "$cmd"; exit 0 ;;
@@ -2557,6 +2788,7 @@ case "$cmd" in
   keys)   need_root; need_docker; cmd_keys "$@" ;;
   info)   need_root; need_docker; cmd_info "$@" ;;
   list)   need_docker; cmd_list ;;
+  status) need_docker; cmd_status "$@" ;;
   manager) need_root; need_docker; cmd_manager "$@" ;;
   controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;
