@@ -74,6 +74,14 @@ do the tunnel's packets on their way to `ctl`; TCP over the tunnel is clamped to
 - Packets between hosts are encrypted twice, and the MTU is 1220: lower throughput than
   a direct WireGuard link.
 - The tailnet's ACLs must let the gateways reach each other on UDP `WG_PORT`.
+- **No Tailscale inside the tunnel.** Each gateway offers its controller address
+  (`10.21.<ID>.3`) to the tailnet as a direct path, and the tunnel routes controller
+  subnets between hosts: Tailscale would pick that path, and its packets would go into
+  WireGuard, over Tailscale, into WireGuard… without end (seen on real hosts: `tailscaled`
+  and `wg-crypt-khaos-wg` busy as soon as the tunnel was up). The host drops UDP between
+  its `ctl` and the peers' `ctl`s across the tunnel, both ways, ahead of the conntrack
+  accepts; `ctl` needs none (SSH, ping, DNS through its own CoreDNS). Tailscale then
+  uses the internet path or DERP.
 - A gateway with userspace networking (no `/dev/net/tun`) can't relay; it warns.
 - A host OS running Tailscale itself can take the tunnel's packets past `ctl` (its
   policy routes win); `wg_up` warns, and `peer list` shows `(now …)` when a peer was

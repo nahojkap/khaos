@@ -101,6 +101,12 @@ grep -qF -- "-A KHAOS-IN -s $TSIP/32 -d $CTL_GW/32 -i br-ctrl -p udp -m udp --dp
 grep -qF -- "-A KHAOS-IN -p udp -m udp --dport 51820 -j DROP" <<<"$inr" || { echo "$inr"; fail "the tunnel's port is open to all"; }
 eq "$(sudo iptables -S KHAOS-FWD | sed -n 2p)" \
   "-A KHAOS-FWD -o khaos-wg -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" "first rule: MSS clamp"
+# no Tailscale inside the tunnel: ctl <-> the peer's ctl, UDP, dropped both ways — before
+# the conntrack accepts, so a path already in use stops too
+CTL_PREFIX=${CTL_IP%.*.*}
+eq "$(sudo iptables -S KHAOS-FWD | sed -n 3,4p)" \
+"-A KHAOS-FWD -s $CTL_IP/32 -d $CTL_PREFIX.2.3/32 -i br-ctrl -o khaos-wg -p udp -j DROP
+-A KHAOS-FWD -s $CTL_PREFIX.2.3/32 -d $CTL_IP/32 -i khaos-wg -o br-ctrl -p udp -j DROP" "ctl <-> ctl UDP over the tunnel"
 eq "$(cat /sys/class/net/khaos-wg/mtu)" 1220 "the tunnel's MTU"
 # the peer moves to another gateway address: the old route goes
 rm -f "$tsp_t"; tsp_t=$(conf_with "CONTROLLER_TAILSCALE=1

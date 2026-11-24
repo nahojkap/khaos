@@ -446,6 +446,15 @@ apply_rules() {
   # larger, docs/adr/0007). Doesn't decide anything, so it comes first.
   if wg_enabled; then
     iptables -A "$F" -o "$WG_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+    # No Tailscale inside the tunnel that runs over Tailscale (docs/adr/0007): each ctl
+    # offers its controller address as a "direct" path, which the tunnel would carry —
+    # Tailscale in WireGuard in Tailscale, without end. ctl needs no UDP to another ctl,
+    # so none crosses, in either direction; before the conntrack accepts below, so a
+    # path already in use stops too.
+    for id in $(peer_ids); do
+      iptables -A "$F" -i "$CTRL_BR" -o "$WG_IF" -s "$CTRL_IP" -d "$CTRL_PREFIX.$id.3" -p udp -j DROP
+      iptables -A "$F" -i "$WG_IF" -o "$CTRL_BR" -s "$CTRL_PREFIX.$id.3" -d "$CTRL_IP" -p udp -j DROP
+    done
   fi
 
   # return traffic for allowed connections
