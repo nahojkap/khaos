@@ -41,6 +41,13 @@ CONTROLLER_TAILSCALE=0      # 1 = also this host's Tailscale gateway (advertises
                             # and it carries their tunnel (docs/adr/0007)
 CONTROLLER_TS_ROUTES=""     # advertise these controller subnets instead (default: this host's)
 CONTROLLER_TS_SSH=0         # 1 = Tailscale SSH as well
+CONTROLLER_TS_PORT=""       # e.g. 41641: hosts on the same LAN (one public address) connect
+                            # directly, not through a Tailscale relay: tailscaled in ctl
+                            # listens on this UDP port, the host publishes it on its LAN
+                            # address and ctl offers that address (docs/adr/0009). Needs
+                            # CONTROLLER_INTERNET=1; not WG_PORT
+CONTROLLER_TS_ADDR=""       # that LAN address (default: the source of the default route,
+                            # looked up at 'controller start')
 
 # The other hosts. Easiest: leave this empty and use './khaos-setup.sh peer add ...' (as root)
 # (stored in /etc/khaos/peers). Peers listed here work too, but can't be changed

@@ -76,6 +76,8 @@ CTRL_TO_EDGE=("all::")        # local controller -> local edge
 CTRL_TO_HOST=()               # local controller -> this host itself
 CONTROLLER_INTERNET=0         # 1 = the controller (ctl) gets direct internet access
 CONTROLLER_TAILSCALE=0        # 1 = ctl is this host's Tailscale gateway; required with peers
+CONTROLLER_TS_PORT=""         # ctl's Tailscale UDP port, published on the host's LAN address
+                              # (docs/adr/0009): let in, DNAT'ed, to ctl's tailscaled only
 
 LOG_DROPS=1                   # log dropped packets (rate limited) with prefix "khaos-drop: "
 
@@ -142,6 +144,8 @@ CTRL_NAME=ctl CTRL_IP=$CTRL_PREFIX.$HOST_ID.3   # the host's one controller (doc
 # Docker auto-assigns .128-.254 on khaos and controller; pin your own IPs in .3-.127
 [[ $KHAOS_SUBNET != "$EDGE_SUBNET" ]] || die "khaos subnet collides with edge subnet"
 [[ $CONTROLLER_INTERNET =~ ^[01]$ ]] || die "CONTROLLER_INTERNET must be 0 or 1 (got '$CONTROLLER_INTERNET' from $CONF)"
+[[ -z $CONTROLLER_TS_PORT || ( $CONTROLLER_TS_PORT =~ ^[1-9][0-9]{0,4}$ && $CONTROLLER_TS_PORT -le 65535 ) ]] \
+  || die "CONTROLLER_TS_PORT must be a UDP port (1-65535) or empty (got '$CONTROLLER_TS_PORT' from $CONF)"
 [[ $CONTROLLER_TAILSCALE =~ ^[01]$ ]] || die "CONTROLLER_TAILSCALE must be 0 or 1 (got '$CONTROLLER_TAILSCALE' from $CONF)"
 WG_KEY=$STATE_DIR/wg.key
 SYNC_KEY=$STATE_DIR/sync_key
@@ -478,6 +482,11 @@ apply_rules() {
   # ctl's published SSH (CONTROLLER_PUBLISH): only DNAT'ed traffic from outside, never
   # from other bridges. Without a published port no such DNAT exists, so nothing matches.
   add_allow "$F" "tcp:$CTRL_IP:22" ! -i "br-+" -o "$CTRL_BR" -m conntrack --ctstate DNAT
+  # ctl's Tailscale port, published on the host's LAN address (CONTROLLER_TS_PORT,
+  # docs/adr/0009): the same, for tailscaled's UDP port only — the tunnel's port stays closed
+  if [[ -n $CONTROLLER_TS_PORT ]]; then
+    add_allow "$F" "udp:$CTRL_IP:$CONTROLLER_TS_PORT" ! -i "br-+" -o "$CTRL_BR" -m conntrack --ctstate DNAT
+  fi
 
   # across the tunnel
   if wg_enabled; then
@@ -581,7 +590,7 @@ apply_rules() {
 
   # what 'khaos-nodes.sh controller start' checks, to re-apply when CONTROLLER_INTERNET changed
   mkdir -p "$STATE_DIR"
-  echo "CONTROLLER_INTERNET=$CONTROLLER_INTERNET" >"$STATE_DIR/controller.rules"
+  echo "CONTROLLER_INTERNET=$CONTROLLER_INTERNET CONTROLLER_TS_PORT=$CONTROLLER_TS_PORT" >"$STATE_DIR/controller.rules"
   log "rules applied"
 }
 

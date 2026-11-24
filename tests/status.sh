@@ -120,7 +120,7 @@ step "6. controller status: khaos.conf changed — !!; khaos.conf wrong — xx"
 C=$(conf_with 'CONTROLLER_PUBLISH=2222'); tmps+=("$C")
 st_run out rc controller status
 eq "$rc" 0 "exit status (warning only)"
-has "$out" '^  !! settings   khaos.conf \(CONTROLLER_\*, NODE_PROXY, WG_PORT\) or khaos-controller:latest changed since it was made — controller start$'
+has "$out" "^  !! settings   khaos.conf \(CONTROLLER_\*, NODE_PROXY, WG_PORT\), the host's LAN address or khaos-controller:latest changed since it was made — controller start$"
 C=$(conf_with 'CONTROLLER_SUDO=yes'); tmps+=("$C")
 st_run out rc controller status
 eq "$rc" 1 "exit status (bad conf)"

@@ -81,7 +81,8 @@ do the tunnel's packets on their way to `ctl`; TCP over the tunnel is clamped to
   and `wg-crypt-khaos-wg` busy as soon as the tunnel was up). The host drops UDP between
   its `ctl` and the peers' `ctl`s across the tunnel, both ways, ahead of the conntrack
   accepts; `ctl` needs none (SSH, ping, DNS through its own CoreDNS). Tailscale then
-  uses the internet path or DERP.
+  uses the internet path or DERP — for hosts behind the same router usually DERP, which
+  ADR 0009 fixes.
 - A gateway with userspace networking (no `/dev/net/tun`) can't relay; it warns.
 - A host OS running Tailscale itself can take the tunnel's packets past `ctl` (its
   policy routes win); `wg_up` warns, and `peer list` shows `(now …)` when a peer was

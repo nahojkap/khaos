@@ -864,6 +864,23 @@ host's CoreDNS (it forwards the other hosts' zones over the mesh). A gateway can
 carry other hosts' subnets as a fallback, `CONTROLLER_TS_ROUTES="10.21.1.0/24,10.21.2.0/24"`
 (reached over its tunnels).
 
+**Hosts on the same LAN.** Each `ctl` sits behind its host's NAT, so the only local
+address Tailscale knows for it is `10.21.<ID>.3`, which the other hosts can reach only
+through the khaos tunnel (that path is blocked: it would put Tailscale inside itself).
+Two hosts behind the same router then share one public address and talk through a
+Tailscale relay (DERP), unless the router hairpins UDP; most home routers don't, for
+anything but a static port forward. `khaos-nodes.sh controller status` shows it:
+`!! … through Tailscale's relay`. Set `CONTROLLER_TS_PORT=41641` (and
+`CONTROLLER_INTERNET=1`) on those hosts, then `controller start`: the host publishes
+that UDP port on its LAN address (the default route's source, or `CONTROLLER_TS_ADDR`)
+to `ctl`'s tailscaled, which offers `<LAN address>:41641` to the tailnet as a direct
+path ([ADR 0009](docs/adr/0009-ctl-tailscale-port-on-the-lan.md)). Only tailscaled's
+port is let in, and only from outside the host's Docker networks; the tunnel's port stays
+closed. `controller status` then shows `ok lan …` and, once Tailscale switches over,
+`direct to 192.168.x.x:41641`. It also helps a host whose router forwards that UDP port
+from the internet (a hard NAT on the other side). Each host on the same address needs a
+port of its own if the router forwards them.
+
 ## Configuration reference
 
 `khaos.conf` is plain Bash, read by both scripts, and required: it's looked for next to
@@ -885,6 +902,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `CONTROLLER_INTERNET` | `0` | `1` = direct internet for `ctl` (only; `controller start` re-applies the firewall) |
 | `CONTROLLER_TAILSCALE` | `0` | `1` = `ctl` is also this host's Tailscale gateway (needs `CONTROLLER_INTERNET=1` or the proxy). Required on a host with WireGuard peers |
 | `CONTROLLER_TS_ROUTES` / `CONTROLLER_TS_SSH` | — / `0` | gateway: controller subnets to advertise (default: this host's); Tailscale SSH |
+| `CONTROLLER_TS_PORT` / `CONTROLLER_TS_ADDR` | — / the default route's source | gateway: tailscaled's UDP port, published on this host address and offered to the tailnet as a direct path, for hosts on the same LAN ([ADR 0009](docs/adr/0009-ctl-tailscale-port-on-the-lan.md)); needs `CONTROLLER_INTERNET=1`, not `WG_PORT`. Read by both scripts (the firewall lets it in) |
 | `WG_PEERS` | — | peers as `id\|pubkey\|tailnet-ip:port\|synckey` (the peer's `ctl` on the tailnet); prefer `peer add`, which stores them in `/etc/khaos/peers` |
 | `WG_PORT` / `WG_MTU` | `51820` / `1220` | WireGuard port (`ctl` relays it, read by both scripts); MTU of the tunnel and the khaos network (Tailscale's 1280 less 60) |
 | `DNS_DOMAIN` | `khaos.internal` | DNS domain |

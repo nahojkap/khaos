@@ -189,6 +189,11 @@
 #                             else the login URL in 'docker logs ctl'. CONTROLLER_TS_SSH=1:
 #                             Tailscale SSH too. It also carries the host's WireGuard
 #                             tunnel to the other hosts' gateways (udp/WG_PORT, docs/adr/0007).
+#   CONTROLLER_TS_PORT=41641  hosts on the same LAN: tailscaled's UDP port, published on the
+#                             host's LAN address (CONTROLLER_TS_ADDR, default: the default
+#                             route's source) and offered to the tailnet as a direct path,
+#                             instead of a Tailscale relay (docs/adr/0009). Needs
+#                             CONTROLLER_INTERNET=1
 #   CONTROLLER_PUBLISH=2222   its SSH on that host port (a bastion)
 #   CONTROLLER_INTERNET=1     direct internet for it (the firewall follows: 'controller
 #                             apply' runs 'khaos-setup.sh apply' when it changed)
@@ -227,6 +232,8 @@ CONTROLLER_TS_ROUTES=""
 CONTROLLER_TS_SSH=0
 CONTROLLER_INTERNET=0
 CONTROLLER_PUBLISH=""
+CONTROLLER_TS_PORT=""   # ctl's Tailscale port, published on the host's LAN address (docs/adr/0009)
+CONTROLLER_TS_ADDR=""   # that address; empty: the source of the host's default route
 TS_AUTHKEY=""
 NODE_PROXY=""
 EDGE_NET=khaos-edge
@@ -1177,6 +1184,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
 # so the node manager never depends on its (possibly stale) copy of the file.
 
 # controller_check USER SUDO TAILSCALE TS_SSH INTERNET PUBLISH TS_ROUTES PROXY [WG_PORT]
+#                  [TS_PORT TS_ADDR]
 controller_check() {
   [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "CONTROLLER_USER: invalid user name '$1'"
   local v
@@ -1196,10 +1204,35 @@ controller_check() {
   done
   [[ $3 == 0 || $5 == 1 || -n $8 ]] \
     || die "CONTROLLER_TAILSCALE=1 needs internet: CONTROLLER_INTERNET=1, or the edge proxy (NODE_PROXY, set by 'proxy start')"
+  # ctl's Tailscale port on the host's LAN address (docs/adr/0009)
+  local tp=${10:-} ta=${11:-}
+  if [[ -n $tp ]]; then
+    [[ $tp =~ ^[1-9][0-9]{0,4}$ ]] && (( tp <= 65535 )) || die "CONTROLLER_TS_PORT must be a UDP port (1-65535) or empty, got '$tp'"
+    [[ $3 == 1 ]] || die "CONTROLLER_TS_PORT needs CONTROLLER_TAILSCALE=1"
+    [[ $5 == 1 ]] || die "CONTROLLER_TS_PORT needs CONTROLLER_INTERNET=1 (through the proxy, Tailscale has no UDP at all)"
+    [[ $tp != "${9:-51820}" ]] || die "CONTROLLER_TS_PORT can't be WG_PORT ($tp): both are UDP ports on the host"
+  fi
+  if [[ -n $ta ]]; then
+    [[ -n $tp ]] || die "CONTROLLER_TS_ADDR needs CONTROLLER_TS_PORT"
+    valid_lan_addr "$ta" || die "CONTROLLER_TS_ADDR: '$ta' isn't one of the host's LAN (or public) IPv4 addresses — not 127.x, 0.x, 100.64.0.0/10, $KHAOS_PREFIX.x.x or $CTRL_PREFIX.x.x"
+  fi
   # a host with WireGuard peers is a Tailscale gateway too (docs/adr/0006)
   if [[ $3 != 1 && -n $(peer_host_ids | tr -dc 0-9) ]]; then
     die "this host has WireGuard peers, so its controller must be a Tailscale gateway (docs/adr/0006): set CONTROLLER_TAILSCALE=1 in $(conf_shown) (with CONTROLLER_INTERNET=1, or the edge proxy)"
   fi
+}
+
+valid_lan_addr() {   # valid_lan_addr IP — an IPv4 address the other hosts may reach this one at
+  local o1 o2 o3 o4
+  [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  o1=$((10#${BASH_REMATCH[1]})) o2=$((10#${BASH_REMATCH[2]})) o3=$((10#${BASH_REMATCH[3]})) o4=$((10#${BASH_REMATCH[4]}))
+  (( o1 <= 255 && o2 <= 255 && o3 <= 255 && o4 <= 255 && o1 != 0 && o1 != 127 && o1 < 224 )) || return 1
+  (( ! (o1 == 100 && o2 >= 64 && o2 <= 127) )) || return 1          # the tailnet
+  [[ $1 != "$KHAOS_PREFIX".* && $1 != "$CTRL_PREFIX".* && $1 != "${EDGE_SUBNET%.*}".* ]]
+}
+ts_lan_addr() {   # the address CONTROLLER_TS_PORT is published on (host side)
+  if [[ -n $CONTROLLER_TS_ADDR ]]; then echo "$CONTROLLER_TS_ADDR"; return; fi
+  ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1
 }
 
 ctrl_strays() {   # containers on the controller network other than ctl, the manager and CoreDNS
@@ -1212,7 +1245,7 @@ ctrl_strays() {   # containers on the controller network other than ctl, the man
 }
 
 # ctl_config IMAGE-ID IP USER SUDO TS ROUTES TS-SSH TS-DNS HAS-KEY INTERNET PUBLISH PROXY
-# WG-PORT — what the controller is made from (its khaos.ctl-config label): any change
+# WG-PORT TS-PORT TS-ADDR — what the controller is made from (its khaos.ctl-config label): any change
 # recreates it. 'controller status' compares it with khaos.conf's.
 ctl_config() { printf '%s\n' "$@" | sha256sum | cut -c1-16; }
 
@@ -1220,6 +1253,7 @@ controller_start() {   # in the node manager (host caller only)
   # the auth key comes only from nodemgr-run (taken off --ts-authkey), never in an argv
   local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=${KHAOS_TS_AUTHKEY:-}
   local internet=0 publish="" proxy="" image=$CONTROLLER_IMAGE replace=0 from="" wg_port=51820
+  local ts_port="" ts_addr=""
   while (( $# )); do
     case $1 in
       --user)        user=${2:?}; shift 2 ;;
@@ -1229,6 +1263,8 @@ controller_start() {   # in the node manager (host caller only)
       --ts-ssh)      ts_ssh=${2:?}; shift 2 ;;
       --ts-dns)      ts_dns=${2?}; shift 2 ;;
       --wg-port)     wg_port=${2:?}; shift 2 ;;
+      --ts-port)     ts_port=${2?}; shift 2 ;;
+      --ts-addr)     ts_addr=${2?}; shift 2 ;;
       --ts-authkey)  die "--ts-authkey is read by the node manager's gate (nodemgr-run) — run this through khaos-nodes.sh" ;;
       --internet)    internet=${2:?}; shift 2 ;;
       --publish)     publish=${2?}; shift 2 ;;
@@ -1240,7 +1276,9 @@ controller_start() {   # in the node manager (host caller only)
       *)             die "unknown option '$1'" ;;
     esac
   done
-  controller_check "$user" "$sudo" "$ts" "$ts_ssh" "$internet" "$publish" "$ts_routes" "$proxy" "$wg_port"
+  controller_check "$user" "$sudo" "$ts" "$ts_ssh" "$internet" "$publish" "$ts_routes" "$proxy" "$wg_port" \
+    "$ts_port" "$ts_addr"
+  [[ -z $ts_port || -n $ts_addr ]] || die "--ts-port needs --ts-addr (the host's LAN address, found on the host)"
 
   local name=$CTRL ip; ip=$(ctl_ip "$HOST_ID")
   docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
@@ -1264,7 +1302,7 @@ controller_start() {   # in the node manager (host caller only)
   # what the container was made from: any change (or a rebuilt image) recreates it
   local config
   config=$(ctl_config "$(docker image inspect -f '{{.Id}}' "$image")" "$ip" "$user" "$sudo" "$ts" "$ts_routes" \
-             "$ts_ssh" "$ts_dns" "$has_key" "$internet" "$publish" "$proxy" "$wg_port")
+             "$ts_ssh" "$ts_dns" "$has_key" "$internet" "$publish" "$proxy" "$wg_port" "$ts_port" "$ts_addr")
 
   if docker container inspect "$name" >/dev/null 2>&1; then
     [[ $(label "$name" khaos.node) == controller ]] || die "a container named $name exists and isn't the controller — remove it first"
@@ -1311,6 +1349,12 @@ controller_start() {   # in the node manager (host caller only)
                -e TS_MODE=gateway -e "TS_HOSTNAME=$name-h$HOST_ID" -e "TS_SSH=$ts_ssh"
                -e "KHAOS_WG_PORT=$wg_port")   # relayed to the host over the tailnet
     [[ -n $ts_routes ]] && RUN_ARGS+=(-e "TS_ROUTES=$ts_routes")
+    # a direct path for the other hosts' gateways on the same LAN (docs/adr/0009): Docker
+    # forwards the host's ADDR:PORT to tailscaled's port, and tailscaled offers it
+    if [[ -n $ts_port ]]; then
+      RUN_ARGS+=(-p "$ts_addr:$ts_port:$ts_port/udp"
+                 -e "TS_PORT=$ts_port" -e "TS_LAN_ENDPOINT=$ts_addr:$ts_port")
+    fi
     [[ $has_key == 1 ]] && RUN_ARGS+=(-v "$keyfile:/run/secrets/ts-authkey:ro" -e TS_AUTHKEY_FILE=/run/secrets/ts-authkey)
   fi
 
@@ -1849,6 +1893,21 @@ ts_report() {
   done <<<"$gws"
 }
 
+st_lan() {   # ctl's Tailscale port on the host's LAN address, as it was started (docs/adr/0009)
+  local ep pub
+  ep=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CTRL" | sed -n 's/^TS_LAN_ENDPOINT=//p')
+  [[ -n $ep ]] || return 0
+  pub=$(docker port "$CTRL" "${ep##*:}/udp" 2>/dev/null | head -n1)
+  if [[ $pub != "$ep" ]]; then
+    st bad lan "$ep isn't forwarded to it (Docker publishes: ${pub:-nothing}) — controller start"
+  elif ! iptables -S KHAOS-FWD 2>/dev/null | awk -v d="-d $(ctl_ip "$HOST_ID")/32 " -v p="--dport ${ep##*:} " \
+         'index($0, d) && index($0, "-p udp ") && index($0, p) && index($0, "DNAT") && / -j ACCEPT$/ {f=1} END {exit !f}'; then
+    st bad lan "the firewall doesn't let $ep in — khaos-setup.sh apply"
+  else
+    st ok lan "offers $ep to the tailnet: a direct path for gateways on the same LAN"
+  fi
+}
+
 controller_status() {   # on the host
   (( $# == 0 )) || die "usage: $0 controller status"
   ST_BAD=0
@@ -1860,9 +1919,11 @@ controller_status() {   # on the host
   local up=0; if st_container "$CTRL"; then up=1; fi
   # settings: what 'controller start' would make of khaos.conf now (as controller_host
   # and controller_start do), against what it was made from
-  local out img ts=$CONTROLLER_TAILSCALE proxy=$NODE_PROXY has_key=0
+  local out img ts=$CONTROLLER_TAILSCALE proxy=$NODE_PROXY has_key=0 ts_addr=""
+  [[ -z $CONTROLLER_TS_PORT ]] || ts_addr=$(ts_lan_addr)
   if ! out=$(controller_check "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$CONTROLLER_TAILSCALE" "$CONTROLLER_TS_SSH" \
-               "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY" "$WG_PORT" 2>&1); then
+               "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY" "$WG_PORT" \
+               "$CONTROLLER_TS_PORT" "$ts_addr" 2>&1); then
     st bad settings "khaos.conf: ${out#*$'\e[0m' }"
   elif ! img=$(docker image inspect -f '{{.Id}}' "$CONTROLLER_IMAGE" 2>/dev/null); then
     st warn settings "$CONTROLLER_IMAGE isn't on this host — 'controller start' needs it"
@@ -1871,10 +1932,10 @@ controller_status() {   # on the host
     [[ $ts != 1 || ! ( -f $NODES_DIR/$CTRL/ts-authkey || -n $TS_AUTHKEY ) ]] || has_key=1
     if [[ $(ctl_config "$img" "$(ctl_ip "$HOST_ID")" "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$ts" \
               "$CONTROLLER_TS_ROUTES" "$CONTROLLER_TS_SSH" "$TS_GATEWAY_DNS" "$has_key" "$CONTROLLER_INTERNET" \
-              "$CONTROLLER_PUBLISH" "$proxy" "$WG_PORT") == "$(label "$CTRL" khaos.ctl-config)" ]]; then
+              "$CONTROLLER_PUBLISH" "$proxy" "$WG_PORT" "$CONTROLLER_TS_PORT" "$ts_addr") == "$(label "$CTRL" khaos.ctl-config)" ]]; then
       st ok settings "as in khaos.conf, on the current $CONTROLLER_IMAGE"
     else
-      st warn settings "khaos.conf (CONTROLLER_*, NODE_PROXY, WG_PORT) or $CONTROLLER_IMAGE changed since it was made — controller start"
+      st warn settings "khaos.conf (CONTROLLER_*, NODE_PROXY, WG_PORT), the host's LAN address or $CONTROLLER_IMAGE changed since it was made — controller start"
     fi
   fi
   local user pub n; user=$(label "$CTRL" khaos.ssh-user)
@@ -1891,6 +1952,7 @@ controller_status() {   # on the host
   else
     ts_report < <(docker exec "$CTRL" tailscale status --json 2>/dev/null \
                     | docker exec -i "$CTRL" jq -r "$TS_JQ" 2>/dev/null || true)
+    st_lan
     [[ -n $peers ]] || return "$ST_BAD"
     # the tunnel to the other hosts runs through it (docs/adr/0007)
     if docker exec "$CTRL" iptables -t nat -S KHAOS-TS-PRE 2>/dev/null \
@@ -2624,8 +2686,9 @@ proxy_conf() {   # proxy_conf PROXY-START-ARGS... — before the proxy starts
   conf_apply
 }
 
-controller_rules() {   # the firewall follows CONTROLLER_INTERNET: re-apply it when it changed
-  local stamp=$STATE_DIR/controller.rules want="CONTROLLER_INTERNET=$CONTROLLER_INTERNET"
+controller_rules() {   # the firewall follows CONTROLLER_INTERNET / _TS_PORT: re-apply it when they changed
+  local stamp=$STATE_DIR/controller.rules
+  local want="CONTROLLER_INTERNET=$CONTROLLER_INTERNET CONTROLLER_TS_PORT=$CONTROLLER_TS_PORT"
   if [[ -f $stamp && $(<"$stamp") == "$want" ]]; then return 0; fi
   log "the firewall isn't set up for $want yet — applying it"
   APPLY_NEEDED=1; conf_apply
@@ -2649,12 +2712,25 @@ controller_host() {
         esac
       done
       [[ -n $ts_key || $CONTROLLER_TAILSCALE != 1 ]] || ts_key=$TS_AUTHKEY
+      local ts_addr=""
+      if [[ -n $CONTROLLER_TS_PORT ]]; then
+        ts_addr=$(ts_lan_addr)
+        [[ -n $ts_addr ]] || die "CONTROLLER_TS_PORT: this host has no default route to take its LAN address from — set CONTROLLER_TS_ADDR in $CONF"
+      fi
       controller_check "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$CONTROLLER_TAILSCALE" "$CONTROLLER_TS_SSH" \
-        "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY" "$WG_PORT"
+        "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY" "$WG_PORT" \
+        "$CONTROLLER_TS_PORT" "$ts_addr"
+      if [[ -n $ts_addr && -z $CONTROLLER_TS_ADDR ]] && ! valid_lan_addr "$ts_addr"; then
+        die "CONTROLLER_TS_PORT: the default route's address, $ts_addr, isn't one the other hosts can reach — set CONTROLLER_TS_ADDR in $CONF"
+      fi
+      if [[ -n $ts_addr ]] && ! ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$ts_addr"; then
+        die "CONTROLLER_TS_ADDR: $ts_addr isn't an address of this host"
+      fi
       controller_rules
       local a=(controller start --user "$CONTROLLER_USER" --sudo "$CONTROLLER_SUDO"
                --tailscale "$CONTROLLER_TAILSCALE" --ts-routes "$CONTROLLER_TS_ROUTES"
                --ts-ssh "$CONTROLLER_TS_SSH" --ts-dns "$TS_GATEWAY_DNS" --wg-port "$WG_PORT"
+               --ts-port "$CONTROLLER_TS_PORT" --ts-addr "$ts_addr"
                --internet "$CONTROLLER_INTERNET" --publish "$CONTROLLER_PUBLISH"
                --proxy "$NODE_PROXY" --image "$CONTROLLER_IMAGE")
       [[ -z $ts_key ]] || a+=(--ts-authkey "$ts_key")

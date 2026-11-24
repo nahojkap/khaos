@@ -10,7 +10,7 @@ KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id
 
 SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-agents.sh \
               images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh
+              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
 .PHONY: help lint images up test demo demo-volumes demo-agents down clean
@@ -99,7 +99,7 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	@echo "--- CONTROLLER_INTERNET=1: the firewall is re-applied; ctl gets out, the node manager doesn't"
 	t=$$(mktemp); { cat $(CONF); echo 'CONTROLLER_INTERNET=1'; } >$$t; \
 	  out=$$(sudo env CONF=$$t ./khaos-nodes.sh controller start 2>&1); rc=$$?; rm -f $$t; echo "$$out"; \
-	  [ $$rc = 0 ] && echo "$$out" | grep -q "isn't set up for CONTROLLER_INTERNET=1 yet"
+	  [ $$rc = 0 ] && echo "$$out" | grep -q "isn't set up for CONTROLLER_INTERNET=1 "
 	docker exec ctl timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
 	! docker exec nodemgr timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
 	@echo "--- back to the plain controller (no published port, no Tailscale, no internet)"
@@ -259,6 +259,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	tests/wg-relay.sh
 	@echo "--- controller status, manager status, node status (tests/status.sh)"
 	KEY=$(KEY) tests/status.sh
+	@echo "--- ctl's Tailscale port on the host's LAN address (tests/ts-lan.sh)"
+	KEY=$(KEY) tests/ts-lan.sh
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"

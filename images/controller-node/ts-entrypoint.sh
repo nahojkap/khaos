@@ -26,6 +26,11 @@
 #                      A gateway needs kernel networking to carry the host's WireGuard
 #                      tunnel (khaos-ts-nat, docs/adr/0007)
 #   KHAOS_WG_PORT      gateway: the host's WireGuard port (51820), relayed over the tailnet
+#   TS_PORT            gateway: tailscaled's UDP port (default: any), which the host
+#                      publishes on its LAN address (CONTROLLER_TS_PORT, docs/adr/0009)
+#   TS_LAN_ENDPOINT    gateway: that LAN ADDR:PORT, offered to the tailnet as a direct path
+#                      (tailscaled's TS_DEBUG_PRETENDPOINT): the other hosts' gateways on the
+#                      same LAN reach this one there, not through the router or a DERP relay
 #   TS_EXTRA_ARGS      extra 'tailscale up' flags, e.g. "--advertise-tags=tag:khaos-gw"
 #   HTTPS_PROXY        if set, Tailscale reaches its servers through it (relayed via DERP)
 set -euo pipefail
@@ -72,6 +77,19 @@ if [[ $userspace == auto ]]; then
   if [[ -c /dev/net/tun ]]; then userspace=0; else userspace=1; fi
 fi
 targs=(--state="$STATE/tailscaled.state" --statedir="$STATE" --socket="$SOCK")
+tenv=()   # tailscaled's environment
+if [[ $MODE == gateway && -n ${TS_PORT:-} ]]; then
+  [[ $TS_PORT =~ ^[1-9][0-9]{0,4}$ ]] && (( TS_PORT <= 65535 )) || die "TS_PORT must be 1-65535"
+  targs+=(--port="$TS_PORT")
+  if [[ -n ${TS_LAN_ENDPOINT:-} ]]; then
+    [[ $TS_LAN_ENDPOINT =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:${TS_PORT}$ ]] \
+      || die "TS_LAN_ENDPOINT must be IPv4:$TS_PORT (TS_PORT), got '$TS_LAN_ENDPOINT'"
+    tenv+=("TS_DEBUG_PRETENDPOINT=$TS_LAN_ENDPOINT")
+    log "offering $TS_LAN_ENDPOINT (the host's LAN address) as a direct path"
+  fi
+elif [[ -n ${TS_LAN_ENDPOINT:-} ]]; then
+  die "TS_LAN_ENDPOINT needs TS_MODE=gateway and TS_PORT"
+fi
 if [[ $userspace == 1 ]]; then
   targs+=(--tun=userspace-networking)
   log "userspace networking (no /dev/net/tun)"
@@ -123,7 +141,7 @@ up_args+=("${extra[@]}")
 
 # --- tailscaled, restarted if it exits
 ( while true; do
-    tailscaled "${targs[@]}" --verbose=0 || true
+    env "${tenv[@]}" tailscaled "${targs[@]}" --verbose=0 || true
     warn "tailscaled exited — restarting in 2s"; sleep 2
   done ) &
 

@@ -15,6 +15,8 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   the host's WireGuard UDP port (`khaos-ts-nat`: masquerade out, DNAT in, the peer's
   address kept) and does the remote clients' SNAT itself (`--snat-subnet-routes=false`).
   The host's WireGuard port accepts only its peers' gateways, from the controller bridge.
+  The only port published to `ctl` from outside besides SSH is tailscaled's own UDP port
+  (`CONTROLLER_TS_PORT`, on the host's LAN address; docs/adr/0009) — never the tunnel's.
 - Controller → khaos is governed by `CTRL_TO_KHAOS` only, and only from `ctl`'s address;
   remote access hops through a host's `ctl`.
 - Nothing remote may manage the controller or the node manager — only khaos nodes
