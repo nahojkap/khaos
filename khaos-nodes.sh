@@ -173,7 +173,8 @@
 #                             internet: CONTROLLER_INTERNET=1 (direct), else NODE_PROXY
 #                             (slower). Auth key: --ts-authkey(-file), else TS_AUTHKEY,
 #                             else the login URL in 'docker logs ctl'. CONTROLLER_TS_SSH=1:
-#                             Tailscale SSH too.
+#                             Tailscale SSH too. It also carries the host's WireGuard
+#                             tunnel to the other hosts' gateways (udp/WG_PORT, docs/adr/0007).
 #   CONTROLLER_PUBLISH=2222   its SSH on that host port (a bastion)
 #   CONTROLLER_INTERNET=1     direct internet for it (the firewall follows: 'controller
 #                             apply' runs 'khaos-setup.sh apply' when it changed)
@@ -223,6 +224,7 @@ PROXY_MODE=allowlist # or open (any public destination; private ranges always bl
 TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"   # external resolvers for a Tailscale gateway with direct internet
 SYNC_INTERVAL=30     # seconds between proxy-domain syncs (node manager)
 WG_PEERS=()
+WG_PORT=51820        # the host's WireGuard port: ctl, as a gateway, relays it (docs/adr/0007)
 KHAOS_TO_EDGE=() CTRL_TO_EDGE=()   # read to keep khaos.conf in line
 MOUNT_ROOTS=()       # host folders allowed for --mount (docs/adr/0004); empty = off
 TMPFS_MAX=1g         # largest --tmpfs SIZE
@@ -1160,7 +1162,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
 # khaos-nodes.sh reads CONTROLLER_* from khaos.conf and passes every setting explicitly,
 # so the node manager never depends on its (possibly stale) copy of the file.
 
-# controller_check USER SUDO TAILSCALE TS_SSH INTERNET PUBLISH TS_ROUTES PROXY
+# controller_check USER SUDO TAILSCALE TS_SSH INTERNET PUBLISH TS_ROUTES PROXY [WG_PORT]
 controller_check() {
   [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "CONTROLLER_USER: invalid user name '$1'"
   local v
@@ -1172,6 +1174,7 @@ controller_check() {
       || die "CONTROLLER_PUBLISH must be a host port (1-65535) or empty, got '$6'"
   fi
   [[ $3 == 1 || ( -z $7 && $4 == 0 ) ]] || die "CONTROLLER_TS_ROUTES / CONTROLLER_TS_SSH need CONTROLLER_TAILSCALE=1"
+  [[ ${9:-51820} =~ ^[1-9][0-9]{0,4}$ ]] && (( ${9:-51820} <= 65535 )) || die "WG_PORT must be 1-65535, got '${9:-}'"
   local r
   for r in ${7//,/ }; do
     [[ $r =~ ^${CTRL_PREFIX//./\\.}\.[0-9]+\.[0-9]+/([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 16 )) \
@@ -1197,7 +1200,7 @@ ctrl_strays() {   # containers on the controller network other than ctl, the man
 controller_start() {   # in the node manager (host caller only)
   # the auth key comes only from nodemgr-run (taken off --ts-authkey), never in an argv
   local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=${KHAOS_TS_AUTHKEY:-}
-  local internet=0 publish="" proxy="" image=$CONTROLLER_IMAGE replace=0 from=""
+  local internet=0 publish="" proxy="" image=$CONTROLLER_IMAGE replace=0 from="" wg_port=51820
   while (( $# )); do
     case $1 in
       --user)        user=${2:?}; shift 2 ;;
@@ -1206,6 +1209,7 @@ controller_start() {   # in the node manager (host caller only)
       --ts-routes)   ts_routes=${2?}; shift 2 ;;
       --ts-ssh)      ts_ssh=${2:?}; shift 2 ;;
       --ts-dns)      ts_dns=${2?}; shift 2 ;;
+      --wg-port)     wg_port=${2:?}; shift 2 ;;
       --ts-authkey)  die "--ts-authkey is read by the node manager's gate (nodemgr-run) — run this through khaos-nodes.sh" ;;
       --internet)    internet=${2:?}; shift 2 ;;
       --publish)     publish=${2?}; shift 2 ;;
@@ -1217,7 +1221,7 @@ controller_start() {   # in the node manager (host caller only)
       *)             die "unknown option '$1'" ;;
     esac
   done
-  controller_check "$user" "$sudo" "$ts" "$ts_ssh" "$internet" "$publish" "$ts_routes" "$proxy"
+  controller_check "$user" "$sudo" "$ts" "$ts_ssh" "$internet" "$publish" "$ts_routes" "$proxy" "$wg_port"
 
   local name=$CTRL ip; ip=$(ctl_ip "$HOST_ID")
   docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
@@ -1241,7 +1245,7 @@ controller_start() {   # in the node manager (host caller only)
   # what the container was made from: any change (or a rebuilt image) recreates it
   local config
   config=$(printf '%s\n' "$(docker image inspect -f '{{.Id}}' "$image")" "$ip" "$user" "$sudo" "$ts" "$ts_routes" \
-             "$ts_ssh" "$ts_dns" "$has_key" "$internet" "$publish" "$proxy" | sha256sum | cut -c1-16)
+             "$ts_ssh" "$ts_dns" "$has_key" "$internet" "$publish" "$proxy" "$wg_port" | sha256sum | cut -c1-16)
 
   if docker container inspect "$name" >/dev/null 2>&1; then
     [[ $(label "$name" khaos.node) == controller ]] || die "a container named $name exists and isn't the controller — remove it first"
@@ -1285,7 +1289,8 @@ controller_start() {   # in the node manager (host caller only)
                -v "$tsdir:/var/lib/tailscale"
                --label khaos.tailscale=1
                -e "KHAOS_PREFIX=$KHAOS_PREFIX" -e "CTRL_PREFIX=$CTRL_PREFIX"
-               -e TS_MODE=gateway -e "TS_HOSTNAME=$name-h$HOST_ID" -e "TS_SSH=$ts_ssh")
+               -e TS_MODE=gateway -e "TS_HOSTNAME=$name-h$HOST_ID" -e "TS_SSH=$ts_ssh"
+               -e "KHAOS_WG_PORT=$wg_port")   # relayed to the host over the tailnet
     [[ -n $ts_routes ]] && RUN_ARGS+=(-e "TS_ROUTES=$ts_routes")
     [[ $has_key == 1 ]] && RUN_ARGS+=(-v "$keyfile:/run/secrets/ts-authkey:ro" -e TS_AUTHKEY_FILE=/run/secrets/ts-authkey)
   fi
@@ -2402,11 +2407,11 @@ controller_host() {
       done
       [[ -n $ts_key || $CONTROLLER_TAILSCALE != 1 ]] || ts_key=$TS_AUTHKEY
       controller_check "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$CONTROLLER_TAILSCALE" "$CONTROLLER_TS_SSH" \
-        "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY"
+        "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY" "$WG_PORT"
       controller_rules
       local a=(controller start --user "$CONTROLLER_USER" --sudo "$CONTROLLER_SUDO"
                --tailscale "$CONTROLLER_TAILSCALE" --ts-routes "$CONTROLLER_TS_ROUTES"
-               --ts-ssh "$CONTROLLER_TS_SSH" --ts-dns "$TS_GATEWAY_DNS"
+               --ts-ssh "$CONTROLLER_TS_SSH" --ts-dns "$TS_GATEWAY_DNS" --wg-port "$WG_PORT"
                --internet "$CONTROLLER_INTERNET" --publish "$CONTROLLER_PUBLISH"
                --proxy "$NODE_PROXY" --image "$CONTROLLER_IMAGE")
       [[ -z $ts_key ]] || a+=(--ts-authkey "$ts_key")

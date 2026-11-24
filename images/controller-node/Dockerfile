@@ -43,8 +43,9 @@ RUN apt-get update \
 
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
 COPY images/controller-node/ts-entrypoint.sh /usr/local/bin/ts-entrypoint.sh
+COPY images/controller-node/ts-nat.sh /usr/local/bin/khaos-ts-nat
 COPY khaos-nodes.sh /opt/khaos/khaos-nodes.sh
-RUN chmod 755 /usr/local/bin/ts-entrypoint.sh /opt/khaos/khaos-nodes.sh \
+RUN chmod 755 /usr/local/bin/ts-entrypoint.sh /usr/local/bin/khaos-ts-nat /opt/khaos/khaos-nodes.sh \
  && ln -s /opt/khaos/khaos-nodes.sh /usr/local/bin/khaos-nodes
 
 ENV TS_MODE=off \

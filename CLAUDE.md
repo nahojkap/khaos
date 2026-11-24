@@ -10,6 +10,11 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   on Tailscale. Only a host's `ctl` (or an off-host remote client) runs Tailscale; a
   gateway refuses to start on khaos. A host with WireGuard peers must have `ctl` as its
   Tailscale gateway (docs/adr/0006: peer add/up/apply and controller start refuse).
+- The WireGuard tunnel between hosts runs over the tailnet (docs/adr/0007): a peer's
+  endpoint is its `ctl`'s 100.x address, routed via the local `ctl`, which relays only
+  the host's WireGuard UDP port (`khaos-ts-nat`: masquerade out, DNAT in, the peer's
+  address kept) and does the remote clients' SNAT itself (`--snat-subnet-routes=false`).
+  The host's WireGuard port accepts only its peers' gateways, from the controller bridge.
 - Controller → khaos is governed by `CTRL_TO_KHAOS` only, and only from `ctl`'s address;
   remote access hops through a host's `ctl`.
 - Nothing remote may manage the controller or the node manager — only khaos nodes

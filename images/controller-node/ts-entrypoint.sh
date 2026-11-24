@@ -22,7 +22,10 @@
 #                      (default: this host's, from KHAOS_HOST). Must be inside CTRL_PREFIX.
 #   KHAOS_HOST, KHAOS_PREFIX (10.20), CTRL_PREFIX (10.21)
 #   TS_SSH             1 = also enable Tailscale SSH (tailnet ACLs instead of SSH keys)
-#   TS_USERSPACE       auto (default: kernel networking if /dev/net/tun exists), 1, 0
+#   TS_USERSPACE       auto (default: kernel networking if /dev/net/tun exists), 1, 0.
+#                      A gateway needs kernel networking to carry the host's WireGuard
+#                      tunnel (khaos-ts-nat, docs/adr/0007)
+#   KHAOS_WG_PORT      gateway: the host's WireGuard port (51820), relayed over the tailnet
 #   TS_EXTRA_ARGS      extra 'tailscale up' flags, e.g. "--advertise-tags=tag:khaos-gw"
 #   HTTPS_PROXY        if set, Tailscale reaches its servers through it (relayed via DERP)
 set -euo pipefail
@@ -102,6 +105,12 @@ if [[ $MODE == gateway ]]; then
     iptables -t raw -A KHAOS-TS -j DROP
     iptables -t raw -C PREROUTING -i tailscale0 -j KHAOS-TS 2>/dev/null \
       || iptables -t raw -A PREROUTING -i tailscale0 -j KHAOS-TS
+    # the host's WireGuard tunnel over the tailnet, and the remote clients' SNAT
+    # (Tailscale's own would also rewrite the tunnel's packets: off)
+    /usr/local/bin/khaos-ts-nat
+    up_args+=(--snat-subnet-routes=false)
+  else
+    warn "userspace networking: this gateway can't carry the host's WireGuard tunnel (needs /dev/net/tun)"
   fi
 else
   up_args+=(--advertise-routes=

@@ -13,6 +13,8 @@ Every host gets three Docker networks:
 | **controller** (`khaos-controller`) | `10.21.<HOST_ID>.0/24` | Management: exactly one **controller**, `ctl` at `.3`, plus the node manager (`.4`) and CoreDNS (`.2`). Only `ctl` reaches khaos (SSH and ping by default) on every host. Nothing can connect in |
 
 Hosts are joined by **WireGuard**, so khaos and controller networks span every host.
+The tunnel runs over **Tailscale**, relayed by each host's `ctl`, so hosts need no open
+ports, port forwards or public addresses.
 Each host runs **CoreDNS**, so containers have stable names on all hosts. **Tailscale**
 links remote clients in, at the controller layer only (a host's `ctl` can be its
 gateway); khaos is never on the tailnet. An **edge proxy** (Squid) on each host is khaos's only way out. It allows listed
@@ -68,7 +70,7 @@ flowchart TB
 
     subgraph host["Host — HOST_ID 1"]
         fw{{"iptables<br/>KHAOS-FWD · KHAOS-IN · KHAOS-NAT"}}
-        wg["khaos-wg<br/>WireGuard udp/51820"]
+        wg["khaos-wg<br/>WireGuard udp/51820<br/>(over the tailnet, via ctl)"]
 
         subgraph edge["edge — 10.20.0.0/24"]
             proxy["edge-proxy .10<br/>Squid :3128"]
@@ -96,6 +98,7 @@ flowchart TB
     khaos <-- "khaos ↔ khaos" --> wg
     ctrl <-- "controller ↔ controller" --> wg
     ctl <-- "controller subnet only" --> tailnet
+    wg <-. "the tunnel's UDP,<br/>relayed by ctl" .-> ctl
 ```
 
 - **edge** is an ordinary Docker bridge with NAT. It's local to each host, so
@@ -127,9 +130,9 @@ flowchart LR
         c3["controller 10.21.3.0/24"]
     end
 
-    H1 <== "WireGuard" ==> H2
-    H2 <== "WireGuard" ==> H3
-    H1 <== "WireGuard" ==> H3
+    H1 <== "WireGuard (over the tailnet)" ==> H2
+    H2 <== "WireGuard (over the tailnet)" ==> H3
+    H1 <== "WireGuard (over the tailnet)" ==> H3
 
     subgraph TN["Tailnet"]
         laptop["remote client<br/>(laptop or remote-client container)"]
@@ -146,10 +149,20 @@ flowchart LR
 - **Every host with peers is a Tailscale gateway** (`CONTROLLER_TAILSCALE=1`,
   [ADR 0006](docs/adr/0006-every-peered-host-is-a-gateway.md)): remote clients reach each
   host's controller subnet directly. Between hosts, WireGuard is still the only path.
+- **The tunnel runs over the tailnet**
+  ([ADR 0007](docs/adr/0007-wireguard-over-the-tailnet.md)). A peer's endpoint is its
+  `ctl`'s tailnet address (`100.x`). The host routes it through its own `ctl`, which
+  masquerades the tunnel's UDP as itself and forwards what arrives on its own `100.x`
+  port 51820 to the host. Tailscale does the NAT traversal (or relays through DERP), so
+  no host needs an inbound port. The host's UDP 51820 accepts only its peers' gateways,
+  through `ctl`, and is closed to everything else. Khaos traffic stays inside WireGuard:
+  the tailnet only carries its encrypted packets between gateways, and khaos is still
+  never advertised.
 - Only khaos and controller traffic crosses the tunnel. Edge traffic, host services and
   anything else are dropped at both ends.
-- The khaos and controller networks use an MTU of 1420, which leaves room for
-  WireGuard's overhead.
+- MTU: the tunnel and the khaos network use 1220, which is Tailscale's 1280 less
+  WireGuard's 60 bytes, so nothing is fragmented. The controller network keeps Docker's
+  MTU, so `ctl`'s own Tailscale packets fit; TCP across the tunnel is clamped to 1220.
 
 ### Traffic policy
 
@@ -405,10 +418,13 @@ through another host's `ctl` (see also
 ├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
 ├── docs/adr/                 architecture decisions (0003: one controller per host, 0004: volumes,
-│                             0005: agent credentials, 0006: every peered host a gateway)
+│                             0005: agent credentials, 0006: every peered host a gateway,
+│                             0007: the tunnel over the tailnet)
 ├── docs/specs/               implementation specs (node-volumes.md, agent-credentials.md)
 ├── tests/                    sandbox tests, part of make demo: volumes.sh (volumes, tmpfs, host
-│                             folders), agents.sh (tags, agent credentials), lib.sh (helpers)
+│                             folders), agents.sh (tags, agent credentials), ts-authkey.sh,
+│                             gateway.sh, wg-relay.sh (the tunnel through stand-in gateways),
+│                             lib.sh (helpers)
 ├── images/                   Docker images (build them with `make images`)
 │   ├── khaos-node/           node image: Debian + sshd (key-only) + login user + hc (herdr-core)
 │   │                         + claude, copilot, codex, gemini (+ Node.js); its 'base' stage
@@ -422,6 +438,7 @@ through another host's `ctl` (see also
 │   ├── controller-node/      khaos-controller image: khaos-base + khaos-nodes + Tailscale
 │   │   ├── Dockerfile
 │   │   ├── ts-entrypoint.sh  TS_MODE=off | gateway | remote
+│   │   ├── ts-nat.sh         khaos-ts-nat: a gateway relays the host's WireGuard port, SNATs clients
 │   │   └── remote-client.compose.yaml   a remote client (TS_MODE=remote), off-host
 │   ├── edge-proxy/           khaos-proxy image: Squid on edge, khaos's only way out
 │   │   ├── Dockerfile
@@ -445,9 +462,12 @@ through another host's `ctl` (see also
   BuildKit (the Dockerfiles use no BuildKit-only syntax). Docker must use its default **iptables** firewall backend,
   not the experimental nftables one. `khaos-setup.sh` uses Docker's `DOCKER-USER` chain.
 - Bash 4.4 or newer, `iproute2`, and `iptables`.
-- For several hosts: a kernel with WireGuard (5.6 or newer) and UDP 51820 open between
-  the hosts. `wireguard-tools` is optional: without it, `khaos-setup.sh` runs `wg` from
-  the `khaos-wg` image (`make images`), and makes keys with `openssl`. At least one side of each pair must be reachable.
+- For several hosts: a kernel with WireGuard (5.6 or newer), `/dev/net/tun`, and a
+  Tailscale account. Each host's `ctl` is its Tailscale gateway and carries the tunnel,
+  so no ports need opening and hosts may sit behind NAT. The host OS doesn't run
+  Tailscale: if it does, its routes can take the tunnel's packets past `ctl`.
+  `wireguard-tools` is optional: without it, `khaos-setup.sh` runs `wg` from the
+  `khaos-wg` image (`make images`), and makes keys with `openssl`.
 - For remote clients: a Tailscale account.
 - IPv4 only.
 
@@ -491,16 +511,18 @@ sudo ./khaos-nodes.sh node add web --ip 10.20.1.20 --key-file ~/.ssh/id_ed25519.
 On the new host, copy the repository and `khaos.conf` (with `HOST_ID=` empty — `up` asks for a new one), build the
 images (including `khaos-wg`, unless `wireguard-tools` is installed). A host with peers
 must be a Tailscale gateway ([ADR 0006](docs/adr/0006-every-peered-host-is-a-gateway.md)):
-on every host, first set `CONTROLLER_TAILSCALE=1` (and `CONTROLLER_INTERNET=1`) and run
-`controller start` ([Setting up Tailscale](#setting-up-tailscale)); `peer add`, `up` and
-`apply` refuse otherwise. Then exchange keys:
+on every host, first set `CONTROLLER_TAILSCALE=1` (and `CONTROLLER_INTERNET=1`), run
+`controller start` and log `ctl` in ([Setting up Tailscale](#setting-up-tailscale));
+`peer add`, `up` and `apply` refuse otherwise. The tunnel runs over the tailnet between
+the gateways ([ADR 0007](docs/adr/0007-wireguard-over-the-tailnet.md)), so `wg-keys`
+puts `ctl`'s tailnet address in the line, and needs `ctl` logged in. Then exchange keys:
 
 ```mermaid
 sequenceDiagram
     participant H2 as new host 2
     participant H1 as host 1
     H2->>H2: khaos-setup.sh wg-keys
-    Note over H2: prints: peer add '2|<wg key>|host2:51820|<sync key>'
+    Note over H2: prints: peer add '2|<wg key>|<ctl's 100.x>:51820|<sync key>'
     H2->>H1: run that line on host 1
     H1->>H1: khaos-setup.sh peer add '2|…' (applies immediately)
     Note over H1: prints host 1's own line
@@ -509,9 +531,13 @@ sequenceDiagram
     H1-->H2: tunnel up — check with: khaos-setup.sh peer list / test
 ```
 
-- For a host **behind NAT**, leave its endpoint empty on the other hosts' side:
-  `peer add 3 <pubkey>`. It connects out to them, and a keepalive holds the connection
-  open.
+- Hosts **behind NAT** need nothing special: Tailscale finds a path between the
+  gateways, or relays through DERP. The tailnet's ACLs must let the gateways reach each
+  other on UDP 51820 (the default policy allows everything).
+- If a gateway's tailnet address changes (its machine was deleted and logged in again),
+  run `wg-keys` there and `peer add` the new line on the other hosts.
+- `peer list` shows each peer's gateway address. `(now …)` after it means WireGuard
+  heard from that peer at another address, i.e. its packets bypassed the gateways.
 - The fourth field of the line is the host's **sync key**, used for syncing proxy
   domains. `peer list` shows `SYNC yes/no` for each peer. For a peer added from an older
   line without it, run `wg-keys` on that host again and `peer add` the new line; that
@@ -828,7 +854,11 @@ sudo ./khaos-nodes.sh agent login claude --to 2,3   # ...or right after signing 
    (not on a khaos host).
 
 A host with WireGuard peers must be a gateway, so with several hosts every host's
-`ctl` advertises its own subnet: approve each route. Split DNS can point at any one
+`ctl` advertises its own subnet: approve each route. The gateways also carry the hosts'
+WireGuard tunnel between them ([ADR 0007](docs/adr/0007-wireguard-over-the-tailnet.md)):
+if your ACLs aren't "allow all", let them reach each other on UDP 51820 (for example,
+log them in with a tagged auth key, `tag:khaos-gw`, and allow `tag:khaos-gw` →
+`tag:khaos-gw:51820`). Split DNS can point at any one
 host's CoreDNS (it forwards the other hosts' zones over the mesh). A gateway can also
 carry other hosts' subnets as a fallback, `CONTROLLER_TS_ROUTES="10.21.1.0/24,10.21.2.0/24"`
 (reached over its tunnels).
@@ -854,8 +884,8 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `CONTROLLER_INTERNET` | `0` | `1` = direct internet for `ctl` (only; `controller start` re-applies the firewall) |
 | `CONTROLLER_TAILSCALE` | `0` | `1` = `ctl` is also this host's Tailscale gateway (needs `CONTROLLER_INTERNET=1` or the proxy). Required on a host with WireGuard peers |
 | `CONTROLLER_TS_ROUTES` / `CONTROLLER_TS_SSH` | — / `0` | gateway: controller subnets to advertise (default: this host's); Tailscale SSH |
-| `WG_PEERS` | — | peers as `id\|pubkey\|host:port`; prefer `peer add`, which stores them in `/etc/khaos/peers` |
-| `WG_PORT` / `WG_MTU` | `51820` / `1420` | WireGuard port; MTU of the khaos and controller networks |
+| `WG_PEERS` | — | peers as `id\|pubkey\|tailnet-ip:port\|synckey` (the peer's `ctl` on the tailnet); prefer `peer add`, which stores them in `/etc/khaos/peers` |
+| `WG_PORT` / `WG_MTU` | `51820` / `1220` | WireGuard port (`ctl` relays it, read by both scripts); MTU of the tunnel and the khaos network (Tailscale's 1280 less 60) |
 | `DNS_DOMAIN` | `khaos.internal` | DNS domain |
 | `LOG_DROPS` | `1` | log dropped packets (`journalctl -k \| grep khaos-drop`) |
 | `STATE_DIR` | `/etc/khaos` | keys, peers, DNS files, node data |
@@ -876,7 +906,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 |---|---|
 | `up` / `apply` / `down` | create / re-apply / remove networks, WireGuard, rules, CoreDNS |
 | `wg-keys` | create this host's key; print the `peer add` line for other hosts |
-| `peer add LINE` · `peer add ID KEY [HOST:PORT]` · `peer remove ID` · `peer list` | manage WireGuard peers |
+| `peer add LINE` · `peer add ID KEY TAILNET-IP:PORT [SYNCKEY]` · `peer remove ID` · `peer list` | manage WireGuard peers (the endpoint: that host's `ctl` on the tailnet) |
 | `test` | isolation, tunnel and DNS checks with throwaway containers |
 | `status` | networks, tunnel, rules |
 | `hosts` / `dns-watch` | regenerate DNS records now / keep them in sync |
@@ -936,13 +966,17 @@ make down      # tear down    (make clean also removes state and images)
 ```
 
 The sandbox is a single host. WireGuard between hosts and Tailscale need real hosts to
-test.
+test. `tests/wg-relay.sh` stands in for them: two hosts' tunnel through two gateways'
+relay rules, over a Docker network in Tailscale's place.
 
 ## Limitations
 
 - **IPv4 only.** No IPv6 rules are set.
 - **iptables only.** Docker's experimental nftables backend isn't supported.
 - **Full mesh.** N hosts need N−1 peers each, and no host relays traffic for another.
+- **Two layers.** Between hosts, packets are encrypted twice (WireGuard inside
+  Tailscale), and the tunnel's MTU is 1220. Throughput between hosts is lower than with
+  a direct WireGuard link.
 - **Networks can't be changed in place.** Changing `HOST_ID`, a prefix or the MTU means
   recreating the networks: detach containers, then `down` and `up`.
 - **Shared trust.** Every host's controller can reach every other host's controller

@@ -1,6 +1,6 @@
 # ADR 0006: Every host with WireGuard peers is a Tailscale gateway
 
-- **Status:** Accepted; implemented 2026-11-23
+- **Status:** Accepted; implemented 2026-11-23; amended by ADR 0007 (the tunnel runs over the tailnet)
 - **Date:** 2026-11-23
 - **Amends:** ADR 0002 (one bastion), ADR 0003 (one controller per host)
 

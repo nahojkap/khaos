@@ -9,8 +9,8 @@ STATE := $(shell bash -c '. "$$1" && echo "$$STATE_DIR"' _ $(CONF))
 KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id_ed25519
 
 SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-agents.sh \
-              images/controller-node/ts-entrypoint.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh tests/ts-authkey.sh tests/gateway.sh
+              images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
+              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
 .PHONY: help lint images up test demo demo-volumes demo-agents down clean
@@ -91,7 +91,10 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  [ "$$(docker inspect -f '{{index .Config.Labels "khaos.tailscale"}}' ctl)" = 1 ] && \
 	  docker inspect -f '{{.HostConfig.CapAdd}}' ctl | grep -q NET_ADMIN && \
 	  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' ctl | grep -qx TS_MODE=gateway && \
-	  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' ctl | grep -qx 'HTTPS_PROXY=http://10.20.0.10:3128'; \
+	  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' ctl | grep -qx 'HTTPS_PROXY=http://10.20.0.10:3128' && \
+	  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' ctl | grep -qx 'KHAOS_WG_PORT=51820' && \
+	  timeout 15 sh -c 'until docker exec ctl iptables -t nat -S KHAOS-TS-PRE 2>/dev/null | grep -q -- "--to-destination 10.21.1.1:51820"; do sleep 0.5; done' && \
+	  timeout 15 sh -c 'until docker exec ctl ps -eo args | grep -q -- "tailscale .* up .*--snat-subnet-routes=false"; do sleep 0.5; done'; \
 	else echo "    (no /dev/net/tun here: skipped)"; fi
 	@echo "--- CONTROLLER_INTERNET=1: the firewall is re-applied; ctl gets out, the node manager doesn't"
 	t=$$(mktemp); { cat $(CONF); echo 'CONTROLLER_INTERNET=1'; } >$$t; \
@@ -252,6 +255,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	KEY=$(KEY) tests/ts-authkey.sh
 	@echo "--- a host with WireGuard peers must be a Tailscale gateway (tests/gateway.sh)"
 	KEY=$(KEY) tests/gateway.sh
+	@echo "--- the tunnel over the tailnet: two stand-in hosts behind stand-in gateways (tests/wg-relay.sh)"
+	tests/wg-relay.sh
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"

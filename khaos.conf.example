@@ -37,18 +37,22 @@ CONTROLLER_PUBLISH=""       # e.g. 2222: its SSH on that host port (a bastion)
 CONTROLLER_INTERNET=0       # 1 = direct internet for ctl (else only through the edge proxy)
 CONTROLLER_TAILSCALE=0      # 1 = also this host's Tailscale gateway (advertises the controller
                             # subnet, never khaos); needs CONTROLLER_INTERNET=1 or the proxy.
-                            # Required on a host with WireGuard peers (docs/adr/0006)
+                            # Required on a host with WireGuard peers (docs/adr/0006),
+                            # and it carries their tunnel (docs/adr/0007)
 CONTROLLER_TS_ROUTES=""     # advertise these controller subnets instead (default: this host's)
 CONTROLLER_TS_SSH=0         # 1 = Tailscale SSH as well
 
 # The other hosts. Easiest: leave this empty and use './khaos-setup.sh peer add ...' (as root)
 # (stored in /etc/khaos/peers). Peers listed here work too, but can't be changed
 # with the peer commands. Get each line by running './khaos-setup.sh wg-keys' (as root) on that host.
-#   "id|public-key|endpoint-host:port"   (leave the endpoint empty if that host is behind NAT)
+#   "id|public-key|tailnet-ip:port|sync-key"   the endpoint is that host's ctl on the tailnet:
+# the tunnel runs over Tailscale, relayed by each host's ctl, so no host opens a port
+# (docs/adr/0007)
 WG_PEERS=(
-  # "2|AbCd...=|host2.example.com:51820"
-  # "3|EfGh...=|"
+  # "2|AbCd...=|100.101.102.103:51820|AAAAC3NzaC1lZDI1NTE5..."
 )
+# WG_PORT=51820   # the tunnel's port on this host (ctl relays it); the same on every host is simplest
+# WG_MTU=1220     # the tunnel and the khaos network: Tailscale's 1280 less WireGuard's 60
 
 # --- used by khaos-nodes.sh
 NODE_IMAGE=khaos-node:latest
