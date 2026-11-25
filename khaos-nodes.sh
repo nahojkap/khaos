@@ -86,6 +86,20 @@
 #   agent share PROVIDER --to ID[,ID] [--tag T] [--applies-to REGEX]
 #                                    send this host's stored value to other hosts
 #
+# Trust groups — khaos nodes that may drive each other's hc terminals (hc machine add,
+# hc run --on) over SSH (docs/adr/0010). Off by default; 'node add --trust-group G'
+# joins. Members reach every other member, a lead (G:lead) reaches the members and is
+# reached by nobody. A group is one trust domain: its members must get the same agent
+# credentials (a lead at least theirs) — refused otherwise. -H ID works:
+#   trust-group list [G]             members (also from other hosts), trust-key
+#                                    fingerprints, and whether their files are current
+#   trust-group apply [G]            write the members' files again from the records
+#   trust-group rekey NODE           a new trust key, made in the node
+#   -H A,B trust-group link G        G on host A and G on host B: one group (a snapshot of
+#                                    each side; link again after members change there).
+#                                    Through both node managers with your access to them
+#   -H A,B trust-group unlink G
+#
 # The controller — exactly one per host, ctl at 10.21.<ID>.3 (docs/adr/0003; host only):
 #   controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]
 #                                    create or update it from the CONTROLLER_* settings in
@@ -164,6 +178,8 @@
 #                      unless given, or cleared with --no-tags (only with --replace)
 #   --agents LIST      the agent credentials it gets: all (default), none, or providers,
 #                      e.g. claude,codex. Kept on --replace unless given
+#   --trust-group G    join trust group G (G:lead: as its lead); kept on --replace unless
+#                      given, or left with --no-trust-group (only with --replace)
 #   A khaos node's home and /workspace are kept on the host, root-only, in
 #   $STATE_DIR/nodes/NAME/data; interactive SSH sessions start in /workspace.
 #
@@ -900,11 +916,22 @@ agent_set() {
   [[ -n $value ]] || die "no value — give it at the prompt, or with --value-file FILE (- for stdin)"
   [[ $value =~ $AGENT_VALUE_RE ]] || die "$p: that doesn't look like a token or key (8-4096 of A-Z a-z 0-9 . _ ~ + / = -)"
   var=$(agent_var "$p" "$value") || exit 1
-  agent_lock
+  trust_lock; agent_lock   # this order everywhere: node add holds the first, then takes the second
   printf '%s=%s\n' "$var" "$value" >"$AGENT_DIR/.$p.new"; chmod 600 "$AGENT_DIR/.$p.new"
   printf 'set=%s\nby=%s\ntag=%s\nre=%s\n' "$(date -Is)" "${KHAOS_CLIENT:-?}" "$SEL_TAG" "$SEL_RE" >"$AGENT_DIR/.$p.meta.new"
+  # kept until the trust groups are checked with the new value and scope (docs/adr/0010)
+  local f; for f in "$p" "$p.meta"; do
+    if [[ -f $AGENT_DIR/$f ]]; then cp -p "$AGENT_DIR/$f" "$AGENT_DIR/.$f.old"; else rm -f "$AGENT_DIR/.$f.old"; fi
+  done
   mv -f "$AGENT_DIR/.$p.new" "$AGENT_DIR/$p"
   mv -f "$AGENT_DIR/.$p.meta.new" "$AGENT_DIR/$p.meta"
+  if ! trust_check_all; then
+    for f in "$p" "$p.meta"; do
+      if [[ -f $AGENT_DIR/.$f.old ]]; then mv -f "$AGENT_DIR/.$f.old" "$AGENT_DIR/$f"; else rm -f "$AGENT_DIR/$f"; fi
+    done
+    die "$p not stored: with $(scope_text "$SEL_TAG" "$SEL_RE") it would give members of a trust group different agent credentials"
+  fi
+  rm -f "$AGENT_DIR/.$p.old" "$AGENT_DIR/.$p.meta.old"
   log "$p stored on host $HOST_ID ($var, fingerprint $(fingerprint "$value"), for $(scope_text "$SEL_TAG" "$SEL_RE")); the nodes now have:"
   SEL_TAG="" SEL_RE=""   # every node: the new scope may also take it away from some
   agent_push
@@ -1052,6 +1079,371 @@ cmd_agent() {
   esac
 }
 
+# ---------------------------------------------------------------- trust groups --
+# docs/adr/0010. Members of a trust group may drive each other's hc terminals over SSH
+# (hc machine add / hc run --on). Each member has a key of its own, made in the node as
+# its login user (~/.ssh/khaos_trust_ed25519); only the public key leaves it, to
+# $NODES_DIR/<n>/trust-key.pub. Per member the manager renders $NODES_DIR/<n>/trust/,
+# mounted read-only at /etc/ssh/trust:
+#   <user>       the trust keys it accepts, each from="<that member's host's khaos /24>",
+#                restrict,command="herdr-core connect" — never the user's own authorized_keys
+#   known_hosts  the host keys of the members it reaches (pinned: no trust on first use)
+#   ssh_config   their Host entries, <name>.h<ID>, with the trust key
+#   peers        their names (khaos-hc-peers in the node adds them as hc machines)
+# Roles: a member reaches every other member; a lead reaches every member, and nobody
+# reaches a lead. khaos.trust-group=G[:lead] on the node is the only record of its
+# membership. Members on other hosts come from snapshots, $TRUST_DIR/<G>/h<ID>, that a
+# caller with access to both node managers made ('trust-group link', on the client).
+# No node may gain agent credentials through trust: a node must get every credential the
+# nodes it reaches get (members: the same ones; a lead: at least theirs) — refused
+# otherwise, here on every change, across hosts when linking.
+TRUST_DIR=$STATE_DIR/trust
+TRUST_MAX=64                               # members per group, linked ones included
+TRUST_KEY_RE='^ssh-ed25519 [A-Za-z0-9+/]{68}$'
+TRUST_CRED_RE='^(-|[a-z]+:[0-9a-f]{12}(,[a-z]+:[0-9a-f]{12})*)$'
+# in the node, as its login user: its trust key (made once; 'new': a new one), public half out
+# shellcheck disable=SC2016 # expanded by the node's sh
+TRUST_KEYGEN='set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); k=$h/.ssh/khaos_trust_ed25519
+mkdir -p "$h/.ssh"; if [ "${1:-}" = new ]; then rm -f "$k" "$k.pub"; fi
+[ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C khaos-trust -f "$k" </dev/null >/dev/null
+[ -f "$k.pub" ] || ssh-keygen -y -f "$k" >"$k.pub"
+cut -d" " -f1,2 "$k.pub"'
+
+valid_group() {
+  [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]] \
+    || die "invalid trust group '${1:-}' (1-32 lowercase letters, digits and '-')"
+}
+trust_label() {   # trust_label G[:lead] -> the label value, checked
+  local g=${1%%:*} r=member
+  [[ $1 != *:* ]] || r=${1#*:}
+  valid_group "$g"
+  case $r in
+    member) echo "$g" ;;
+    lead)   echo "$g:lead" ;;
+    *)      die "invalid trust group role in '$1' (--trust-group G or G:lead)" ;;
+  esac
+}
+trust_lock() {
+  mkdir -p "$TRUST_DIR"; chmod 700 "$TRUST_DIR"
+  [[ ! -L $TRUST_DIR ]] || die "$TRUST_DIR: a symlink — not using it"
+  exec 5>"$TRUST_DIR/.lock"; flock 5
+}
+
+# node_creds NAME TAGS AGENTS -> "p:fp,..." — the stored credentials a node with these
+# labels gets (as agent_push_node gives them), or "-"
+node_creds() {
+  local p var val out=()
+  for p in "${AGENT_PROVIDERS[@]}"; do
+    [[ -f $AGENT_DIR/$p ]] && agent_wants "$3" "$p" || continue
+    in_scope "$1" "$2" "$(meta_get "$p" tag)" "$(meta_get "$p" re)" || continue
+    IFS='=' read -r var val <"$AGENT_DIR/$p"
+    out+=("$p:$(fingerprint "$val")")
+  done
+  if (( ${#out[@]} )); then (IFS=,; echo "${out[*]}"); else echo -; fi
+}
+
+# A group's members, one per line: NAME|HOST|ROLE|USER|KEY|HOSTKEY|CREDS|ORIGIN
+# (KEY, HOSTKEY "type base64" or empty; ORIGIN local or linked)
+trust_local() {   # trust_local G [EXCEPT] — this host's members (running or stopped)
+  local n lv user tags agents key hk pub
+  while IFS='|' read -r n lv user tags agents; do
+    [[ -n $n && ${lv%%:*} == "$1" && $n != "${2:-}" ]] || continue
+    key=""; [[ ! -f $NODES_DIR/$n/trust-key.pub ]] || key=$(<"$NODES_DIR/$n/trust-key.pub")
+    [[ $key =~ $TRUST_KEY_RE ]] || key=""
+    pub=$NODES_DIR/$n/hostkeys/ssh_host_ed25519_key.pub hk=""
+    [[ ! -f $pub ]] || hk=$(cut -d' ' -f1,2 "$pub")
+    [[ $hk =~ $TRUST_KEY_RE ]] || hk=""
+    printf '%s|%s|%s|%s|%s|%s|%s|local\n' "$n" "$HOST_ID" "$([[ $lv == *:lead ]] && echo lead || echo member)" \
+      "$user" "$key" "$hk" "$(node_creds "$n" "$tags" "${agents:-all}")"
+  done < <(docker ps -a --filter label=khaos.node=khaos --filter label=khaos.trust-group \
+             --format '{{.Names}}|{{.Label "khaos.trust-group"}}|{{.Label "khaos.ssh-user"}}|{{.Label "khaos.tags"}}|{{.Label "khaos.agents"}}' | sort)
+}
+trust_linked() {   # trust_linked G [EXCEPT-HOST] — members on other hosts, from the snapshots
+  local f id n r u kt kb ht hb c
+  for f in "$TRUST_DIR/$1"/h*; do
+    [[ -f $f ]] || continue
+    id=${f##*/h}; [[ $id =~ ^[0-9]+$ && $id != "${2:-}" ]] || continue
+    while read -r n r u kt kb ht hb c; do
+      [[ -n $n && $n != \#* ]] || continue
+      printf '%s|%s|%s|%s|%s|%s|%s|linked\n' "$n" "$id" "$r" "$u" "$kt $kb" "$ht $hb" "$c"
+    done <"$f"
+  done
+}
+trust_members() { trust_local "$1"; trust_linked "$1"; }
+trust_groups() {   # every group with a member here, or a snapshot
+  { docker ps -a --filter label=khaos.node=khaos --filter label=khaos.trust-group \
+      --format '{{.Label "khaos.trust-group"}}' | cut -d: -f1
+    if [[ -d $TRUST_DIR ]]; then find "$TRUST_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n'; fi
+  } | { grep -E '^[a-z0-9-]+$' || true; } | sort -u
+}
+
+# trust_creds_ok G MEMBERS — no member reaches one that gets credentials it doesn't;
+# says which on stderr
+trust_creds_ok() {
+  local g=$1 x y xn xh xr xc yn yh yr yc c bad=0 miss
+  while IFS='|' read -r xn xh xr _ _ _ xc _; do
+    [[ -n $xn ]] || continue
+    while IFS='|' read -r yn yh yr _ _ _ yc _; do
+      [[ -n $yn && $yr == member && "$xn.h$xh" != "$yn.h$yh" ]] || continue
+      miss=()
+      for c in ${yc//,/ }; do
+        [[ $c != - && ,$xc, != *,"$c",* ]] && miss+=("${c%%:*}")
+      done
+      (( ${#miss[@]} )) || continue
+      x="$xn.h$xh"; y="$yn.h$yh"; bad=1
+      printf '\e[1;31mxx\e[0m trust group %s: %s (%s) reaches %s, which gets agent credentials it does not: %s\n' \
+        "$g" "$x" "$xr" "$y" "${miss[*]}" >&2
+    done <<<"$2"
+  done <<<"$2"
+  (( ! bad )) || { printf '   members of a group must get the same agent credentials, a lead at least theirs (docs/adr/0010)\n' >&2; return 1; }
+}
+trust_check_all() {   # every local group, as the store and the labels are now
+  local g rc=0
+  while IFS= read -r g; do
+    [[ -n $g ]] || continue
+    trust_creds_ok "$g" "$(trust_local "$g")" || rc=1
+  done < <(trust_groups)
+  return "$rc"
+}
+
+# trust_files NAME MEMBERS -> the node's rendered files, as "FILE<TAB>line" lines
+trust_files() {
+  local me=$1 n h r u k hk c o mr="" mu="" fq g
+  while IFS='|' read -r n h r u k hk c o; do
+    [[ $n == "$me" && $h == "$HOST_ID" ]] && { mr=$r; mu=$u; }
+  done <<<"$2"
+  [[ -n $mu ]] || return 0
+  g=$(label "$me" khaos.trust-group); g=${g%%:*}
+  local head="# khaos trust group $g — written by the node manager (trust-group apply); changes here are overwritten"
+  printf '%s\t%s\n' "$mu" "$head" known_hosts "$head" ssh_config "$head" peers "$head"
+  while IFS='|' read -r n h r u k hk c o; do
+    [[ -n $n && "$n.h$h" != "$me.h$HOST_ID" ]] || continue
+    # it accepts the trust keys of those who reach it: everyone, if it's a member
+    if [[ $mr == member && -n $k ]]; then
+      printf '%s\tfrom="%s.%s.0/24",restrict,command="herdr-core connect" %s khaos-trust:%s.h%s\n' \
+        "$mu" "$KHAOS_PREFIX" "$h" "$k" "$n" "$h"
+    fi
+    # it reaches the members (a lead too), never a lead
+    if [[ $r == member && -n $hk ]]; then
+      fq=$n.h$h.$DNS_DOMAIN
+      printf 'known_hosts\t%s %s\n' "$fq" "$hk"
+      printf 'ssh_config\t%s\n' "Host $n.h$h" "  HostName $fq" "  User $u" "  HostKeyAlias $fq" \
+        "  IdentityFile ~/.ssh/khaos_trust_ed25519" "  IdentitiesOnly yes" \
+        "  GlobalKnownHostsFile /etc/ssh/trust/known_hosts" "  UserKnownHostsFile /dev/null" \
+        "  StrictHostKeyChecking yes" "  BatchMode yes" "  ConnectTimeout 5"
+      printf 'peers\t%s.h%s\n' "$n" "$h"
+    fi
+  done <<<"$2"
+}
+# trust_render NAME MEMBERS [check] — write the node's files where they differ (0644,
+# replaced in one step; nothing else in the folder); with 'check': 1 if any differ
+trust_render() {
+  local name=$1 dir=$NODES_DIR/$1/trust all f want tmp stale=0
+  all=$(trust_files "$name" "$2")
+  [[ -n $all ]] || return 0
+  if [[ ${3:-} != check ]]; then mkdir -p "$dir"; chmod 755 "$NODES_DIR/$name" "$dir"; fi
+  local files; files=$(cut -f1 <<<"$all" | awk '!seen[$0]++')
+  for f in $files; do
+    want=$(awk -F'\t' -v f="$f" '$1 == f {sub(/^[^\t]*\t/, ""); print}' <<<"$all")
+    if [[ -f $dir/$f && ! -L $dir/$f ]] && [[ $(<"$dir/$f") == "$want" ]]; then continue; fi
+    stale=1
+    [[ ${3:-} != check ]] || continue
+    tmp=$(mktemp "$dir/.$f.XXXXXX"); printf '%s\n' "$want" >"$tmp"; chmod 644 "$tmp"; mv -f "$tmp" "$dir/$f"
+  done
+  # what isn't rendered: a renamed user's file, a temp file left behind (the lock is held)
+  for f in "$dir"/* "$dir"/.[!.]*; do
+    [[ -e $f || -L $f ]] || continue
+    grep -qxF "${f##*/}" <<<"$files" && continue
+    stale=1; [[ ${3:-} == check ]] || rm -f -- "$f"
+  done
+  [[ ${3:-} != check ]] || return "$stale"
+}
+trust_apply() {   # trust_apply G — render every local member's files (the caller holds the lock)
+  local members n o
+  members=$(trust_members "$1")
+  while IFS='|' read -r n _ _ _ _ _ _ o; do
+    [[ -n $n && $o == local ]] || continue
+    trust_render "$n" "$members"
+  done <<<"$members"
+}
+trust_forget() {   # trust_forget NAME — a node that left its group (or is gone): no records, no files
+  rm -f -- "$NODES_DIR/$1/trust-key.pub"
+  rm -rf -- "${NODES_DIR:?}/$1/trust"
+}
+
+# trust_collect NAME [new] — the node's public trust key, made in it, into its record
+trust_collect() {
+  local name=$1 user out
+  user=$(label "$name" khaos.ssh-user)
+  out=$(docker exec -u "$user" -w / "$name" sh -c "$TRUST_KEYGEN" sh "${2:-}" 2>/dev/null) \
+    || { warn "$name: couldn't make or read its trust key — 'trust-group rekey $name' once it runs"; return 1; }
+  [[ $out =~ $TRUST_KEY_RE ]] || { warn "$name: its trust key isn't one ed25519 public key — not using it"; return 1; }
+  printf '%s\n' "$out" >"$NODES_DIR/$name/.trust-key.pub.new"; chmod 644 "$NODES_DIR/$name/.trust-key.pub.new"
+  mv -f "$NODES_DIR/$name/.trust-key.pub.new" "$NODES_DIR/$name/trust-key.pub"
+}
+
+# trust_image_check IMAGE — can it be a member? Its sshd must read /etc/ssh/trust/%u
+# and its ssh the trust Host entries (built FROM khaos-node, docs/adr/0001); hc is needed
+# for anything to use them
+trust_image_check() {
+  local out
+  # shellcheck disable=SC2016 # expanded by the image's sh
+  out=$(docker run --rm --network none --user 0 --entrypoint /bin/sh "$1" -c \
+    'k=$(mktemp -u); ssh-keygen -q -t ed25519 -N "" -f "$k" >/dev/null 2>&1 || exit 0
+     /usr/sbin/sshd -T -h "$k" 2>/dev/null | grep -i "^authorizedkeysfile "
+     grep -qx "Include /etc/ssh/trust/ssh_config" /etc/ssh/ssh_config.d/khaos-trust.conf 2>/dev/null && echo ssh-include
+     command -v herdr-core >/dev/null && echo hc' 2>/dev/null || true)
+  grep -qiE '^authorizedkeysfile .* /etc/ssh/trust/%u( |$)' <<<"$out" && grep -qx ssh-include <<<"$out" \
+    || die "image '$1' can't be in a trust group: its sshd doesn't read /etc/ssh/trust/%u, or its ssh doesn't include /etc/ssh/trust/ssh_config — rebuild it (FROM khaos-node, docs/adr/0010)"
+  grep -qx hc <<<"$out" || warn "image '$1' has no hc (herdr-core): the trust group's keys only work with hc"
+}
+
+trust_list() {
+  local want=${1:-} g members n h r u k hk c o fp st count
+  [[ -z $want ]] || valid_group "$want"
+  local any=0
+  while IFS= read -r g; do
+    [[ -n $g && ( -z $want || $g == "$want" ) ]] || continue
+    any=1
+    members=$(trust_members "$g"); count=$(grep -c . <<<"$members" || true)
+    local why
+    if why=$(trust_creds_ok "$g" "$(trust_local "$g")" 2>&1); then
+      echo "trust group $g: $count member(s); agent credentials: ok"
+    else
+      echo "trust group $g: $count member(s); agent credentials: DIFFER"; printf '%s\n' "$why" | sed 's/^/  /'
+    fi
+    printf '  %-24s %-5s %-7s %-10s %-52s %s\n' NAME HOST ROLE USER TRUST-KEY STATE
+    while IFS='|' read -r n h r u k hk c o; do
+      [[ -n $n ]] || continue
+      fp=-; [[ -z $k ]] || fp=$(ssh-keygen -lf - <<<"$k" 2>/dev/null | awk '{print $2}')
+      if [[ $o == linked ]]; then
+        st="linked $(date -r "$TRUST_DIR/$g/h$h" '+%Y-%m-%d %H:%M' 2>/dev/null)"
+      else
+        st=ok
+        trust_render "$n" "$members" check || st=stale
+        [[ -n $k ]] || st=no-key
+        if [[ $(docker inspect -f '{{.State.Running}}' "$n" 2>/dev/null) != true ]]; then st="$st, stopped"
+        elif ! docker exec "$n" sh -c 'command -v herdr-core' >/dev/null 2>&1; then st="$st, no-hc"; fi
+      fi
+      printf '  %-24s %-5s %-7s %-10s %-52s %s\n' "$n" "$h" "$r" "$u" "${fp:--}" "$st"
+    done <<<"$members"
+  done < <(trust_groups)
+  (( any )) || echo "(no trust groups${want:+ named $want} on host $HOST_ID)"
+}
+
+# trust_export G — this host's members as 'member' lines, for 'trust-group link' (public
+# keys, host keys and credential fingerprints only; 'agent list' shows those too)
+trust_export() {
+  local g=${1:-} n h r u k hk c o; valid_group "$g"
+  echo "host $HOST_ID"
+  while IFS='|' read -r n h r u k hk c o; do
+    [[ -n $n ]] || continue
+    if [[ -z $k || -z $hk ]]; then warn "$n: no trust key or host key yet — not exported"; continue; fi
+    echo "member $n $r $u $k $hk $c"
+  done < <(trust_local "$g")
+}
+
+# trust_import G --host ID [--member "NAME ROLE USER KTYPE KEY HTYPE HOSTKEY CREDS"]...
+# [--dry-run] — replace host ID's snapshot of G (none: delete it, 'unlink'), then apply.
+# Everything is checked here, never trusted from the caller.
+trust_import() {
+  local g=${1:-} id="" dry=0 lines=() line; valid_group "$g"; shift
+  while (( $# )); do
+    case $1 in
+      --host)    id=${2:?--host needs an ID}; shift 2 ;;
+      --member)  lines+=("${2?--member needs a value}"); shift 2 ;;
+      --dry-run) dry=1; shift ;;
+      *)         die "unknown option '$1'" ;;
+    esac
+  done
+  [[ $id =~ ^[0-9]+$ ]] || die "--host: a host ID, got '$id'"
+  [[ $id != "$HOST_ID" ]] || die "--host $id is this host — its members come from their labels"
+  peer_host_ids | grep -qxF "$id" || die "host $id isn't a WireGuard peer of host $HOST_ID — trust groups are linked between peers only"
+  (( ${#lines[@]} <= TRUST_MAX )) || die "${#lines[@]} members from host $id — at most $TRUST_MAX per group"
+  local n r u kt kb ht hb c extra seen=" " snap="" new=""
+  for line in "${lines[@]}"; do
+    [[ $line != *$'\n'* ]] || die "--member: one line"
+    read -r n r u kt kb ht hb c extra <<<"$line"
+    [[ -z $extra && -n $c ]] || die "--member: NAME ROLE USER KEYTYPE KEY HOSTKEYTYPE HOSTKEY CREDS, got '${line:0:80}'"
+    valid_name "$n"
+    [[ $n != "$CTRL" && $n != "$MGR" ]] || die "--member: '$n' is never a khaos node"
+    [[ $seen != *" $n "* ]] || die "--member: $n twice"; seen+="$n "
+    [[ $r == member || $r == lead ]] || die "--member $n: role member or lead, got '$r'"
+    [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--member $n: invalid user name '$u'"
+    [[ "$kt $kb" =~ $TRUST_KEY_RE ]] || die "--member $n: the trust key must be one ssh-ed25519 key"
+    [[ "$ht $hb" =~ $TRUST_KEY_RE ]] || die "--member $n: the host key must be one ssh-ed25519 key"
+    [[ $c =~ $TRUST_CRED_RE ]] || die "--member $n: credentials must be - or p:fingerprint,..., got '$c'"
+    local p; for p in ${c//,/ }; do [[ $p == - ]] || valid_provider "${p%%:*}"; done
+    snap+="$n $r $u $kt $kb $ht $hb $c"$'\n'
+    new+="$n|$id|$r|$u|$kt $kb|$ht $hb|$c|linked"$'\n'
+  done
+  trust_lock
+  local here total
+  here=$(trust_local "$g")
+  total=$(( $(grep -c . <<<"$here" || true) + $(trust_linked "$g" "$id" | grep -c . || true) + ${#lines[@]} ))
+  (( total <= TRUST_MAX )) || die "trust group $g would have $total members — at most $TRUST_MAX"
+  if [[ -n $new ]]; then
+    trust_creds_ok "$g" "$here${here:+$'\n'}$new" || die "not linked: host $id's members of $g get other agent credentials"
+  fi
+  if (( dry )); then echo "host $HOST_ID: ok"; return; fi
+  if [[ -n $new ]]; then
+    mkdir -p "$TRUST_DIR/$g"; chmod 700 "$TRUST_DIR/$g"
+    [[ ! -L $TRUST_DIR/$g ]] || die "$TRUST_DIR/$g: a symlink — not using it"
+    printf '%s' "$snap" >"$TRUST_DIR/$g/.h$id.new"; mv -f "$TRUST_DIR/$g/.h$id.new" "$TRUST_DIR/$g/h$id"
+    log "host $HOST_ID: trust group $g now trusts host $id's ${#lines[@]} member(s) (a snapshot: 'link' again after changes there)"
+  else
+    rm -f -- "$TRUST_DIR/$g/h$id"; rmdir -- "$TRUST_DIR/$g" 2>/dev/null || true
+    log "host $HOST_ID: trust group $g no longer trusts host $id's members"
+  fi
+  trust_apply "$g"
+}
+
+# trust_join_check NAME LABEL TAGS AGENTS — may NAME (with these labels) be in the group?
+# Before 'node add' changes anything; the caller holds the lock
+trust_join_check() {
+  local g=${2%%:*} role=member others total
+  [[ $2 != *:lead ]] || role=lead
+  others=$(trust_members "$g" | grep -v "^$1|$HOST_ID|" || true)
+  total=$(( $(grep -c . <<<"$others" || true) + 1 ))
+  (( total <= TRUST_MAX )) || die "trust group $g would have $total members — at most $TRUST_MAX"
+  trust_creds_ok "$g" "$(grep '|local$' <<<"$others" || true)"$'\n'"$1|$HOST_ID|$role||||$(node_creds "$1" "$3" "$4")|local" \
+    || die "$1 can't be in trust group $g with these agent credentials (--agents, --tag, or the scopes in 'agent list')"
+}
+
+trust_rekey() {
+  local name=${1:-} lv; valid_name "$name"; shift || true
+  (( $# == 0 )) || die "unknown option '$1'"
+  docker container inspect "$name" >/dev/null 2>&1 && [[ $(label "$name" khaos.node) == khaos ]] \
+    || die "no khaos node named $name"
+  lv=$(label "$name" khaos.trust-group)
+  [[ -n $lv ]] || die "$name isn't in a trust group"
+  [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || die "$name isn't running — its key is made in it"
+  trust_lock
+  trust_collect "$name" new || die "$name: no new trust key"
+  trust_apply "${lv%%:*}"
+  log "$name has a new trust key; on other hosts linked to ${lv%%:*}: 'trust-group link' again"
+}
+
+cmd_trust() {
+  local sub=${1:-}; (( $# )) && shift
+  case $sub in
+    list)   (( $# <= 1 )) || die "usage: $0 trust-group list [G]"; trust_list "${1:-}" ;;
+    apply)
+      (( $# <= 1 )) || die "usage: $0 trust-group apply [G]"
+      [[ -z ${1:-} ]] || valid_group "$1"
+      trust_lock
+      local g; while IFS= read -r g; do
+        [[ -n $g && ( -z ${1:-} || $g == "$1" ) ]] || continue
+        trust_apply "$g"; log "trust group $g: files written"
+      done < <(trust_groups) ;;
+    rekey)  trust_rekey "$@" ;;
+    export) (( $# == 1 )) || die "usage: $0 trust-group export G"; trust_export "$1" ;;
+    import) trust_import "$@" ;;
+    link|unlink) die "trust-group $sub runs on the client, with both hosts: $0 -H A,B trust-group $sub G" ;;
+    *) die "usage: $0 trust-group list [G] | apply [G] | rekey NODE | -H A,B link G | -H A,B unlink G" ;;
+  esac
+}
+
 # ------------------------------------------------------------------ commands --
 cmd_add() {   # khaos nodes only: the controller is 'controller start', the manager 'manager start'
   local name=${1:-}; valid_name "$name"; shift
@@ -1059,6 +1451,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   local replace=0 from="" envs=() app=() data=$NODES_DIR/$name/data
   local tags="" tag_args=() set_tags=0   # 1 = --tag given, 2 = --no-tags
   local agents=""                        # --agents: kept on --replace unless given
+  local trust="" set_trust=0             # --trust-group: 1 = given, 2 = --no-trust-group
   while (( $# )); do
     case $1 in
       --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
@@ -1080,6 +1473,12 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
                     set_tags=2; shift ;;
       --agents)     agents=$(norm_agents "${2?--agents needs all, none or PROVIDER[,PROVIDER...]}") || exit 1
                     shift 2 ;;
+      --trust-group) [[ $set_trust != 2 ]] || die "--trust-group and --no-trust-group can't be used together"
+                    [[ $set_trust != 1 ]] || die "--trust-group: once (a node is in at most one trust group)"
+                    trust=$(trust_label "${2?--trust-group needs G or G:lead}") || exit 1
+                    set_trust=1; shift 2 ;;
+      --no-trust-group) [[ $set_trust != 1 ]] || die "--trust-group and --no-trust-group can't be used together"
+                    set_trust=2; shift ;;
       --workspace)  mount_opt WS given;   M_WS=${2:?--workspace needs a volume}; shift 2 ;;
       --volume)     mount_opt VOLS given; M_VOLS+=("${2:?--volume needs V:DST[:ro|rw]}"); shift 2 ;;
       --mount)      mount_opt MNTS given; M_MNTS+=("${2:?--mount needs SRC:DST[:ro|rw]}"); shift 2 ;;
@@ -1094,6 +1493,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   done
   [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name '$user'"
   [[ $set_tags != 2 || $replace == 1 ]] || die "--no-tags only with --replace"
+  [[ $set_trust != 2 || $replace == 1 ]] || die "--no-trust-group only with --replace"
   tags=$(norm_tags "${tag_args[@]}") || exit 1
 
   [[ $name != "$MGR" ]] || die "'$MGR' is reserved for the node manager — use '$0 manager start'"
@@ -1136,6 +1536,16 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
     agents=all
     if [[ $exists == 1 ]]; then agents=$(label "$name" khaos.agents); agents=${agents:-all}; fi
   fi
+  # trust group (docs/adr/0010): kept on --replace unless given or cleared; checked
+  # (image, size, agent credentials) before the old container goes
+  local old_trust=""
+  [[ $exists == 0 ]] || old_trust=$(label "$name" khaos.trust-group)
+  [[ $set_trust != 0 || $exists == 0 ]] || trust=$old_trust
+  if [[ -n $trust || -n $old_trust ]]; then trust_lock; fi
+  if [[ -n $trust ]]; then
+    trust_image_check "$image"
+    trust_join_check "$name" "$trust" "$tags" "$agents"
+  fi
   [[ -z $MOUNT_WS ]] || ws_guard "$data" die
   if [[ $exists == 1 ]]; then
     [[ -d $data ]] || copy_home "$name" "$data"
@@ -1159,6 +1569,12 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   [[ -n $aliases ]] && RUN_ARGS+=(--label "khaos.dns=$aliases")
   [[ -n $tags ]]    && RUN_ARGS+=(--label "khaos.tags=$tags")
   RUN_ARGS+=(--label "khaos.agents=$agents")
+  if [[ -n $trust ]]; then
+    mkdir -p "$NODES_DIR/$name/trust"; chmod 755 "$NODES_DIR/$name" "$NODES_DIR/$name/trust"
+    RUN_ARGS+=(--label "khaos.trust-group=$trust" -v "$NODES_DIR/$name/trust:/etc/ssh/trust:ro")
+  else
+    trust_forget "$name"   # left its group (or never was in one): nothing of it stays
+  fi
   [[ -n $run_as ]]  && RUN_ARGS+=(-e "RUN_AS=$run_as")
   [[ -n $proxy ]]   && proxy_env "$proxy"
   RUN_ARGS+=("${envs[@]}")
@@ -1170,6 +1586,16 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
 
   log "starting khaos node $name"
   start_node "$name" "$image" "${app[@]}"
+  # its trust key (made in it), then every member's files, here; the old group's too
+  if [[ -n $trust ]]; then
+    echo; log "trust group ${trust%%:*}$([[ $trust == *:lead ]] && echo ' (as its lead)'):"
+    trust_collect "$name" || true
+    trust_apply "${trust%%:*}"
+    trust_members "${trust%%:*}" | awk -F'|' -v me="$name|$HOST_ID|" 'index($0, me) != 1 {printf "  %s.h%s (%s)\n", $1, $2, $3}'
+  fi
+  if [[ -n $old_trust && ${old_trust%%:*} != "${trust%%:*}" ]]; then
+    trust_apply "${old_trust%%:*}"; log "$name left trust group ${old_trust%%:*}"
+  fi
   # the stored agent credentials it asks for (docs/adr/0005), or none any more
   agent_lock
   if agent_stored || [[ -f $AGENT_DIR/nodes/$name ]]; then
@@ -1406,13 +1832,20 @@ cmd_remove() {
       *)       die "unknown option '$1'" ;;
     esac
   done
+  local trust=""
   if docker container inspect "$name" >/dev/null 2>&1; then
     is_node "$name" || die "'$name' wasn't created by this script; not touching it"
+    trust=$(label "$name" khaos.trust-group)
+    [[ -z $trust ]] || trust_lock
     log "removing $name"
     docker rm -f "$name" >/dev/null
   else
     warn "no container named $name"
   fi
+  # out of its trust group: no records, the others no longer accept or reach it. A node
+  # added later under this name isn't in the group without --trust-group.
+  [[ ! -d $NODES_DIR/$name ]] || trust_forget "$name"
+  if [[ -n $trust ]]; then trust_apply "${trust%%:*}"; log "$name left trust group ${trust%%:*}"; fi
   if [[ $purge == 1 && -d $NODES_DIR/$name ]]; then
     log "deleting $NODES_DIR/$name (keys, host key, home and /workspace)"
     rm -rf -- "${NODES_DIR:?}/$name"
@@ -1546,9 +1979,9 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
 
-  local ws vols mnts tmps tags agents
-  IFS='|' read -r ws vols mnts tmps tags agents < <(docker inspect -f \
-    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}|{{index .Config.Labels "khaos.agents"}}' "$name")
+  local ws vols mnts tmps tags agents trust
+  IFS='|' read -r ws vols mnts tmps tags agents trust < <(docker inspect -f \
+    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}|{{index .Config.Labels "khaos.agents"}}|{{index .Config.Labels "khaos.trust-group"}}' "$name")
   [[ $role != khaos || -n $agents ]] || agents=all
 
   # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
@@ -1556,7 +1989,8 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   if [[ $machine == 1 ]]; then
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
       "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status" \
-      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps" "tags=$tags" "agents=$agents"
+      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps" "tags=$tags" "agents=$agents" \
+      "trust_group=$trust"
     return
   fi
 
@@ -1569,6 +2003,11 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   fi
   [[ -z $tags ]] || echo "tags:      ${tags//,/, }"
   [[ -z $agents ]] || echo "agents:    ${agents//,/, }  (agent credentials it gets: 'agent list')"
+  if [[ -n $trust ]]; then
+    local peers; peers=$(trust_members "${trust%%:*}" 2>/dev/null \
+      | awk -F'|' -v me="$name|$HOST_ID|" 'index($0, me) != 1 {printf "%s%s.h%s%s", s, $1, $2, ($3 == "lead" ? " (lead)" : ""); s=", "}')
+    echo "trust:     ${trust%%:*}, as $([[ $trust == *:lead ]] && echo its lead || echo a member) — with ${peers:-no others yet}  ('trust-group list')"
+  fi
   [[ -z $ws ]] || echo "workspace: $ws  ($WS_DST, rw)"
   local e w=0 a b c
   for e in ${vols//,/ } ${mnts//,/ } ${tmps//,/ }; do
@@ -2470,6 +2909,56 @@ agent_share() {
   remote_send "$to" agent set "$p" --value "$val" "${rest[@]}"
 }
 
+# host_send ID ARGS... — to host ID's node manager: this host's with docker exec, others
+# (and from a controller or a remote client, every host) over SSH like -H
+host_send() {
+  local id=$1; shift
+  if [[ $id == "$HOST_ID" ]] && on_host; then (manager_run "$@"); else remote_send "$id" "$@"; fi
+}
+# trust_link link|unlink G — on the client, with -H A,B[,...]: every pair of those hosts
+# trusts (or no longer trusts) each other's members of G. Through each node manager with
+# the caller's own access; the managers never talk to each other (docs/adr/0010). Each
+# side checks the other's members (and their agent credentials) before anything changes.
+trust_link() {
+  local op=$1 g=${2:-} ids id other out
+  [[ $# == 2 ]] || die "usage: $0 -H A,B trust-group $op G"
+  valid_group "$g"
+  [[ -n $TARGET_HOSTS && $explicit == 1 ]] || die "trust-group $op: the hosts to link with -H A,B[,...]"
+  [[ -z $VIA ]] || die "trust-group $op: no --via (several hosts)"
+  IFS=, read -ra ids <<<"$TARGET_HOSTS"
+  (( ${#ids[@]} >= 2 )) || die "trust-group $op: at least two hosts (-H A,B)"
+  for id in "${ids[@]}"; do [[ $id =~ ^[0-9]+$ ]] || die "bad host id '$id'"; done
+  [[ $(printf '%s\n' "${ids[@]}" | sort -u | wc -l) == "${#ids[@]}" ]] || die "trust-group $op: a host twice in -H"
+  if [[ $op == unlink ]]; then
+    for id in "${ids[@]}"; do
+      for other in "${ids[@]}"; do
+        [[ $other != "$id" ]] || continue
+        host_send "$id" trust-group import "$g" --host "$other" || die "host $id: not unlinked from host $other"
+      done
+    done
+    return
+  fi
+  local -A members=()
+  for id in "${ids[@]}"; do
+    out=$(host_send "$id" trust-group export "$g") || die "host $id: no export of trust group $g"
+    [[ $(head -n1 <<<"$out") == "host $id" ]] || die "host $id answered for another host: '$(head -n1 <<<"$out")'"
+    members[$id]=$(sed -n 's/^member //p' <<<"$out")
+  done
+  local pass args m
+  for pass in --dry-run ""; do   # all checks first: nothing is linked half-way
+    for id in "${ids[@]}"; do
+      for other in "${ids[@]}"; do
+        [[ $other != "$id" ]] || continue
+        args=(trust-group import "$g" --host "$other")
+        while IFS= read -r m; do [[ -z $m ]] || args+=(--member "$m"); done <<<"${members[$other]}"
+        [[ -z $pass ]] || args+=("$pass")
+        host_send "$id" "${args[@]}" >/dev/null || die "host $id refused host $other's members of $g — nothing linked"
+        [[ -n $pass ]] || log "host $id trusts host $other's members of $g ($(grep -c . <<<"${members[$other]}" || true))"
+      done
+    done
+  done
+}
+
 # agent_value_prompt ARGS... — 'agent set' without --value-file: ask for the value here
 # (hidden), once, also for several hosts. Sets ARGS.
 agent_value_prompt() {
@@ -2827,6 +3316,11 @@ if [[ -z ${NODEMGR:-} ]]; then
   if [[ $SSH_CFG == 1 && $TARGET_HOSTS == *,* ]]; then die "--ssh-config needs a single host (-H <id>)"; fi
 fi
 
+# trust groups across hosts: on the client, through each host's node manager
+if [[ $cmd == trust-group && ${1:-} =~ ^(link|unlink)$ && -z ${NODEMGR:-} ]]; then
+  trust_link "$@"; exit
+fi
+
 # local unless another host was asked for (or this isn't a host at all)
 remote=0
 if [[ -n $TARGET_HOSTS ]]; then
@@ -2857,6 +3351,11 @@ if [[ $remote == 1 ]]; then
       [[ ${1:-} =~ ^(set|remove|list|push|clear)$ ]] \
         || die "'agent ${1:-}' runs on the host itself (without -H); remotely: agent set, remove, list, push, clear"
       remote_run "$TARGET_HOSTS" agent "$@" ;;
+    trust-group)
+      [[ ${1:-} =~ ^(list|apply|rekey|export|import)$ ]] \
+        || die "usage: $0 [-H ID] trust-group list [G] | apply [G] | rekey NODE  |  $0 -H A,B trust-group link|unlink G"
+      [[ ${1:-} == list || $TARGET_HOSTS != *,* ]] || die "several hosts (-H $TARGET_HOSTS) only for 'trust-group list' (and link/unlink)"
+      remote_run "$TARGET_HOSTS" trust-group "$@" ;;
     manager|controller) die "'$cmd' runs on the host itself (without -H)" ;;
     *)       usage ;;
   esac
@@ -2887,6 +3386,7 @@ if [[ -z ${NODEMGR:-} ]]; then
       if [[ $cmd == add ]] && has_flag --mount "$@"; then roots_current; fi
       manager_run node "$cmd" "$@" || exit; after_cmd "$cmd"; exit 0 ;;
     volume) need_docker; manager_run volume "$@"; exit ;;
+    trust-group) need_docker; manager_run trust-group "$@"; exit ;;
     agent)
       need_docker
       case ${1:-} in
@@ -2910,5 +3410,6 @@ case "$cmd" in
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;
   volume)  need_root; need_docker; cmd_volume "$@" ;;
   agent)   need_root; need_docker; cmd_agent "$@" ;;
+  trust-group) need_root; need_docker; cmd_trust "$@" ;;
   *)      usage ;;
 esac

@@ -105,7 +105,7 @@ fi
 if [[ -n $local_caller ]]; then
   export KHAOS_TRUST=host
   case $cmd in
-    node|proxy|controller|volume|agent) ;;
+    node|proxy|controller|volume|agent|trust-group) ;;
     *) deny "'$cmd' is not a node-manager command" ;;
   esac
   [[ $sub != add || ${args[2]:-} != nodemgr ]] || deny "the node manager is started with 'khaos-nodes.sh manager start'"
@@ -158,7 +158,24 @@ case $cmd in
     audit_cmd
     take_secret --value KHAOS_AGENT_VALUE
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
-  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, node status, volume, agent, proxy domains, proxy logs)" ;;
+  trust-group)
+    # trust groups (docs/adr/0010): list|apply [G], rekey NODE (khaos nodes only), export G,
+    # import G --host ID ... (half of a client's 'link'). link/unlink run on the client.
+    case ${args[1]:-} in
+      list|apply) (( ${#args[@]} <= 3 )) || deny "trust-group ${args[1]} [G]" ;;
+      export)     (( ${#args[@]} == 3 )) || deny "trust-group export G" ;;
+      import)     ;;
+      rekey)
+        (( ${#args[@]} == 3 )) || deny "trust-group rekey NODE"
+        name=${args[2]}
+        [[ $name != nodemgr && $name != ctl && $name != -* ]] || deny "trust-group rekey: $name is not a khaos node"
+        role=$(docker container inspect -f '{{index .Config.Labels "khaos.node"}}' "$name" 2>/dev/null || true)
+        [[ -z $role || $role == khaos ]] || deny "$name is a $role node — trust groups are for khaos nodes" ;;
+      *)          deny "trust-group: list, apply, rekey, export or import (link/unlink run on the client)" ;;
+    esac
+    audit_cmd
+    exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
+  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, node status, volume, agent, trust-group, proxy domains, proxy logs)" ;;
 esac
 
 for a in "${args[@]:2}"; do

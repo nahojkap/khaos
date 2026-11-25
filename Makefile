@@ -10,10 +10,11 @@ KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id
 
 SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-agents.sh \
               images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh
+              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh \
+              images/khaos-node/khaos-hc-peers.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
-.PHONY: help lint images up test demo demo-volumes demo-agents down clean
+.PHONY: help lint images up test demo demo-volumes demo-agents demo-trust down clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -286,6 +287,8 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	KEY=$(KEY) tests/status.sh
 	@echo "--- ctl's Tailscale port on the host's LAN address (tests/ts-lan.sh)"
 	KEY=$(KEY) tests/ts-lan.sh
+	@echo "--- trust groups: nodes that drive each other's hc terminals (tests/trust.sh)"
+	KEY=$(KEY) tests/trust.sh
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"
@@ -350,6 +353,9 @@ demo-volumes: up images ## only the volume/mount tests (restarts the node manage
 
 demo-agents: up images ## only the tag/agent credential tests (restarts the node manager, applies the controller)
 	KEY=$(KEY) tests/agents.sh
+
+demo-trust: up images ## only the trust-group tests (restarts the node manager, applies the controller)
+	KEY=$(KEY) tests/trust.sh
 
 down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	@# everything below goes through the node manager, which must run these scripts:

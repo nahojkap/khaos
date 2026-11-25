@@ -128,6 +128,16 @@ if command -v herdr-core >/dev/null && [[ -d $home ]]; then
       PATH=/usr/local/bin:/usr/bin:/bin KHAOS_WS="$ws" \
     bash -lc 'cd "$KHAOS_WS" && unset KHAOS_WS && exec hc server start' </dev/null >/dev/null 2>&1 \
     || warn "could not start the hc server (hc starts one when it's first used)"
+  # trust groups (docs/adr/0010): the other members as hc machines, kept in step with
+  # /etc/ssh/trust/peers; detached, so tini (not sshd or the app) adopts it. Without a
+  # group it makes one pass (removing what it added) and ends.
+  if [[ -x /usr/local/bin/khaos-hc-peers ]]; then
+    # shellcheck disable=SC2016  # expanded by the login user's bash
+    ( setpriv --reuid="$SSH_USER" --regid="$SSH_USER" --init-groups -- \
+        env -i HOME="$home" USER="$SSH_USER" LOGNAME="$SSH_USER" SHELL=/bin/bash \
+          PATH=/usr/local/bin:/usr/bin:/bin KHAOS_WS="$ws" \
+        bash -lc 'cd "$KHAOS_WS" && unset KHAOS_WS && exec khaos-hc-peers' </dev/null >/dev/null 2>&1 & )
+  fi
 fi
 
 /usr/sbin/sshd -t

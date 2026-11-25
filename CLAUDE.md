@@ -46,6 +46,18 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   `$STATE_DIR/agents` (root-only, written only by the node manager); copied into khaos
   nodes with `docker exec -u <user>` from stdin (never mounted, never written into a
   node's home from the host). The login container and `--to`/`share` are host-only.
+- Trust groups (docs/adr/0010): off by default; a node is in at most one (label
+  `khaos.trust-group=G[:lead]`, the only record). Trust keys are made in the node as its
+  user; only public keys leave it (`$NODES_DIR/<n>/trust-key.pub`). Other nodes' keys go
+  only into the root-owned, read-only `/etc/ssh/trust/<user>` (rendered by the node
+  manager, never the user's `~/.ssh`), each with `from=` the other node's host's khaos
+  /24, `restrict` and `command="herdr-core connect"`; host keys pinned, no TOFU. Members
+  reach members; a lead reaches members and nobody reaches it. No node may gain agent
+  credentials through trust (members equal, a lead ⊇ members): refused on node add,
+  agent set and import. Cross-host links only by a client through both node managers
+  (`trust-group link`), as snapshots — never by a node manager or a sync key.
+- hc (docs/adr/0011): its server starts with the node (login user, /workspace, login
+  environment); the pinned binary is never replaced in a node.
 - Secrets (agent credentials, Tailscale auth keys) are never in an argv (`/proc/*/cmdline`
   is world-readable on the host), a log or output: they travel in the NUL arguments,
   `nodemgr-run` redacts them and moves them into env (`KHAOS_AGENT_VALUE`,

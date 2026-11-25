@@ -164,6 +164,17 @@ RUN apt-get update \
 COPY workspace.sh /etc/profile.d/khaos-workspace.sh
 # agent credentials from the node manager ('khaos-nodes.sh agent push'), in login shells
 COPY khaos-agents.sh /etc/profile.d/khaos-agents.sh
+# trust groups (docs/adr/0010), khaos nodes only: a member's sshd also takes the other
+# members' trust keys from /etc/ssh/trust/<user> (root-owned, mounted read-only by
+# khaos-nodes.sh), and its ssh their Host entries (pinned host keys); missing on nodes
+# outside a group. khaos-hc-peers keeps hc's machine list in step with them.
+COPY khaos-hc-peers.sh /usr/local/bin/khaos-hc-peers
+RUN sed -i 's|^AuthorizedKeysFile .*|AuthorizedKeysFile /etc/ssh/authorized_keys/%u /etc/ssh/trust/%u .ssh/authorized_keys|' /etc/ssh/sshd_config \
+ && grep -qx 'AuthorizedKeysFile /etc/ssh/authorized_keys/%u /etc/ssh/trust/%u .ssh/authorized_keys' /etc/ssh/sshd_config \
+ && printf '%s\n' '# khaos trust group: the other members (docs/adr/0010); missing outside a group' \
+      'Include /etc/ssh/trust/ssh_config' >/etc/ssh/ssh_config.d/khaos-trust.conf \
+ && chmod 644 /etc/ssh/ssh_config.d/khaos-trust.conf \
+ && chmod 755 /usr/local/bin/khaos-hc-peers
 RUN install -d -o "$SSH_USER" -g "$SSH_USER" /workspace \
  # /mounts/<name>: where 'node add --volume/--tmpfs/--mount' put their mounts (docs/adr/0004)
  && install -d -m 755 /mounts
