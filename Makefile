@@ -327,6 +327,9 @@ demo-agents: up images ## only the tag/agent credential tests (restarts the node
 	KEY=$(KEY) tests/agents.sh
 
 down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
+	@# everything below goes through the node manager, which must run these scripts:
+	@# recreate it from the current image first (refused otherwise)
+	-! docker container inspect nodemgr >/dev/null 2>&1 || $(SUDO) ./khaos-nodes.sh manager start >/dev/null
 	-$(SUDO) ./khaos-nodes.sh proxy stop
 	-for n in $$(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}'); do \
 	  $(SUDO) ./khaos-nodes.sh node remove $$n --purge; done

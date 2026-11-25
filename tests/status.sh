@@ -56,7 +56,29 @@ has "$out" "^  ok conf       $(readlink -f "$CONF")$"
 has "$out" '^  ok keys       1 admin key\(s\), [0-9]+ sync key\(s\)'
 has "$out" '^  ok sync       no WireGuard peers: nothing to sync$'
 has "$out" '^  ok log        .*khaos-nodemgr\.log \(last entry: [0-9-]+ [0-9:]+\)'
+has "$out" "^  ok scripts    the same khaos-nodes.sh / khaos-setup.sh as $PWD$"
 hasnt "$out" '^  (!!|xx) '
+
+rules() { sudo iptables-save | sed -e '/^#/d' -e 's/ \[[0-9]*:[0-9]*\]$//'; }   # without the counters
+step "1b. the manager's scripts aren't this khaos-nodes.sh / khaos-setup.sh: node commands refused, status says so"
+for f in khaos-nodes.sh khaos-setup.sh; do
+  docker exec nodemgr sh -c "echo '# other' >>/opt/khaos/$f"
+  st_run out rc manager status
+  eq "$rc" 1 "exit status ($f differs)"
+  has "$out" "^  xx scripts    not the khaos-nodes.sh / khaos-setup.sh in $PWD: node commands refused — make images"
+  refused "khaos-nodemgr:latest was built from other khaos-nodes.sh / khaos-setup.sh than $PWD's — rebuild it there (cd $PWD && make images), then: ./khaos-nodes.sh manager start" kn node list
+  # the image rebuilt, the manager not recreated yet
+  t=$(conf_with 'NODE_MGR_IMAGE=khaos-node:latest'); tmps+=("$t")
+  refused "the node manager still runs an older image than khaos-node:latest, with other khaos-nodes.sh / khaos-setup.sh than $PWD's — recreate it: ./khaos-nodes.sh manager start" \
+    sudo env CONF="$t" ./khaos-nodes.sh node list
+  fw=$(rules)
+  refused "./khaos-nodes.sh manager start" kn controller start
+  eq "$(rules)" "$fw" "the firewall (untouched)"
+  docker exec nodemgr sed -i '$d' "/opt/khaos/$f"
+done
+st_run out rc manager status
+eq "$rc" 0 "exit status (back)"
+kn node list >/dev/null || fail "node list after the scripts are back"
 
 step "2. manager status: stale image, another khaos.conf, MOUNT_ROOTS changed — !!, still exit 0"
 docker tag khaos-node:latest khaos-status-test:mgr

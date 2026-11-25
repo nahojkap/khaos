@@ -1805,6 +1805,10 @@ manager_status() {   # on the host
   [[ $(label "$MGR" khaos.node) == manager ]] || { st bad container "$MGR exists, but isn't the node manager"; return 1; }
   local up=0; if st_container "$MGR"; then up=1; fi
   st_image "$MGR" "$NODE_MGR_IMAGE" "khaos-nodes.sh manager start"
+  if (( up )); then
+    if mgr_script_current; then st ok scripts "the same khaos-nodes.sh / khaos-setup.sh as $SELF_DIR"
+    else st bad scripts "not the khaos-nodes.sh / khaos-setup.sh in $SELF_DIR: node commands refused — make images (or docker build -f images/nodemgr/Dockerfile -t $NODE_MGR_IMAGE .), then manager start"; fi
+  fi
   local c want have
   c=$(label "$MGR" khaos.conf)
   if [[ $c == "$(readlink -f "$CONF")" ]]; then st ok conf "$c"
@@ -2336,11 +2340,32 @@ client_args() {   # resolve files and downloads on this side: the manager can't 
 # On the host, too, nodes are managed only by the node manager: the command goes
 # through the same gate (nodemgr-run) and audit log as remote ones — as the host's
 # root it may also manage the controller and the proxy.
-manager_run() {
+# the manager's copy of the scripts (baked into its image) is this one? A host script
+# newer than its image would send it options it doesn't know
+mgr_script_current() {
+  local f mine theirs
+  for f in khaos-nodes.sh khaos-setup.sh; do
+    mine=$(sha256sum <"$SELF_DIR/$f")
+    theirs=$(docker exec "$MGR" sh -c "sha256sum </opt/khaos/$f" 2>/dev/null || true)
+    [[ $mine == "$theirs" ]] || return 1
+  done
+}
+
+manager_ready() {   # dies unless the node manager runs, with this host's scripts
   if ! docker container inspect "$MGR" >/dev/null 2>&1 || [[ $(label "$MGR" khaos.node) != manager ]]; then
     die "the node manager isn't running, and all node changes go through it — start it: $0 manager start --key-file <admin key.pub>"
   fi
   [[ $(docker inspect -f '{{.State.Running}}' "$MGR") == true ]] || die "the node manager ($MGR) isn't running — 'docker logs $MGR', or '$0 manager start'"
+  mgr_script_current && return 0
+  local want; want=$(docker image inspect -f '{{.Id}}' "$NODE_MGR_IMAGE" 2>/dev/null || true)
+  if [[ $want != "$(docker inspect -f '{{.Image}}' "$MGR")" ]]; then
+    die "the node manager still runs an older image than $NODE_MGR_IMAGE, with other khaos-nodes.sh / khaos-setup.sh than $SELF_DIR's — recreate it: $0 manager start"
+  fi
+  die "$NODE_MGR_IMAGE was built from other khaos-nodes.sh / khaos-setup.sh than $SELF_DIR's — rebuild it there (cd $SELF_DIR && make images), then: $0 manager start"
+}
+
+manager_run() {
+  manager_ready
   client_args "$@"
   local caller; caller=host:${SUDO_USER:-$(id -un)}
   printf '%s\0' "${CLIENT_ARGS[@]}" \
@@ -2726,6 +2751,7 @@ controller_host() {
       if [[ -n $ts_addr ]] && ! ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$ts_addr"; then
         die "CONTROLLER_TS_ADDR: $ts_addr isn't an address of this host"
       fi
+      manager_ready   # before the firewall changes
       controller_rules
       local a=(controller start --user "$CONTROLLER_USER" --sudo "$CONTROLLER_SUDO"
                --tailscale "$CONTROLLER_TAILSCALE" --ts-routes "$CONTROLLER_TS_ROUTES"
