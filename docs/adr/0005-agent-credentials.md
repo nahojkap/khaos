@@ -24,6 +24,8 @@ The constraints:
   one login on many nodes and hosts invalidate each other the first time one refreshes.
 - A khaos node is not trusted by other nodes. A shared, writable `~/.claude` would let
   one node plant hooks or settings (`settings.json` hooks run commands) in every other.
+  (Amended by ADR 0010: except within a trust group, which a node joins only on
+  request, and whose members must get the same credentials.)
 - Secrets must not show up in `ps` (`/proc/*/cmdline` is readable by every user on the
   host, for container processes too), `docker inspect`, logs or the audit log.
 
