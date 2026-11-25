@@ -1,6 +1,6 @@
 # Spec: node tags and agent credentials
 
-Implements [ADR 0005](../adr/0005-agent-credentials.md). Tests: `tests/agents.sh`
+Tests: `tests/agents.sh`
 (`make demo-agents`, part of `make demo`), numbered as in §9.
 
 ## 1. Terms
@@ -112,8 +112,7 @@ had codex.
 
 ## 8. Docs, invariants
 
-- `khaos-nodes.sh` usage; README "Coding agents"; CLAUDE.md invariant; this spec and
-  the ADR.
+- `khaos-nodes.sh` usage; README "Coding agents"; CLAUDE.md invariant; this spec.
 - `khaos-node` image: Codex (static binary) and Gemini (npm tarball, Debian Node.js),
   pinned by sha256 / sha512 integrity; `/etc/gemini-cli/settings.json` turns off
   Gemini's update checks; `/etc/profile.d/khaos-agents.sh`. The controller and node

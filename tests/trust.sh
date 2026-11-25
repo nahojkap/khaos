@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# tests/trust.sh — trust groups (docs/adr/0010) and the hc details they rely on
-# (docs/adr/0011).
+# tests/trust.sh — trust groups and the hc details they rely on.
 #
 # For the dev container's sandbox only (run by 'make demo' and 'make demo-trust'): it
 # restarts the node manager, applies the controller, adds and removes the nodes ua, ub,
@@ -300,9 +299,9 @@ sudo test ! -e "$STATE/trust/dev" || fail "unlink kept the snapshot"
 ! body ua admin | matches c2.h2 || fail "ua still accepts c2.h2"
 docker exec ctl rm -f /tmp/k2 /tmp/k2.pub /tmp/k2h /tmp/k2h.pub
 
-# ----------------------------------------------------------- hc (ADR 0011) --
+# ----------------------------------------------------------------------- hc --
 step "19. hc through the forced command: the line hc sends; 'hc machine update' can't put another hc there"
-docker exec ua ps -eo args | matches -F "exec \"\$p\" connect" || fail "hc's remote line changed (docs/adr/0011)"
+docker exec ua ps -eo args | matches -F "exec \"\$p\" connect" || fail "hc's remote line changed"
 out=$(run ua 'timeout 60 hc machine update ub.h1' 2>&1) && fail "hc machine update went through: $out"
 grep -qF '"kind":"install_failed"' <<<"$out" || fail "hc machine update: $out"
 run ub 'test ! -e ~/.local/bin/herdr-core' || fail "an unpinned hc in ub's home"

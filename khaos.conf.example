@@ -37,14 +37,14 @@ CONTROLLER_PUBLISH=""       # e.g. 2222: its SSH on that host port (a bastion)
 CONTROLLER_INTERNET=0       # 1 = direct internet for ctl (else only through the edge proxy)
 CONTROLLER_TAILSCALE=0      # 1 = also this host's Tailscale gateway (advertises the controller
                             # subnet, never khaos); needs CONTROLLER_INTERNET=1 or the proxy.
-                            # Required on a host with WireGuard peers (docs/adr/0006),
-                            # and it carries their tunnel (docs/adr/0007)
+                            # Required on a host with WireGuard peers,
+                            # and it carries their tunnel
 CONTROLLER_TS_ROUTES=""     # advertise these controller subnets instead (default: this host's)
 CONTROLLER_TS_SSH=0         # 1 = Tailscale SSH as well
 CONTROLLER_TS_PORT=""       # e.g. 41641: hosts on the same LAN (one public address) connect
                             # directly, not through a Tailscale relay: tailscaled in ctl
                             # listens on this UDP port, the host publishes it on its LAN
-                            # address and ctl offers that address (docs/adr/0009). Needs
+                            # address and ctl offers that address. Needs
                             # CONTROLLER_INTERNET=1; not WG_PORT
 CONTROLLER_TS_ADDR=""       # that LAN address (default: the source of the default route,
                             # looked up at 'controller start')
@@ -54,7 +54,6 @@ CONTROLLER_TS_ADDR=""       # that LAN address (default: the source of the defau
 # with the peer commands. Get each line by running './khaos-setup.sh wg-keys' (as root) on that host.
 #   "id|public-key|tailnet-ip:port|sync-key"   the endpoint is that host's ctl on the tailnet:
 # the tunnel runs over Tailscale, relayed by each host's ctl, so no host opens a port
-# (docs/adr/0007)
 WG_PEERS=(
   # "2|AbCd...=|100.101.102.103:51820|AAAAC3NzaC1lZDI1NTE5..."
 )
@@ -70,7 +69,7 @@ NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets
 PROXY_MODE=allowlist                # edge proxy: allowlist (only listed domains) or open
 SYNC_INTERVAL=30                    # seconds between proxy-domain syncs with the other hosts
 
-# Mounts on khaos nodes (docs/adr/0004-node-volumes.md). Managed volumes and tmpfs need
+# Mounts on khaos nodes. Managed volumes and tmpfs need
 # nothing here. Host folders ('node add --mount SRC:DST', from this host only) must be
 # under one of MOUNT_ROOTS: real paths, no symlinks, nothing like /etc, /run or $STATE_DIR.
 # 'manager start' mounts them read-only into the node manager: restart it after a change.

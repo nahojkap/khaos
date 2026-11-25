@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/wg-relay.sh — the WireGuard tunnel between hosts runs over the tailnet, relayed by
-# each host's ctl (khaos-ts-nat, docs/adr/0007). Two stand-in hosts, each behind a
+# each host's ctl (khaos-ts-nat). Two stand-in hosts, each behind a
 # stand-in gateway (the controller image running khaos-ts-nat), on a stand-in tailnet
 # (a Docker network with Tailscale's MTU, its interface renamed tailscale0):
 #

@@ -1,5 +1,5 @@
 # khaos-controller: the controller image (never for khaos nodes) — each host's one
-# controller, ctl (docs/adr/0003): khaos-node plus khaos-nodes (manage khaos nodes on any
+# controller, ctl: khaos-node plus khaos-nodes (manage khaos nodes on any
 # host via its node manager: khaos-nodes -H <id>; defaults to its own host), tmux, jq,
 # rsync — and Tailscale, which links remote clients to the controller networks; khaos is
 # never advertised or forwarded to.

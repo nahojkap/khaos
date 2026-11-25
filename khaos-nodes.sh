@@ -25,7 +25,7 @@
 #                  Default: KHAOS_JUMP from the environment, never in a controller; on a
 #                  host only for --ssh-config (-H goes through the tunnel there). Set it
 #                  where you connect from (e.g. a laptop): every host is reached through
-#                  that one bastion (docs/adr/0002). sudo drops it: use
+#                  that one bastion. sudo drops it: use
 #                  'sudo --preserve-env=KHAOS_JUMP', or -J. On a host without either,
 #                  --ssh-config jumps through that host's controller, ctl.
 #   --via ADDR     reach the node manager at ADDR instead of its DNS name (single -H only)
@@ -53,7 +53,7 @@
 #                                    (then: node add NAME --replace). Exit 1 if one is down
 #
 # Managed volumes — folders in $STATE_DIR/volumes/V/data that nodes on the same host can
-# share (docs/adr/0004). Per host: -H ID works; several IDs only for 'volume list':
+# share. Per host: -H ID works; several IDs only for 'volume list':
 #   volume create V [--owner UID:GID] [--mode MODE]
 #                                    (default 1000:1000 — the login user — and 2770)
 #   volume list                      NAME OWNER MODE SIZE USED-BY ("a(ws)": a's workspace)
@@ -62,7 +62,7 @@
 #
 # Agent credentials — long-lived tokens and API keys for the coding agents, stored per
 # host (root-only, $STATE_DIR/agents) and copied into khaos nodes as
-# ~/.config/khaos/agents.env, read by login shells (docs/adr/0005). PROVIDER: claude
+# ~/.config/khaos/agents.env, read by login shells. PROVIDER: claude
 # ('claude setup-token' token or API key), copilot (fine-grained GitHub token), codex
 # (OpenAI API key), gemini (Gemini API key). -H ID[,ID...] works for all of these:
 #   agent set PROVIDER [--value-file FILE|-] [--tag T] [--applies-to REGEX]
@@ -90,7 +90,7 @@
 #                                    send this host's stored value to other hosts
 #
 # Trust groups — khaos nodes that may drive each other's hc terminals (hc machine add,
-# hc run --on) over SSH (docs/adr/0010). Off by default; 'node add --trust-group G'
+# hc run --on) over SSH. Off by default; 'node add --trust-group G'
 # joins. Members reach every other member, a lead (G:lead) reaches the members and is
 # reached by nobody. A group is one trust domain: its members must get the same agent
 # credentials (a lead at least theirs) — refused otherwise. -H ID works:
@@ -103,7 +103,7 @@
 #                                    Through both node managers with your access to them
 #   -H A,B trust-group unlink G
 #
-# The controller — exactly one per host, ctl at 10.21.<ID>.3 (docs/adr/0003; host only):
+# The controller — exactly one per host, ctl at 10.21.<ID>.3 (host only):
 #   controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]
 #                                    create or update it from the CONTROLLER_* settings in
 #                                    khaos.conf (Tailscale gateway, published SSH port,
@@ -200,18 +200,18 @@
 # The controller's settings (khaos.conf, read by 'controller start'):
 #   CONTROLLER_USER=admin  CONTROLLER_SUDO=1
 #   CONTROLLER_TAILSCALE=1    also this host's Tailscale gateway (required on a host with
-#                             WireGuard peers, docs/adr/0006): it advertises the
+#                             WireGuard peers): it advertises the
 #                             controller subnet (CONTROLLER_TS_ROUTES to list others) so
 #                             remote clients reach it; khaos is never advertised. Needs
 #                             internet: CONTROLLER_INTERNET=1 (direct), else NODE_PROXY
 #                             (slower). Auth key: --ts-authkey(-file), else TS_AUTHKEY,
 #                             else the login URL in 'docker logs ctl'. CONTROLLER_TS_SSH=1:
 #                             Tailscale SSH too. It also carries the host's WireGuard
-#                             tunnel to the other hosts' gateways (udp/WG_PORT, docs/adr/0007).
+#                             tunnel to the other hosts' gateways (udp/WG_PORT).
 #   CONTROLLER_TS_PORT=41641  hosts on the same LAN: tailscaled's UDP port, published on the
 #                             host's LAN address (CONTROLLER_TS_ADDR, default: the default
 #                             route's source) and offered to the tailnet as a direct path,
-#                             instead of a Tailscale relay (docs/adr/0009). Needs
+#                             instead of a Tailscale relay. Needs
 #                             CONTROLLER_INTERNET=1
 #   CONTROLLER_PUBLISH=2222   its SSH on that host port (a bastion)
 #   CONTROLLER_INTERNET=1     direct internet for it (the firewall follows: 'controller
@@ -251,7 +251,7 @@ CONTROLLER_TS_ROUTES=""
 CONTROLLER_TS_SSH=0
 CONTROLLER_INTERNET=0
 CONTROLLER_PUBLISH=""
-CONTROLLER_TS_PORT=""   # ctl's Tailscale port, published on the host's LAN address (docs/adr/0009)
+CONTROLLER_TS_PORT=""   # ctl's Tailscale port, published on the host's LAN address
 CONTROLLER_TS_ADDR=""   # that address; empty: the source of the host's default route
 TS_AUTHKEY=""
 NODE_PROXY=""
@@ -264,9 +264,9 @@ PROXY_MODE=allowlist # or open (any public destination; private ranges always bl
 TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"   # external resolvers for a Tailscale gateway with direct internet
 SYNC_INTERVAL=30     # seconds between proxy-domain syncs (node manager)
 WG_PEERS=()
-WG_PORT=51820        # the host's WireGuard port: ctl, as a gateway, relays it (docs/adr/0007)
+WG_PORT=51820        # the host's WireGuard port: ctl, as a gateway, relays it
 KHAOS_TO_EDGE=() CTRL_TO_EDGE=()   # read to keep khaos.conf in line
-MOUNT_ROOTS=()       # host folders allowed for --mount (docs/adr/0004); empty = off
+MOUNT_ROOTS=()       # host folders allowed for --mount; empty = off
 TMPFS_MAX=1g         # largest --tmpfs SIZE
 
 CONF="${CONF:-$SELF_DIR/khaos.conf}"
@@ -278,7 +278,7 @@ PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generate
 STATE_FILE=$PROXY_DIR/domains.state       # global list, synced between hosts
 LOCAL_FILE=$PROXY_DIR/local-domains       # this host only
 VOL_DIR=$STATE_DIR/volumes                # managed volumes: VOL_DIR/<V>/data
-AGENT_DIR=$STATE_DIR/agents               # agent credentials (docs/adr/0005)
+AGENT_DIR=$STATE_DIR/agents               # agent credentials
 [[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
 
 # Who called the node manager: 'host' (the host's own khaos-nodes.sh, via docker exec) or
@@ -364,7 +364,7 @@ node_no_proxy() { echo ".$DNS_DOMAIN,$KHAOS_PREFIX.0.0/16,$CTRL_PREFIX.0.0/16,lo
 
 key_count() { local f=$1; if [[ -f $f ]]; then grep -c . "$f" || true; else echo 0; fi; }   # grep -c says 0 too
 
-CTRL=ctl                                  # this host's one controller (docs/adr/0003)
+CTRL=ctl                                  # this host's one controller
 ctl_ip() { echo "$CTRL_PREFIX.$1.3"; }     # ...always at .3, on every host
 MGR=nodemgr
 mgr_ip() { echo "$CTRL_PREFIX.$1.4"; }     # every host's node manager is at .4 (other hosts rely on it)
@@ -426,7 +426,7 @@ copy_home() {
 }
 
 # ---------------------------------------------------------- volumes, mounts --
-# docs/adr/0004, docs/specs/node-volumes.md. Three kinds of mount on khaos nodes (never
+# docs/specs/node-volumes.md. Three kinds of mount on khaos nodes (never
 # on ctl or the node manager): managed volumes ($VOL_DIR/<V>/data, at /workspace/data
 # with --workspace or at /mounts/<name> with --volume), tmpfs, and host folders under
 # MOUNT_ROOTS (host only). The node's labels are the only record of them:
@@ -741,7 +741,7 @@ mount_plan() {
 }
 
 # ----------------------------------------------------------- agent credentials --
-# docs/adr/0005, docs/specs/agent-credentials.md. A store per host, in the manager:
+# docs/specs/agent-credentials.md. A store per host, in the manager:
 # $AGENT_DIR/<provider> ("VAR=value"), <provider>.meta (set=, by=, and its scope: tag=,
 # re= — which nodes get it), and what each node was given, $AGENT_DIR/nodes/<node>
 # ("provider fingerprint" lines). A node gets a provider when it's stored, the node's
@@ -922,7 +922,7 @@ agent_set() {
   trust_lock; agent_lock   # this order everywhere: node add holds the first, then takes the second
   printf '%s=%s\n' "$var" "$value" >"$AGENT_DIR/.$p.new"; chmod 600 "$AGENT_DIR/.$p.new"
   printf 'set=%s\nby=%s\ntag=%s\nre=%s\n' "$(date -Is)" "${KHAOS_CLIENT:-?}" "$SEL_TAG" "$SEL_RE" >"$AGENT_DIR/.$p.meta.new"
-  # kept until the trust groups are checked with the new value and scope (docs/adr/0010)
+  # kept until the trust groups are checked with the new value and scope
   local f; for f in "$p" "$p.meta"; do
     if [[ -f $AGENT_DIR/$f ]]; then cp -p "$AGENT_DIR/$f" "$AGENT_DIR/.$f.old"; else rm -f "$AGENT_DIR/.$f.old"; fi
   done
@@ -1083,7 +1083,7 @@ cmd_agent() {
 }
 
 # ---------------------------------------------------------------- trust groups --
-# docs/adr/0010. Members of a trust group may drive each other's hc terminals over SSH
+# Members of a trust group may drive each other's hc terminals over SSH
 # (hc machine add / hc run --on). Each member has a key of its own, made in the node as
 # its login user (~/.ssh/khaos_trust_ed25519); only the public key leaves it, to
 # $NODES_DIR/<n>/trust-key.pub. Per member the manager renders $NODES_DIR/<n>/trust/,
@@ -1198,7 +1198,7 @@ trust_creds_ok() {
         "$g" "$x" "$xr" "$y" "${miss[*]}" >&2
     done <<<"$2"
   done <<<"$2"
-  (( ! bad )) || { printf '   members of a group must get the same agent credentials, a lead at least theirs (docs/adr/0010)\n' >&2; return 1; }
+  (( ! bad )) || { printf '   members of a group must get the same agent credentials, a lead at least theirs\n' >&2; return 1; }
 }
 trust_check_all() {   # every local group, as the store and the labels are now
   local g rc=0
@@ -1297,7 +1297,7 @@ trust_image_check() {
      grep -qx "Include /etc/ssh/trust/ssh_config" /etc/ssh/ssh_config.d/khaos-trust.conf 2>/dev/null && echo ssh-include
      command -v herdr-core >/dev/null && echo hc' 2>/dev/null || true)
   grep -qiE '^authorizedkeysfile .* /etc/ssh/trust/%u( |$)' <<<"$out" && grep -qx ssh-include <<<"$out" \
-    || die "image '$1' can't be in a trust group: its sshd doesn't read /etc/ssh/trust/%u, or its ssh doesn't include /etc/ssh/trust/ssh_config — rebuild it (FROM khaos-node, docs/adr/0010)"
+    || die "image '$1' can't be in a trust group: its sshd doesn't read /etc/ssh/trust/%u, or its ssh doesn't include /etc/ssh/trust/ssh_config — rebuild it (FROM khaos-node)"
   grep -qx hc <<<"$out" || warn "image '$1' has no hc (herdr-core): the trust group's keys only work with hc"
 }
 
@@ -1517,7 +1517,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   fi
 
   docker network inspect "$KHAOS_NET" >/dev/null 2>&1 || die "network '$KHAOS_NET' missing — run 'khaos-setup.sh up' first"
-  # never khaos nodes without the controller (docs/adr/0003)
+  # never khaos nodes without the controller
   docker container inspect "$CTRL" >/dev/null 2>&1 \
     || die "this host has no controller yet — create it first, on the host: khaos-nodes.sh controller start --key-file <admin key.pub>"
   docker image inspect "$image" >/dev/null 2>&1 \
@@ -1539,7 +1539,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
     agents=all
     if [[ $exists == 1 ]]; then agents=$(label "$name" khaos.agents); agents=${agents:-all}; fi
   fi
-  # trust group (docs/adr/0010): kept on --replace unless given or cleared; checked
+  # trust group: kept on --replace unless given or cleared; checked
   # (image, size, agent credentials) before the old container goes
   local old_trust=""
   [[ $exists == 0 ]] || old_trust=$(label "$name" khaos.trust-group)
@@ -1599,7 +1599,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   if [[ -n $old_trust && ${old_trust%%:*} != "${trust%%:*}" ]]; then
     trust_apply "${old_trust%%:*}"; log "$name left trust group ${old_trust%%:*}"
   fi
-  # the stored agent credentials it asks for (docs/adr/0005), or none any more
+  # the stored agent credentials it asks for, or none any more
   agent_lock
   if agent_stored || [[ -f $AGENT_DIR/nodes/$name ]]; then
     echo; log "agent credentials:"
@@ -1608,7 +1608,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
 }
 
 # ---------------------------------------------------------------- controller --
-# Exactly one per host: ctl at <CTRL_PREFIX>.<ID>.3 (docs/adr/0003). The host's
+# Exactly one per host: ctl at <CTRL_PREFIX>.<ID>.3. The host's
 # khaos-nodes.sh reads CONTROLLER_* from khaos.conf and passes every setting explicitly,
 # so the node manager never depends on its (possibly stale) copy of the file.
 
@@ -1633,7 +1633,7 @@ controller_check() {
   done
   [[ $3 == 0 || $5 == 1 || -n $8 ]] \
     || die "CONTROLLER_TAILSCALE=1 needs internet: CONTROLLER_INTERNET=1, or the edge proxy (NODE_PROXY, set by 'proxy start')"
-  # ctl's Tailscale port on the host's LAN address (docs/adr/0009)
+  # ctl's Tailscale port on the host's LAN address
   local tp=${10:-} ta=${11:-}
   if [[ -n $tp ]]; then
     [[ $tp =~ ^[1-9][0-9]{0,4}$ ]] && (( tp <= 65535 )) || die "CONTROLLER_TS_PORT must be a UDP port (1-65535) or empty, got '$tp'"
@@ -1645,9 +1645,9 @@ controller_check() {
     [[ -n $tp ]] || die "CONTROLLER_TS_ADDR needs CONTROLLER_TS_PORT"
     valid_lan_addr "$ta" || die "CONTROLLER_TS_ADDR: '$ta' isn't one of the host's LAN (or public) IPv4 addresses — not 127.x, 0.x, 100.64.0.0/10, $KHAOS_PREFIX.x.x or $CTRL_PREFIX.x.x"
   fi
-  # a host with WireGuard peers is a Tailscale gateway too (docs/adr/0006)
+  # a host with WireGuard peers is a Tailscale gateway too
   if [[ $3 != 1 && -n $(peer_host_ids | tr -dc 0-9) ]]; then
-    die "this host has WireGuard peers, so its controller must be a Tailscale gateway (docs/adr/0006): set CONTROLLER_TAILSCALE=1 in $(conf_shown) (with CONTROLLER_INTERNET=1, or the edge proxy)"
+    die "this host has WireGuard peers, so its controller must be a Tailscale gateway: set CONTROLLER_TAILSCALE=1 in $(conf_shown) (with CONTROLLER_INTERNET=1, or the edge proxy)"
   fi
 }
 
@@ -1778,7 +1778,7 @@ controller_start() {   # in the node manager (host caller only)
                -e TS_MODE=gateway -e "TS_HOSTNAME=$name-h$HOST_ID" -e "TS_SSH=$ts_ssh"
                -e "KHAOS_WG_PORT=$wg_port")   # relayed to the host over the tailnet
     [[ -n $ts_routes ]] && RUN_ARGS+=(-e "TS_ROUTES=$ts_routes")
-    # a direct path for the other hosts' gateways on the same LAN (docs/adr/0009): Docker
+    # a direct path for the other hosts' gateways on the same LAN: Docker
     # forwards the host's ADDR:PORT to tailscaled's port, and tailscaled offers it
     if [[ -n $ts_port ]]; then
       RUN_ARGS+=(-p "$ts_addr:$ts_port:$ts_port/udp"
@@ -2339,7 +2339,7 @@ ts_report() {
   done <<<"$gws"
 }
 
-st_lan() {   # ctl's Tailscale port on the host's LAN address, as it was started (docs/adr/0009)
+st_lan() {   # ctl's Tailscale port on the host's LAN address, as it was started
   local ep pub
   ep=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CTRL" | sed -n 's/^TS_LAN_ENDPOINT=//p')
   [[ -n $ep ]] || return 0
@@ -2400,7 +2400,7 @@ controller_status() {   # on the host
                     | docker exec -i "$CTRL" jq -r "$TS_JQ" 2>/dev/null || true)
     st_lan
     [[ -n $peers ]] || return "$ST_BAD"
-    # the tunnel to the other hosts runs through it (docs/adr/0007)
+    # the tunnel to the other hosts runs through it
     if docker exec "$CTRL" iptables -t nat -S KHAOS-TS-PRE 2>/dev/null \
          | grep -qF -- "--to-destination $CTRL_PREFIX.$HOST_ID.1:$WG_PORT"; then
       st ok relay "the tunnel (udp/$WG_PORT) to this host"
@@ -2946,7 +2946,7 @@ host_send() {
 }
 # trust_link link|unlink G — on the client, with -H A,B[,...]: every pair of those hosts
 # trusts (or no longer trusts) each other's members of G. Through each node manager with
-# the caller's own access; the managers never talk to each other (docs/adr/0010). Each
+# the caller's own access; the managers never talk to each other. Each
 # side checks the other's members (and their agent credentials) before anything changes.
 trust_link() {
   local op=$1 g=${2:-} ids id other out

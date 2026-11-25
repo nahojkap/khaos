@@ -20,7 +20,7 @@ help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
 
 lint: ## shellcheck all scripts, hadolint all Dockerfiles, no names from before one controller per host
-	@echo "no stale controller names (docs/adr/0003)"
+	@echo "no stale controller names"
 	! grep -nE 'node add [^`|]*--(controller|tailscale|publish)|remote[- ]controller' README.md khaos.conf.example \
 	  khaos-nodes.sh images/*/*.yaml images/*/Dockerfile images/*/*.sh
 	! grep -nE 'CTRL_INTERNET|PUBLISHED_TO_CTRL|NODE_CTRL_IMAGE' khaos-nodes.sh khaos-setup.sh khaos.conf.example \

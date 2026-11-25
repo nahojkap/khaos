@@ -7,7 +7,7 @@ set -euo pipefail
 umask 022            # 'docker exec' (the host's calls) starts with 0000: no world-writable files
 export NODEMGR=1     # khaos-nodes.sh: we are the node manager (sudo dropped the env)
 # Who called, for khaos-nodes.sh: 'host' only in the host's own branch below. Set here,
-# unconditionally — never passed on from this process's environment (docs/adr/0004).
+# unconditionally — never passed on from this process's environment.
 export KHAOS_TRUST=remote
 # Secrets reach khaos-nodes.sh only in these, never in its argv (/proc/*/cmdline is
 # readable by everyone on the host): an agent credential ('agent set ... --value V') and
@@ -135,7 +135,7 @@ case $cmd in
     audit_cmd
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
   volume)
-    # managed volumes (docs/adr/0004): volume create|remove NAME [options], volume list
+    # managed volumes: volume create|remove NAME [options], volume list
     case ${args[1]:-} in
       create|remove) [[ -n ${args[2]:-} && ${args[2]} != -* ]] || deny "volume ${args[1]}: missing volume name" ;;
       list)          [[ ${#args[@]} == 2 ]] || deny "volume list takes no arguments" ;;
@@ -144,7 +144,7 @@ case $cmd in
     audit_cmd
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
   agent)
-    # agent credentials (docs/adr/0005): set|remove PROVIDER [options], list, push|clear
+    # agent credentials: set|remove PROVIDER [options], list, push|clear
     # [options]. The login container and sharing with other hosts are host-only.
     case ${args[1]:-} in
       set|remove) [[ -n ${args[2]:-} && ${args[2]} != -* ]] || deny "agent ${args[1]}: missing provider" ;;
@@ -159,7 +159,7 @@ case $cmd in
     take_secret --value KHAOS_AGENT_VALUE
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
   trust-group)
-    # trust groups (docs/adr/0010): list|apply [G], rekey NODE (khaos nodes only), export G,
+    # trust groups: list|apply [G], rekey NODE (khaos nodes only), export G,
     # import G --host ID ... (half of a client's 'link'). link/unlink run on the client.
     case ${args[1]:-} in
       list|apply) (( ${#args[@]} <= 3 )) || deny "trust-group ${args[1]} [G]" ;;

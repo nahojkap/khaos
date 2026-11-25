@@ -24,10 +24,10 @@
 #   TS_SSH             1 = also enable Tailscale SSH (tailnet ACLs instead of SSH keys)
 #   TS_USERSPACE       auto (default: kernel networking if /dev/net/tun exists), 1, 0.
 #                      A gateway needs kernel networking to carry the host's WireGuard
-#                      tunnel (khaos-ts-nat, docs/adr/0007)
+#                      tunnel (khaos-ts-nat)
 #   KHAOS_WG_PORT      gateway: the host's WireGuard port (51820), relayed over the tailnet
 #   TS_PORT            gateway: tailscaled's UDP port (default: any), which the host
-#                      publishes on its LAN address (CONTROLLER_TS_PORT, docs/adr/0009)
+#                      publishes on its LAN address (CONTROLLER_TS_PORT)
 #   TS_LAN_ENDPOINT    gateway: that LAN ADDR:PORT, offered to the tailnet as a direct path
 #                      (tailscaled's TS_DEBUG_PRETENDPOINT): the other hosts' gateways on the
 #                      same LAN reach this one there, not through the router or a DERP relay
@@ -60,7 +60,7 @@ if [[ $MODE == gateway ]]; then
 fi
 
 # --- a remote client runs off-host: never on a khaos host's networks, where the only
-#     Tailscale is the host's controller (CONTROLLER_TAILSCALE=1, docs/adr/0003)
+#     Tailscale is the host's controller (CONTROLLER_TAILSCALE=1)
 if [[ $MODE == remote ]]; then
   addrs=$(ip -4 -o addr show scope global | awk '{print $4}')
   if grep -qE "^(${KHAOS_PREFIX//./\\.}|${CTRL_PREFIX//./\\.})\." <<<"$addrs"; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# khaos-ts-nat — a Tailscale gateway's NAT (docs/adr/0007). Run by ts-entrypoint.sh in
+# khaos-ts-nat — a Tailscale gateway's NAT. Run by ts-entrypoint.sh in
 # gateway mode with kernel networking, before tailscaled starts; 'tailscale up' gets
 # --snat-subnet-routes=false, because this does Tailscale's subnet-router SNAT itself.
 #

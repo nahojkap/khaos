@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# tests/gateway.sh — a host with WireGuard peers must be a Tailscale gateway
-# (docs/adr/0006): khaos-setup.sh peer add / up / apply / test and controller start; and
-# its tunnel runs over the tailnet through ctl (docs/adr/0007): peers at their gateways'
+# tests/gateway.sh — a host with WireGuard peers must be a Tailscale gateway:
+# khaos-setup.sh peer add / up / apply / test and controller start; and
+# its tunnel runs over the tailnet through ctl: peers at their gateways'
 # tailnet addresses, routed via ctl, the port open only to them. (The relay itself, in
 # ctl: tests/wg-relay.sh.)
 #

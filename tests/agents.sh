@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# tests/agents.sh — node tags and agent credentials (docs/adr/0005,
-# docs/specs/agent-credentials.md: the tests of its §9, numbered as there).
+# tests/agents.sh — node tags and agent credentials
+# (docs/specs/agent-credentials.md: the tests of its §9, numbered as there).
 #
 # For the dev container's sandbox only (run by 'make demo' and 'make demo-agents'): it
 # restarts the node manager, applies the controller, adds and removes the nodes ta, tb,

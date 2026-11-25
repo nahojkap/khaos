@@ -13,7 +13,7 @@
 #                                         (CONTROLLER_PUBLISH). No internet unless
 #                                         CONTROLLER_INTERNET=1 (ctl only).
 #
-#   Between hosts: WireGuard (khaos-wg), and it runs over Tailscale (docs/adr/0007): each
+#   Between hosts: WireGuard (khaos-wg), and it runs over Tailscale: each
 #     host's ctl is its Tailscale gateway and relays the tunnel's UDP port, so a host needs
 #     no inbound port, port forward or public address.
 #
@@ -33,8 +33,8 @@
 #                    (its endpoint is ctl's tailnet address: ctl must be logged in)
 #   peer add LINE    add/update a peer: the line 'wg-keys' printed on that host, or
 #   peer add ID PUBKEY TAILNET-IP:PORT [SYNCKEY]   (that host's ctl's 100.x address).
-#                    A host with peers must be a Tailscale gateway (CONTROLLER_TAILSCALE=1,
-#                    docs/adr/0006): peer add, up and apply refuse otherwise
+#                    A host with peers must be a Tailscale gateway (CONTROLLER_TAILSCALE=1):
+#                    peer add, up and apply refuse otherwise
 #   peer remove ID   remove a peer
 #   peer list        configured peers and their tunnel status
 #                    (add/remove re-apply right away; --no-apply to skip)
@@ -77,12 +77,12 @@ CTRL_TO_HOST=()               # local controller -> this host itself
 CONTROLLER_INTERNET=0         # 1 = the controller (ctl) gets direct internet access
 CONTROLLER_TAILSCALE=0        # 1 = ctl is this host's Tailscale gateway; required with peers
 CONTROLLER_TS_PORT=""         # ctl's Tailscale UDP port, published on the host's LAN address
-                              # (docs/adr/0009): let in, DNAT'ed, to ctl's tailscaled only
+                              # let in, DNAT'ed, to ctl's tailscaled only
 
 LOG_DROPS=1                   # log dropped packets (rate limited) with prefix "khaos-drop: "
 
 # WireGuard: one entry per OTHER host, "id|public-key|tailnet-ip:port|sync-key", the endpoint
-# being that host's ctl on the tailnet (docs/adr/0007). WG_MTU: the tunnel and the khaos
+# being that host's ctl on the tailnet. WG_MTU: the tunnel and the khaos
 # network; 1220 = Tailscale's 1280 less WireGuard's 60 bytes, so packets aren't fragmented.
 WG_IF=khaos-wg   WG_PORT=51820   WG_MTU=1220
 WG_IMAGE=khaos-wg:latest      # runs `wg` when wireguard-tools isn't installed (images/wg-tools)
@@ -140,7 +140,7 @@ KHAOS_DNS_IP=$KHAOS_PREFIX.$HOST_ID.2     KHAOS_IP_RANGE=$KHAOS_PREFIX.$HOST_ID.
 CTRL_SUBNET=$CTRL_PREFIX.$HOST_ID.0/24    CTRL_GW=$CTRL_PREFIX.$HOST_ID.1
 CTRL_DNS_IP=$CTRL_PREFIX.$HOST_ID.2       CTRL_IP_RANGE=$CTRL_PREFIX.$HOST_ID.128/25
 CTRL_ALL=$CTRL_PREFIX.0.0/16              # controller subnets of all hosts
-CTRL_NAME=ctl CTRL_IP=$CTRL_PREFIX.$HOST_ID.3   # the host's one controller (docs/adr/0003)
+CTRL_NAME=ctl CTRL_IP=$CTRL_PREFIX.$HOST_ID.3   # the host's one controller
 # Docker auto-assigns .128-.254 on khaos and controller; pin your own IPs in .3-.127
 [[ $KHAOS_SUBNET != "$EDGE_SUBNET" ]] || die "khaos subnet collides with edge subnet"
 [[ $CONTROLLER_INTERNET =~ ^[01]$ ]] || die "CONTROLLER_INTERNET must be 0 or 1 (got '$CONTROLLER_INTERNET' from $CONF)"
@@ -194,7 +194,7 @@ wg() {
   docker run --rm -i --network host --cap-add NET_ADMIN "${mnt[@]}" "$WG_IMAGE" "$@"
 }
 wg_enabled()  { (( ${#WG_PEERS[@]} > 0 )); }
-# Every host with WireGuard peers is a Tailscale gateway too (docs/adr/0006): remote
+# Every host with WireGuard peers is a Tailscale gateway too: remote
 # clients reach each host's ctl directly, not only through one bastion's tunnel.
 GATEWAY_HOWTO="set CONTROLLER_TAILSCALE=1 in $CONF (with CONTROLLER_INTERNET=1, or the edge proxy), then 'khaos-nodes.sh controller start'"
 require_gateway() {   # require_gateway WHAT — refused when this host has peers but no gateway
@@ -203,7 +203,7 @@ require_gateway() {   # require_gateway WHAT — refused when this host has peer
     || die "$1: this host has WireGuard peers, so its controller must be a Tailscale gateway — $GATEWAY_HOWTO"
 }
 peer_ids()    { local s; for s in "${WG_PEERS[@]}"; do echo "${s%%|*}"; done; }
-# The tunnel runs over the tailnet (docs/adr/0007): a peer's endpoint is its ctl's
+# The tunnel runs over the tailnet: a peer's endpoint is its ctl's
 # tailnet address (100.64.0.0/10), reached through our own ctl.
 ts_endpoint_ok() {   # ts_endpoint_ok IP:PORT
   [[ $1 =~ ^100\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}):([0-9]{1,5})$ ]] || return 1
@@ -368,7 +368,7 @@ validate_peers() {   # unique ids and keys, sane values
       || die "bad peer '$spec': id must be 1-254 and not this host's ($HOST_ID)"
     [[ $pub =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "bad peer '$spec': not a WireGuard public key"
     ts_endpoint_ok "$ep" \
-      || die "bad peer '$spec': the endpoint must be that host's ctl on the tailnet, 100.64-127.x.x:PORT (docs/adr/0007)"
+      || die "bad peer '$spec': the endpoint must be that host's ctl on the tailnet, 100.64-127.x.x:PORT"
     [[ -z $sk || $sk =~ $SYNC_KEY_RE ]] || die "bad peer '$spec': 4th field isn't an ed25519 sync key"
     [[ $seen_id  != *" $id "* ]]  || die "peer id $id is listed twice (khaos.conf and/or $PEERS_FILE)"
     [[ $seen_key != *" $pub "* ]] || die "peer key for id $id is listed twice"
@@ -421,7 +421,7 @@ wg_up() {
     [[ $wanted_ts == *" ${r%/32} "* ]] || ip route del "$r" via "$CTRL_IP" dev "$CTRL_BR"
   done
   if ip link show tailscale0 >/dev/null 2>&1; then
-    warn "this host runs Tailscale itself: its routes may take the tunnel's packets past $CTRL_NAME, and the other hosts accept them only from their peers' gateways (docs/adr/0007)"
+    warn "this host runs Tailscale itself: its routes may take the tunnel's packets past $CTRL_NAME, and the other hosts accept them only from their peers' gateways"
   fi
   log "WireGuard $WG_IF up with ${#WG_PEERS[@]} peer(s), over the tailnet through $CTRL_NAME (udp/$WG_PORT)"
 }
@@ -447,10 +447,10 @@ apply_rules() {
   local F=$FWD_CHAIN r id rk rc t
 
   # TCP across the tunnel: no bigger than it carries (the controller network's MTU is
-  # larger, docs/adr/0007). Doesn't decide anything, so it comes first.
+  # larger). Doesn't decide anything, so it comes first.
   if wg_enabled; then
     iptables -A "$F" -o "$WG_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
-    # No Tailscale inside the tunnel that runs over Tailscale (docs/adr/0007): each ctl
+    # No Tailscale inside the tunnel that runs over Tailscale: each ctl
     # offers its controller address as a "direct" path, which the tunnel would carry —
     # Tailscale in WireGuard in Tailscale, without end. ctl needs no UDP to another ctl,
     # so none crosses, in either direction; before the conntrack accepts below, so a
@@ -482,8 +482,8 @@ apply_rules() {
   # ctl's published SSH (CONTROLLER_PUBLISH): only DNAT'ed traffic from outside, never
   # from other bridges. Without a published port no such DNAT exists, so nothing matches.
   add_allow "$F" "tcp:$CTRL_IP:22" ! -i "br-+" -o "$CTRL_BR" -m conntrack --ctstate DNAT
-  # ctl's Tailscale port, published on the host's LAN address (CONTROLLER_TS_PORT,
-  # docs/adr/0009): the same, for tailscaled's UDP port only — the tunnel's port stays closed
+  # ctl's Tailscale port, published on the host's LAN address (CONTROLLER_TS_PORT):
+  # the same, for tailscaled's UDP port only — the tunnel's port stays closed
   if [[ -n $CONTROLLER_TS_PORT ]]; then
     add_allow "$F" "udp:$CTRL_IP:$CONTROLLER_TS_PORT" ! -i "br-+" -o "$CTRL_BR" -m conntrack --ctstate DNAT
   fi
@@ -551,7 +551,7 @@ apply_rules() {
   for r in "${KHAOS_TO_HOST[@]}"; do add_allow "$IN_CHAIN" "$r" -i "$KHAOS_BR"; done
   for r in "${CTRL_TO_HOST[@]}";  do add_allow "$IN_CHAIN" "$r" -i "$CTRL_BR" -s "$CTRL_IP"; done
   if wg_enabled; then
-    # the tunnel's port: only from the peers' gateways, relayed by ctl (docs/adr/0007);
+    # the tunnel's port: only from the peers' gateways, relayed by ctl;
     # from anywhere else (the LAN, the internet) it's closed
     for t in $(peer_ts_ips); do
       iptables -A "$IN_CHAIN" -i "$CTRL_BR" -s "$t" -d "$CTRL_GW" -p udp --dport "$WG_PORT" -j ACCEPT
@@ -792,10 +792,10 @@ run_test() {
     check "$CTRL_NAME is running${st:+ ($st)}"                         0 test "$st" = running
   fi
   check "nothing else on the controller network${strays:+ (found: ${strays% })}" 0 test -z "$strays"
-  if wg_enabled; then   # docs/adr/0006
+  if wg_enabled; then
     check "with peers, $CTRL_NAME is a Tailscale gateway" 0 \
       test "$(docker inspect -f '{{index .Config.Labels "khaos.tailscale"}}' "$CTRL_NAME" 2>/dev/null)" = 1
-    # docs/adr/0007: the tunnel goes through ctl, which relays it
+    # the tunnel goes through ctl, which relays it
     local t
     # shellcheck disable=SC2016  # $1.. are expanded by the inner bash
     check "$CTRL_NAME relays the tunnel (udp/$WG_PORT -> $CTRL_GW)" 0 bash -c \
@@ -946,12 +946,12 @@ cmd_peer_add() {
   fi
   [[ -z $sk || $sk =~ $SYNC_KEY_RE ]] || die "4th field isn't an ed25519 sync key (from 'wg-keys' on that host)"
   [[ $CONTROLLER_TAILSCALE == 1 ]] \
-    || die "peer add: a host with peers must be a Tailscale gateway (docs/adr/0006) — $GATEWAY_HOWTO"
+    || die "peer add: a host with peers must be a Tailscale gateway — $GATEWAY_HOWTO"
   [[ $id =~ ^[0-9]+$ ]] && (( id >= 1 && id <= 254 )) || die "peer id must be 1-254"
   [[ $id != "$HOST_ID" ]] || die "id $id is this host's own HOST_ID"
   [[ $pub =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "'$pub' is not a WireGuard public key"
   ts_endpoint_ok "$ep" \
-    || die "the endpoint must be that host's ctl on the tailnet, 100.64-127.x.x:PORT (from 'wg-keys' there; docs/adr/0007), got '${ep:-nothing}'"
+    || die "the endpoint must be that host's ctl on the tailnet, 100.64-127.x.x:PORT (from 'wg-keys' there), got '${ep:-nothing}'"
   if [[ -f $WG_KEY && $(wg_pubkey "$WG_KEY") == "$pub" ]]; then
     die "that's this host's own key"
   fi

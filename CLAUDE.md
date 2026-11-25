@@ -4,19 +4,19 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 
 ## Invariants — don't break these
 - Each host has exactly one controller: `ctl` at `<CTRL_PREFIX>.<ID>.3`, created only by
-  `khaos-nodes.sh controller start` (docs/adr/0003). Nothing else on the controller
+  `khaos-nodes.sh controller start`. Nothing else on the controller
   network but the node manager (.4) and CoreDNS (.2); `ctl` is a reserved name.
 - Khaos never reaches the internet, never initiates to controllers, never is advertised
   on Tailscale. Only a host's `ctl` (or an off-host remote client) runs Tailscale; a
   gateway refuses to start on khaos. A host with WireGuard peers must have `ctl` as its
-  Tailscale gateway (docs/adr/0006: peer add/up/apply and controller start refuse).
-- The WireGuard tunnel between hosts runs over the tailnet (docs/adr/0007): a peer's
+  Tailscale gateway (peer add/up/apply and controller start refuse).
+- The WireGuard tunnel between hosts runs over the tailnet: a peer's
   endpoint is its `ctl`'s 100.x address, routed via the local `ctl`, which relays only
   the host's WireGuard UDP port (`khaos-ts-nat`: masquerade out, DNAT in, the peer's
   address kept) and does the remote clients' SNAT itself (`--snat-subnet-routes=false`).
   The host's WireGuard port accepts only its peers' gateways, from the controller bridge.
   The only port published to `ctl` from outside besides SSH is tailscaled's own UDP port
-  (`CONTROLLER_TS_PORT`, on the host's LAN address; docs/adr/0009) — never the tunnel's.
+  (`CONTROLLER_TS_PORT`, on the host's LAN address) — never the tunnel's.
 - Controller → khaos is governed by `CTRL_TO_KHAOS` only, and only from `ctl`'s address;
   remote access hops through a host's `ctl`.
 - Nothing remote may manage the controller or the node manager — only khaos nodes
@@ -36,17 +36,17 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   SSH_ORIGINAL_COMMAND).
 - Bind-mount paths for node data must be identical on host and in the manager
   (`$STATE_DIR` mounted at the same path).
-- Mounts (docs/adr/0004): host folders only from the host (`KHAOS_TRUST=host`, set only
+- Mounts: host folders only from the host (`KHAOS_TRUST=host`, set only
   by `nodemgr-run`), only under `MOUNT_ROOTS`, and mount options are always built by
   khaos-nodes.sh (never passed through). Targets only `/mounts/<name>` and the workspace
   volume's `/workspace/data`. Volume data lives only in `$STATE_DIR/volumes`; `--purge`
   never deletes volumes. Never mounts on `ctl` or the node manager (except the manager's
   read-only `MOUNT_ROOTS`). Labels on the node are the only record of its mounts.
-- Agent credentials (docs/adr/0005): long-lived tokens/API keys only, stored per host in
+- Agent credentials: long-lived tokens/API keys only, stored per host in
   `$STATE_DIR/agents` (root-only, written only by the node manager); copied into khaos
   nodes with `docker exec -u <user>` from stdin (never mounted, never written into a
   node's home from the host). The login container and `--to`/`share` are host-only.
-- Trust groups (docs/adr/0010): off by default; a node is in at most one (label
+- Trust groups: off by default; a node is in at most one (label
   `khaos.trust-group=G[:lead]`, the only record). Trust keys are made in the node as its
   user; only public keys leave it (`$NODES_DIR/<n>/trust-key.pub`). Other nodes' keys go
   only into the root-owned, read-only `/etc/ssh/trust/<user>` (rendered by the node
@@ -56,7 +56,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   credentials through trust (members equal, a lead ⊇ members): refused on node add,
   agent set and import. Cross-host links only by a client through both node managers
   (`trust-group link`), as snapshots — never by a node manager or a sync key.
-- hc (docs/adr/0011): its server starts with the node (login user, /workspace, login
+- hc: its server starts with the node (login user, /workspace, login
   environment); the pinned binary is never replaced in a node.
 - Secrets (agent credentials, Tailscale auth keys) are never in an argv (`/proc/*/cmdline`
   is world-readable on the host), a log or output: they travel in the NUL arguments,

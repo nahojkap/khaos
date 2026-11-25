@@ -24,8 +24,7 @@ the only thing that creates and manages nodes: the host's own `khaos-nodes.sh` g
 through it too, and controllers anywhere reach it (khaos nodes and the proxy's domain
 list only) over a locked-down SSH command. Every change is in its audit log.
 Each host has **exactly one controller**, `ctl` at `10.21.<HOST_ID>.3`
-(`ctl.h<HOST_ID>.khaos.internal`), never more and never none while it has khaos nodes
-([ADR 0003](docs/adr/0003-one-controller-per-host.md)).
+(`ctl.h<HOST_ID>.khaos.internal`), never more and never none while it has khaos nodes.
 
 All of it is plain Bash, iptables, Docker, WireGuard and CoreDNS. No orchestrator is needed.
 
@@ -147,11 +146,10 @@ flowchart LR
   broadcast traffic crossing the tunnel.
 - WireGuard is a **full mesh**: every host peers with every other host, and no host
   relays traffic for another. `khaos-setup.sh peer add/remove` manages the peer list.
-- **Every host with peers is a Tailscale gateway** (`CONTROLLER_TAILSCALE=1`,
-  [ADR 0006](docs/adr/0006-every-peered-host-is-a-gateway.md)): remote clients reach each
-  host's controller subnet directly. Between hosts, WireGuard is still the only path.
-- **The tunnel runs over the tailnet**
-  ([ADR 0007](docs/adr/0007-wireguard-over-the-tailnet.md)). A peer's endpoint is its
+- **Every host with peers is a Tailscale gateway** (`CONTROLLER_TAILSCALE=1`): remote
+  clients reach each host's controller subnet directly. Between hosts, WireGuard is still
+  the only path.
+- **The tunnel runs over the tailnet**. A peer's endpoint is its
   `ctl`'s tailnet address (`100.x`). The host routes it through its own `ctl`, which
   masquerades the tunnel's UDP as itself and forwards what arrives on its own `100.x`
   port 51820 to the host. Tailscale does the NAT traversal (or relays through DERP), so
@@ -159,7 +157,10 @@ flowchart LR
   through `ctl`, and is closed to everything else. Khaos traffic stays inside WireGuard:
   the tailnet only carries its encrypted packets between gateways, and khaos is still
   never advertised. Why khaos keeps its own tunnel instead of routing over Tailscale:
-  [ADR 0008](docs/adr/0008-keep-wireguard-inside-the-tailnet.md).
+  `ctl` relays only encrypted UDP, so a compromised `ctl` can't read or inject khaos
+  traffic; khaos subnets stay off the tailnet and its ACLs; packets leave `khaos-wg` with
+  their real sources, so the host's firewall stays the one policy; and a host joins the
+  mesh only when the others `peer add` its key.
 - Only khaos and controller traffic crosses the tunnel. Edge traffic, host services and
   anything else are dropped at both ends.
 - MTU: the tunnel and the khaos network use 1220, which is Tailscale's 1280 less
@@ -312,7 +313,7 @@ The node manager holds the Docker socket, so it's locked down:
 ### The controller
 
 Each host has **exactly one controller: `ctl` at `10.21.<HOST_ID>.3`**, named
-`ctl.h<HOST_ID>.khaos.internal` ([ADR 0003](docs/adr/0003-one-controller-per-host.md)).
+`ctl.h<HOST_ID>.khaos.internal`.
 It's the admin's way in (SSH bastion and tools, `khaos-nodes`), and optionally the
 host's Tailscale gateway.
 
@@ -407,11 +408,9 @@ sudo khaos-nodes.sh node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
 ssh web.h1                                # ProxyJump admin@10.21.1.3
 ```
 
-Any host's `ctl` can be the bastion: with peers, every host is a gateway
-([ADR 0006](docs/adr/0006-every-peered-host-is-a-gateway.md)), so the node managers are
-reachable directly from the tailnet, and if one host's tunnels are down you can jump
-through another host's `ctl` (see also
-[ADR 0002](docs/adr/0002-one-bastion-client-side-jump.md)).
+Any host's `ctl` can be the bastion: with peers, every host is a gateway, so the node
+managers are reachable directly from the tailnet, and if one host's tunnels are down you
+can jump through another host's `ctl`.
 
 ---
 
@@ -422,10 +421,7 @@ through another host's `ctl` (see also
 ├── khaos-setup.sh            per-host networks, firewall, WireGuard peers, CoreDNS, tests
 ├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
-├── docs/adr/                 architecture decisions (0003: one controller per host, 0004: volumes,
-│                             0005: agent credentials, 0006: every peered host a gateway,
-│                             0007: the tunnel over the tailnet, 0008: keeping WireGuard,
-│                             0010: trust groups, 0011: hc on khaos nodes)
+├── docs/adr/                 architecture decisions not implemented yet (0001: --dockerfile)
 ├── docs/specs/               implementation specs (node-volumes.md, agent-credentials.md)
 ├── tests/                    sandbox tests, part of make demo: volumes.sh (volumes, tmpfs, host
 │                             folders), agents.sh (tags, agent credentials), ts-authkey.sh,
@@ -518,11 +514,11 @@ sudo ./khaos-nodes.sh node add web --ip 10.20.1.20 --key-file ~/.ssh/id_ed25519.
 
 On the new host, copy the repository and `khaos.conf` (with `HOST_ID=` empty — `up` asks for a new one), build the
 images (including `khaos-wg`, unless `wireguard-tools` is installed). A host with peers
-must be a Tailscale gateway ([ADR 0006](docs/adr/0006-every-peered-host-is-a-gateway.md)):
+must be a Tailscale gateway:
 on every host, first set `CONTROLLER_TAILSCALE=1` (and `CONTROLLER_INTERNET=1`), run
 `controller start` and log `ctl` in ([Setting up Tailscale](#setting-up-tailscale));
 `peer add`, `up` and `apply` refuse otherwise. The tunnel runs over the tailnet between
-the gateways ([ADR 0007](docs/adr/0007-wireguard-over-the-tailnet.md)), so `wg-keys`
+the gateways, so `wg-keys`
 puts `ctl`'s tailnet address in the line, and needs `ctl` logged in. Then exchange keys:
 
 ```mermaid
@@ -619,8 +615,7 @@ A khaos node's **home and `/workspace`** live there as well, in `data/home` and
 
 ### Shared data: volumes, tmpfs, host folders
 
-Three kinds of mount for khaos nodes (never for `ctl` or the node manager), decided in
-[ADR 0004](docs/adr/0004-node-volumes.md), specified in
+Three kinds of mount for khaos nodes (never for `ctl` or the node manager), specified in
 [docs/specs/node-volumes.md](docs/specs/node-volumes.md):
 
 ```bash
@@ -779,7 +774,7 @@ tokens and API keys the node manager hands out to the nodes
   in the caller's folder (`hc` on the node) or `/workspace` (herdr-app); credentials
   pushed later reach them only after a node restart or `hc server restart` in an SSH
   session (the new server takes that session's environment and folder; terminals keep
-  running), or use `hc run 'bash -lc CMD'` ([ADR 0011](docs/adr/0011-hc-on-khaos-nodes.md)).
+  running), or use `hc run 'bash -lc CMD'`.
   Nodes in one [trust group](#trust-groups-nodes-that-drive-each-others-terminals)
   are each other's hc machines.
 - Browser sign-ins aren't shared between nodes: one compromised node would expose them all.
@@ -818,7 +813,7 @@ the Codex and Gemini lists are the API hosts only. If something is still refused
 ### Agent credentials: log in once per host
 
 Instead of signing in on every node, store long-lived credentials once per host; the
-node manager writes them into the khaos nodes ([ADR 0005](docs/adr/0005-agent-credentials.md)):
+node manager writes them into the khaos nodes:
 
 | Provider | What to store | The node gets |
 |---|---|---|
@@ -866,8 +861,7 @@ sudo ./khaos-nodes.sh agent login claude --to 2,3   # ...or right after signing 
 A khaos node is not trusted by other nodes — unless they are in the same **trust
 group**. Members can drive each other's [hc](https://herdr.dev/core/) terminals: list
 them, read them, type into them, start new ones (`hc run --on`, `hc exec --on`), for
-example a lead agent handing work to others. Off by default
-([ADR 0010](docs/adr/0010-node-to-node-trust.md)).
+example a lead agent handing work to others. Off by default.
 
 ```bash
 sudo ./khaos-nodes.sh node add a --key-file id.pub --trust-group dev        # a member
@@ -932,7 +926,7 @@ hc exec --on b.h1 'git -C /workspace/repo status'
 
 A host with WireGuard peers must be a gateway, so with several hosts every host's
 `ctl` advertises its own subnet: approve each route. The gateways also carry the hosts'
-WireGuard tunnel between them ([ADR 0007](docs/adr/0007-wireguard-over-the-tailnet.md)):
+WireGuard tunnel between them:
 if your ACLs aren't "allow all", let them reach each other on UDP 51820 (for example,
 log them in with a tagged auth key, `tag:khaos-gw`, and allow `tag:khaos-gw` →
 `tag:khaos-gw:51820`). Split DNS can point at any one
@@ -950,7 +944,7 @@ anything but a static port forward. `khaos-nodes.sh controller status` shows it:
 `CONTROLLER_INTERNET=1`) on those hosts, then `controller start`: the host publishes
 that UDP port on its LAN address (the default route's source, or `CONTROLLER_TS_ADDR`)
 to `ctl`'s tailscaled, which offers `<LAN address>:41641` to the tailnet as a direct
-path ([ADR 0009](docs/adr/0009-ctl-tailscale-port-on-the-lan.md)). Only tailscaled's
+path. Only tailscaled's
 port is let in, and only from outside the host's Docker networks; the tunnel's port stays
 closed. `controller status` then shows `ok lan …` and, once Tailscale switches over,
 `direct to 192.168.x.x:41641`. It also helps a host whose router forwards that UDP port
@@ -978,7 +972,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `CONTROLLER_INTERNET` | `0` | `1` = direct internet for `ctl` (only; `controller start` re-applies the firewall) |
 | `CONTROLLER_TAILSCALE` | `0` | `1` = `ctl` is also this host's Tailscale gateway (needs `CONTROLLER_INTERNET=1` or the proxy). Required on a host with WireGuard peers |
 | `CONTROLLER_TS_ROUTES` / `CONTROLLER_TS_SSH` | — / `0` | gateway: controller subnets to advertise (default: this host's); Tailscale SSH |
-| `CONTROLLER_TS_PORT` / `CONTROLLER_TS_ADDR` | — / the default route's source | gateway: tailscaled's UDP port, published on this host address and offered to the tailnet as a direct path, for hosts on the same LAN ([ADR 0009](docs/adr/0009-ctl-tailscale-port-on-the-lan.md)); needs `CONTROLLER_INTERNET=1`, not `WG_PORT`. Read by both scripts (the firewall lets it in) |
+| `CONTROLLER_TS_PORT` / `CONTROLLER_TS_ADDR` | — / the default route's source | gateway: tailscaled's UDP port, published on this host address and offered to the tailnet as a direct path, for hosts on the same LAN; needs `CONTROLLER_INTERNET=1`, not `WG_PORT`. Read by both scripts (the firewall lets it in) |
 | `WG_PEERS` | — | peers as `id\|pubkey\|tailnet-ip:port\|synckey` (the peer's `ctl` on the tailnet); prefer `peer add`, which stores them in `/etc/khaos/peers` |
 | `WG_PORT` / `WG_MTU` | `51820` / `1220` | WireGuard port (`ctl` relays it, read by both scripts); MTU of the tunnel and the khaos network (Tailscale's 1280 less 60) |
 | `DNS_DOMAIN` | `khaos.internal` | DNS domain |
@@ -1027,7 +1021,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `controller start [key options] [--ts-authkey KEY \| --ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
 | `controller stop [--purge]` | remove its container, keeping its keys and host key (`--purge`: those too); `controller start` brings it back (host only; refused while khaos nodes exist) |
 | `manager start [key options]` / `manager stop` | the node manager, always at `.4` (host only) |
-| `controller status` · `manager status` | health checks, one line each: `ok`, `!!` (works, but look at it) or `xx` (broken; exit 1). Read straight from Docker on the host, so they work while the node manager is down (host only). **Controller:** running and healthy; made from `khaos.conf` as it is now (else `controller start`); its keys; as a gateway: logged in, its subnet route approved, the tunnel relayed, and how it reaches each peer's gateway: direct, through Tailscale's relay (slower), offline, missing from the tailnet, or through the khaos tunnel itself (a loop, see ADR 0007). **Manager:** running and healthy; current image, `khaos.conf` and `MOUNT_ROOTS` (else `manager start`); its scripts are the host's; its keys; the proxy-domain sync with each peer host; its last log entry |
+| `controller status` · `manager status` | health checks, one line each: `ok`, `!!` (works, but look at it) or `xx` (broken; exit 1). Read straight from Docker on the host, so they work while the node manager is down (host only). **Controller:** running and healthy; made from `khaos.conf` as it is now (else `controller start`); its keys; as a gateway: logged in, its subnet route approved, the tunnel relayed, and how it reaches each peer's gateway: direct, through Tailscale's relay (slower), offline, missing from the tailnet, or through the khaos tunnel itself (a loop: Tailscale inside the tunnel that runs over Tailscale). **Manager:** running and healthy; current image, `khaos.conf` and `MOUNT_ROOTS` (else `manager start`); its scripts are the host's; its keys; the proxy-domain sync with each peer host; its last log entry |
 | `manager logs [N]` | the node manager's audit log: every node, volume, agent, trust-group and proxy command, the host's own too, secrets redacted (host only; also in `docker logs nodemgr`) |
 | `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |
 | `proxy start --update-nodes` | give existing khaos nodes without a proxy the settings in `/etc/profile.d/khaos-proxy.sh`: new SSH sessions use it. A container's environment can't change, so the node's app gets it only when the node is recreated (`node add NAME --replace`, with `NODE_PROXY` set). Nodes with their own `--proxy` are left alone |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# tests/ts-lan.sh — ctl's Tailscale port on the host's LAN address (CONTROLLER_TS_PORT,
-# docs/adr/0009): the settings' checks (khaos-nodes.sh, the node manager, khaos-setup.sh,
+# tests/ts-lan.sh — ctl's Tailscale port on the host's LAN address (CONTROLLER_TS_PORT):
+# the settings' checks (khaos-nodes.sh, the node manager, khaos-setup.sh,
 # the controller image), and a gateway ctl with it: published on that address only,
 # tailscaled on that port offering ADDR:PORT, the firewall letting in exactly that, and
 # 'controller status' reporting it.

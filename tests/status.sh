@@ -147,7 +147,7 @@ C=$(conf_with 'CONTROLLER_SUDO=yes'); tmps+=("$C")
 st_run out rc controller status
 eq "$rc" 1 "exit status (bad conf)"
 has "$out" "^  xx settings   khaos.conf: CONTROLLER_SUDO must be 0 or 1, got 'yes'$"
-# a host with peers needs a gateway (docs/adr/0006)
+# a host with peers needs a gateway
 C=$(conf_with 'WG_PEERS=("7|'"$(head -c 32 /dev/urandom | base64)"'|100.64.0.7:51820|")'); tmps+=("$C")
 st_run out rc controller status
 eq "$rc" 1 "exit status (peers, no gateway)"

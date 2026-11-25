@@ -1,6 +1,6 @@
 #!/bin/sh
-# khaos-hc-peers — keep hc's machine list in step with this node's trust group
-# (docs/adr/0010). Runs as the login user, started by the entrypoint, in a loop.
+# khaos-hc-peers — keep hc's machine list in step with this node's trust group.
+# Runs as the login user, started by the entrypoint, in a loop.
 #
 # /etc/ssh/trust/peers (read-only, written by the node manager) lists the members this
 # node may reach, as '<name>.h<ID>'; /etc/ssh/trust/ssh_config has their Host entries

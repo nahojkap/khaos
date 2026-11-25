@@ -1,7 +1,6 @@
 # Spec: volumes and mounts for khaos nodes
 
-Implements [ADR 0004](../adr/0004-node-volumes.md). The ADR says why; this says exactly
-what to build. Where they differ, fix the ADR or this spec before the code.
+What was built, exactly. Where it and the code differ, fix one of them.
 
 - **Status:** Implemented, 2026-11-21 (tests: `tests/volumes.sh`, run by `make demo`).
   Step 9 (`NODE_VOLUMES` defaults) is still open.
@@ -66,7 +65,7 @@ MOUNT_ROOTS=()     # host folders allowed for --mount, e.g. (/srv/khaos-share /d
 TMPFS_MAX=1g       # largest --tmpfs SIZE
 ```
 
-Both go in `khaos.conf.example`, commented, with a pointer to the ADR.
+Both go in `khaos.conf.example`, commented, with a pointer to this spec.
 
 ## 3. Name and path rules
 
@@ -388,7 +387,7 @@ several hosts.
 7. Host folders: `MOUNT_ROOTS`, the manager's roots and label, the checks, refusal at all
    three layers. Tests 20–27.
 8. README, `khaos.conf.example`, CLAUDE.md invariants, usage text.
-9. (Later, separate ADR amendment) `NODE_VOLUMES` defaults: volumes only.
+9. (Later) `NODE_VOLUMES` defaults: volumes only.
 
 ## 13. Non-goals
 
