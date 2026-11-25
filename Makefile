@@ -157,6 +157,13 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	[ "$$(docker exec -u admin ctl ssh web.h1 'bash -lc pwd')" = /home/admin ]
 	docker exec -u admin ctl ssh web.h1 'test -O /workspace && [ "$$(readlink ~/workspace)" = /workspace ]'
 	docker exec ctl sh -c '! test -e /workspace' && docker exec nodemgr sh -c '! test -e /workspace'
+	@echo "--- hc: its server runs from the start (the login user's, in /workspace, with the proxy; tini's child), and SSH clients attach to it"
+	docker exec -u admin web sh -c 'p=$$(pgrep -u admin -xf "/usr/local/bin/herdr-core serve") && [ "$$(readlink /proc/$$p/cwd)" = /workspace ] && \
+	  [ "$$(ps -o ppid= -p $$p | tr -d " ")" = 1 ] && tr "\0" "\n" </proc/$$p/environ | grep -q "^HTTPS_PROXY=." && \
+	  ! tr "\0" "\n" </proc/$$p/environ | grep -q "^KHAOS_WS="'
+	p=$$(docker exec web pgrep -u admin -xf "/usr/local/bin/herdr-core serve"); \
+	  docker exec -u admin ctl ssh web.h1 'hc server status' | grep -q "\"pid\":$$p," && \
+	  [ "$$(docker exec web pgrep -u admin -xf "/usr/local/bin/herdr-core serve")" = "$$p" ]
 	@echo "--- hc: a new terminal is a login shell in /workspace (proxy, agent credentials), though its server was started by 'ssh node cmd' from a session"
 	docker exec -u admin ctl ssh web.h1 'grep -qx '\''shell = \["env", "-u", "KHAOS_IN_WORKSPACE", "bash", "-l"\]'\'' ~/.config/herdr-core/config.toml'
 	out=$$(docker exec -u admin ctl ssh web.h1 'hc server stop >/dev/null 2>&1; cd ~ && KHAOS_IN_WORKSPACE=1 hc server start >/dev/null && \

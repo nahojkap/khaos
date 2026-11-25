@@ -115,6 +115,21 @@ fi
   done
 } >/etc/profile.d/container-env.sh || true
 
+# herdr-core (hc): its server runs from the start, as the login user, in /workspace, with
+# a login shell's environment (the proxy, the agent credentials the node has now), so
+# 'hc connect' over SSH (herdr-app, another machine's 'hc machine add') attaches to it
+# instead of starting one that ends with that connection (no systemd here). It detaches;
+# tini adopts it. A failure doesn't stop the node: 'hc' then starts one as before.
+if command -v herdr-core >/dev/null && [[ -d $home ]]; then
+  ws=$home; [[ -d /workspace ]] && ws=/workspace
+  # shellcheck disable=SC2016  # expanded by the login user's bash
+  setpriv --reuid="$SSH_USER" --regid="$SSH_USER" --init-groups -- \
+    env -i HOME="$home" USER="$SSH_USER" LOGNAME="$SSH_USER" SHELL=/bin/bash \
+      PATH=/usr/local/bin:/usr/bin:/bin KHAOS_WS="$ws" \
+    bash -lc 'cd "$KHAOS_WS" && unset KHAOS_WS && exec hc server start' </dev/null >/dev/null 2>&1 \
+    || warn "could not start the hc server (hc starts one when it's first used)"
+fi
+
 /usr/sbin/sshd -t
 
 if (( $# == 0 )); then

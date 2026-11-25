@@ -762,12 +762,18 @@ tokens and API keys the node manager hands out to the nodes
   `~/.copilot/config.json`, on the host in the node's root-only `data/` folder.
 - **`ssh node 'claude -p …'`** starts in the home folder, in a non-login shell (no
   proxy, no stored credentials): use `ssh node 'bash -lc "cd /workspace && claude -p …"'`.
-- **hc terminals** (herdr-core, also through herdr-app): a new terminal with no command
-  is a login shell, like an SSH session (`/workspace`, the proxy, stored credentials),
+- **hc** (herdr-core): its server starts with the node, as the login user, in
+  `/workspace`, with a login shell's environment (the proxy, the credentials the node
+  has then). herdr-app and other machines (`hc machine add`, over SSH) attach to it, so
+  terminals keep running when they disconnect. A new terminal with no command is a
+  login shell, like an SSH session (`/workspace`, the proxy, the current credentials),
   set in `~/.config/herdr-core/config.toml`, which a node writes when there is none (it
   never changes yours: add `shell = ["env", "-u", "KHAOS_IN_WORKSPACE", "bash", "-l"]`
-  to it). `hc run CMD` and `hc exec CMD` still run `sh -c CMD` in the hc server's
-  environment, like `ssh node cmd`: use `hc run 'bash -lc "cd /workspace && CMD"'`.
+  to it). `hc run CMD` and `hc exec CMD` run `sh -c CMD` with the server's environment,
+  in the caller's folder (`hc` on the node) or `/workspace` (herdr-app); credentials
+  pushed later reach them only after a node restart or `hc server restart` in an SSH
+  session (the new server takes that session's environment and folder; terminals keep
+  running), or use `hc run 'bash -lc CMD'`.
 - Browser sign-ins aren't shared between nodes: one compromised node would expose them all.
 
 Like everything in khaos, they reach the internet only through the edge proxy

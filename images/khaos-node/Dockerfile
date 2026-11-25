@@ -36,6 +36,7 @@ RUN apt-get update \
     fi
 
 # herdr-core (hc): terminal runtime for coding agents (https://herdr.dev/core/, Apache-2.0).
+# Its server starts with the node (entrypoint.sh), new terminals are login shells.
 # Pinned, with the checksums kept here rather than trusting the release manifest at
 # build time. To update: take version and sha256s from
 # https://releases.herdr.dev/core/<version>/manifest.json (targets linux-x86_64 / linux-aarch64).
