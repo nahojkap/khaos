@@ -3,6 +3,9 @@
 # on this host or — through a host's node manager — on any host.
 #
 # Usage:  khaos-nodes.sh [-H ID[,ID...]] [-i FILE] [-J JUMP] [--via ADDR] <command> NAME [options]
+#         khaos-nodes.sh COMMAND           (alone, or COMMAND --help) the help for COMMAND:
+#                                          node, volume, agent, trust-group, controller,
+#                                          manager, proxy
 #
 # Which host handles it — always through a node manager, never directly:
 #   (no -H)        this host — run as root on a khaos host; the command goes to this
@@ -2437,6 +2440,32 @@ cmd_status() {   # node status [NAME...] — in the node manager: khaos nodes
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 1; }
 
+# cmd_help CMD — the parts of the help above that are about CMD: the paragraphs
+# (separated by a bare '#') that start with one of its headings. Empty for an unknown CMD.
+# No backslashes in the regexes: gawk unescapes -v values, mawk doesn't ([(] for '(').
+cmd_help() {
+  local re
+  case $1 in
+    node)        re="^(Commands:|Key options |Other node add options:|Mounts [(]node add)" ;;
+    volume)      re="^Managed volumes " ;;
+    agent)       re="^Agent credentials " ;;
+    trust-group) re="^Trust groups " ;;
+    controller)  re="^(The controller |The controller's settings |Key options )" ;;
+    manager)     re="^(  manager start |Key options |Mount settings )" ;;
+    proxy)       re="^Edge proxy " ;;
+    *)           return 0 ;;
+  esac
+  awk -v re="$re" -v self="$(basename "$0")" '
+    NR == 1 { next }
+    !/^#/ { exit }
+    { sub(/^# ?/, "") }
+    $0 == "" { in_par = 0; next }
+    !in_par { in_par = 1; on = ($0 ~ re); if (on && n++) print "" }
+    on { print }
+    END { if (n) printf "\nWhich host (-H, -i, -J, --via) and everything else: %s --help\n", self }
+  ' "$0"
+}
+
 # -------------------------------------------------------------------- proxy --
 # Allowed domains are a GLOBAL list, synced between all hosts, plus an optional
 # LOCAL list per host. The global list is kept as a state file: one line per
@@ -3287,6 +3316,12 @@ while (( $# )); do
 done
 cmd=${1:-}; (( $# )) && shift
 [[ -n $cmd ]] || usage
+# a command on its own (e.g. 'node'): its help, exit 1; CMD -h|--help|help: exit 0.
+# On this side only — never inside the node manager.
+if [[ -z ${NODEMGR:-} && $cmd =~ ^(node|volume|agent|trust-group|controller|manager|proxy)$ ]]; then
+  if (( $# == 0 )); then cmd_help "$cmd"; exit 1; fi
+  if (( $# == 1 )) && [[ $1 =~ ^(-h|--help|help)$ ]]; then cmd_help "$cmd"; exit 0; fi
+fi
 [[ -z $REMOTE_JUMP ]] || valid_jump "$REMOTE_JUMP"
 [[ -z ${KHAOS_JUMP:-} ]] || valid_jump "$KHAOS_JUMP"
 

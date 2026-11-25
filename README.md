@@ -561,6 +561,8 @@ sequenceDiagram
 ## Managing nodes
 
 ```bash
+./khaos-nodes.sh node        # a command on its own (or with --help): its help — also
+                             # volume, agent, trust-group, controller, manager, proxy
 # on a host (as root) — this host
 sudo ./khaos-nodes.sh node add web --key-file id.pub --from 10.21.0.0/16 --alias www -- my-app
 sudo ./khaos-nodes.sh node keys web --append --github alice # live, no restart
