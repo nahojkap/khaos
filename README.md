@@ -762,6 +762,12 @@ tokens and API keys the node manager hands out to the nodes
   `~/.copilot/config.json`, on the host in the node's root-only `data/` folder.
 - **`ssh node 'claude -p …'`** starts in the home folder, in a non-login shell (no
   proxy, no stored credentials): use `ssh node 'bash -lc "cd /workspace && claude -p …"'`.
+- **hc terminals** (herdr-core, also through herdr-app): a new terminal with no command
+  is a login shell, like an SSH session (`/workspace`, the proxy, stored credentials),
+  set in `~/.config/herdr-core/config.toml`, which a node writes when there is none (it
+  never changes yours: add `shell = ["env", "-u", "KHAOS_IN_WORKSPACE", "bash", "-l"]`
+  to it). `hc run CMD` and `hc exec CMD` still run `sh -c CMD` in the hc server's
+  environment, like `ssh node cmd`: use `hc run 'bash -lc "cd /workspace && CMD"'`.
 - Browser sign-ins aren't shared between nodes: one compromised node would expose them all.
 
 Like everything in khaos, they reach the internet only through the edge proxy
@@ -822,7 +828,7 @@ sudo ./khaos-nodes.sh agent login claude --to 2,3   # ...or right after signing 
 ```
 
 - **Where they live:** on the host, root-only in `$STATE_DIR/agents`; in a node, in
-  `~/.config/khaos/agents.env` (0600), read by login shells (SSH sessions, `bash -lc`),
+  `~/.config/khaos/agents.env` (0600), read by login shells (SSH sessions, `bash -lc`, new hc terminals),
   not by the node's app. Pushing works on running nodes, without a restart; a new node
   (`node add`, `--replace`) gets them right away. A stopped node keeps its last copy;
   `agent list` shows it as `old` or `missing` until `agent push`.

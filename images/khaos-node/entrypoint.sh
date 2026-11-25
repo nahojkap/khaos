@@ -66,6 +66,22 @@ if [[ -d /workspace && -d $home && ! -e $home/workspace && ! -L $home/workspace 
   chown -h "$SSH_USER:" "$home/workspace"
 fi
 
+# herdr-core (hc): its new terminals are login shells, like an SSH session (/workspace,
+# the proxy, the agent credentials), wherever its server was started ('ssh node hc
+# connect' runs in ~, in a non-login shell). Without KHAOS_IN_WORKSPACE, which the
+# server inherits from an SSH session that started it. Written once, as the login user
+# (the home is theirs, links included): a config.toml already there is left alone.
+if command -v herdr-core >/dev/null && [[ -d $home ]]; then
+  # shellcheck disable=SC2016  # expanded by the login user's sh
+  setpriv --reuid="$SSH_USER" --regid="$SSH_USER" --init-groups -- env HOME="$home" sh -c '
+    c=$HOME/.config/herdr-core/config.toml
+    [ -e "$c" ] || [ -L "$c" ] && exit 0
+    mkdir -p "${c%/*}" && printf "%s\n" \
+      "# khaos: new terminals are login shells, like an SSH session (see the khaos README)" \
+      "shell = [\"env\", \"-u\", \"KHAOS_IN_WORKSPACE\", \"bash\", \"-l\"]" >"$c"
+  ' || warn "could not write the hc config in $home/.config/herdr-core"
+fi
+
 case "${SSH_SUDO:-}" in
   1) echo "$SSH_USER ALL=(ALL) NOPASSWD:ALL" >"/etc/sudoers.d/$SSH_USER"
      chmod 440 "/etc/sudoers.d/$SSH_USER" ;;

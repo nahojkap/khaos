@@ -157,6 +157,24 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	[ "$$(docker exec -u admin ctl ssh web.h1 'bash -lc pwd')" = /home/admin ]
 	docker exec -u admin ctl ssh web.h1 'test -O /workspace && [ "$$(readlink ~/workspace)" = /workspace ]'
 	docker exec ctl sh -c '! test -e /workspace' && docker exec nodemgr sh -c '! test -e /workspace'
+	@echo "--- hc: a new terminal is a login shell in /workspace (proxy, agent credentials), though its server was started by 'ssh node cmd' from a session"
+	docker exec -u admin ctl ssh web.h1 'grep -qx '\''shell = \["env", "-u", "KHAOS_IN_WORKSPACE", "bash", "-l"\]'\'' ~/.config/herdr-core/config.toml'
+	out=$$(docker exec -u admin ctl ssh web.h1 'hc server stop >/dev/null 2>&1; cd ~ && KHAOS_IN_WORKSPACE=1 hc server start >/dev/null && \
+	    t=$$(hc run --bg | sed -n '\''s/.*"address":"\([^"]*\)".*/\1/p'\'') && sleep 2 && \
+	    hc send "$$t" '\''echo "R:$$PWD:$${HTTPS_PROXY:+proxy}:$$(shopt -q login_shell && echo login)"'\'' >/dev/null && sleep 1 && \
+	    hc read "$$t"; hc kill "$$t" >/dev/null; hc server stop >/dev/null'); \
+	  echo "$$out" | tr -d '\r' | grep -qx 'R:/workspace:proxy:login' || { echo "$$out"; false; }
+	@echo "    (written once, as the login user: a config already there, or a link, is left alone; none without hc, though the controller's start-up ran)"
+	d=$$(sudo mktemp -d); sudo install -d -o 1000 -g 1000 -m 700 $$d/new $$d/own $$d/own/.config $$d/own/.config/herdr-core $$d/link $$d/link/.config $$d/link/.config/herdr-core $$d/ctl; \
+	  echo 'notes = false' | sudo tee $$d/own/.config/herdr-core/config.toml >/dev/null; \
+	  sudo ln -s /etc/khaos-hc-test $$d/link/.config/herdr-core/config.toml; \
+	  for h in new own link; do docker run --rm -v $$d/$$h:/home/admin khaos-node \
+	    sh -c '! test -e /etc/khaos-hc-test' >/dev/null 2>&1 || echo "$$h: wrote through the link"; done; \
+	  docker run --rm -v $$d/ctl:/home/admin khaos-controller true >/dev/null 2>&1; \
+	  out=$$(sudo sh -c "stat -c '%u %a' $$d/new/.config/herdr-core/config.toml; grep -c '^shell = ' $$d/new/.config/herdr-core/config.toml; \
+	    cat $$d/own/.config/herdr-core/config.toml; readlink $$d/link/.config/herdr-core/config.toml; ls -A $$d/ctl | tr '\n' ' '"); \
+	  sudo rm -rf $$d; echo "$$out"; \
+	  [ "$$out" = "$$(printf '1000 644\n1\nnotes = false\n/etc/khaos-hc-test\n.bash_logout .bashrc .profile ')" ]
 	@echo "--- start-up gives home and /workspace to the login user, but never mounts below them"
 	d=$$(sudo mktemp -d); sudo mkdir $$d/ws $$d/vol; sudo touch $$d/vol/f; \
 	  out=$$(docker run --rm -v $$d/ws:/workspace -v $$d/vol:/workspace/vol khaos-node \
