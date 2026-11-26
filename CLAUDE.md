@@ -72,6 +72,11 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   (and `make demo` for khaos-nodes / node manager changes).
   One suite alone: `make suite SUITE=<name>`; each suite in `tests/` sets up what it
   needs, so it runs on its own.
+- CI (`.github/workflows/ci.yml`): `make lint` on every push; `make test`, `make demo-core`
+  and each suite as its own job on pull requests to main and on main, straight on
+  GitHub-hosted runners (throwaway VMs, the one place besides this container where the
+  sandbox may run). A new suite goes into `SUITES` (Makefile) and the CI matrix; a new
+  image into `make images` and `docker-bake.hcl` — `make lint` checks both.
 - WireGuard/multi-host paths can't be fully tested in one container; reason about
   them carefully and say what wasn't tested.
 - Write tests for everything new or changed

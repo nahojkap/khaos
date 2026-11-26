@@ -1,0 +1,158 @@
+# CI: lint on every push; the sandbox tests (make test, make demo-core and each suite in
+# tests/) on pull requests to main, on main and on demand.
+#
+# The tests run straight on the runner, with sudo: they change its iptables, Docker
+# networks and /etc/khaos-dev, which is fine on a GitHub-hosted runner (a fresh VM each
+# job, thrown away after) and never on a real khaos host. Multi-host paths (WireGuard
+# between real hosts, a real tailnet, cross-host trust links) are not covered here.
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SHELLCHECK_VERSION: 0.10.0
+  SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+  # the packages the scripts and tests use that the runner image may lack
+  APT_PACKAGES: wireguard-tools bind9-dnsutils netcat-openbsd iputils-ping jq openssh-client
+
+jobs:
+  lint:
+    # push only: a pull request's head commit already has it from its push
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: shellcheck ${{ env.SHELLCHECK_VERSION }}
+        run: |
+          f=$RUNNER_TEMP/shellcheck.tar.xz
+          curl -fsSLo "$f" "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+          echo "$SHELLCHECK_SHA256  $f" | sha256sum -c -
+          tar -xJf "$f" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/shellcheck-v$SHELLCHECK_VERSION/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
+      - run: make lint
+      - name: tests/help.sh (needs neither Docker nor root)
+        run: tests/help.sh
+
+  # the sandbox tests: on pull requests to main, on main, and on demand
+  images:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        with:
+          use: false   # the tests' own 'docker build FROM khaos-node' need Docker's builder
+      - name: build the images into the cache (docker-bake.hcl)
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          source: .
+          set: |
+            *.cache-from=type=gha,scope=khaos-images
+            *.cache-to=type=gha,scope=khaos-images,mode=max
+
+  test:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: packages
+        run: |
+          sudo apt-get update -q
+          echo "$APT_PACKAGES" | xargs sudo apt-get install -y -q --no-install-recommends
+      - name: make test (khaos-setup.sh up, then its isolation and DNS tests)
+        run: make test
+      - name: diagnostics
+        if: failure()
+        run: |
+          docker ps -a
+          sudo iptables-save
+          docker logs khaos-coredns 2>&1 | tail -50 || true
+      - name: make down
+        if: always()
+        run: make down
+
+  demo:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # 'core' is make demo-core; the rest are tests/<suite>.sh (make suite) — keep in
+        # step with SUITES in the Makefile (help runs in lint)
+        suite: [core, volumes, agents, ts-authkey, gateway, wg-relay, status, ts-lan, trust]
+    name: demo (${{ matrix.suite }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: packages, the WireGuard module, an SSH key for the tests
+        run: |
+          sudo apt-get update -q
+          echo "$APT_PACKAGES" | xargs sudo apt-get install -y -q --no-install-recommends
+          sudo modprobe wireguard
+          test -c /dev/net/tun
+          ssh-keygen -q -t ed25519 -N '' -C ci -f ~/.ssh/id_ed25519
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        with:
+          use: false
+      - name: the images, from the cache, into Docker
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          source: .
+          load: true
+          set: |
+            *.cache-from=type=gha,scope=khaos-images
+      - name: make demo-core
+        if: matrix.suite == 'core'
+        run: make demo-core IMAGES=
+      - name: make suite SUITE=${{ matrix.suite }}
+        if: matrix.suite != 'core'
+        run: make suite SUITE=${{ matrix.suite }} IMAGES=
+      - name: diagnostics
+        if: failure()
+        run: |
+          d=$RUNNER_TEMP/diag; mkdir -p "$d"
+          docker ps -a >"$d/docker-ps.txt" 2>&1 || true
+          # the runner's own files: only the commands need root
+          # shellcheck disable=SC2024
+          sudo iptables-save >"$d/iptables.txt" 2>&1 || true
+          # shellcheck disable=SC2024
+          sudo env CONF="$PWD/.devcontainer/khaos.dev.conf" ./khaos-nodes.sh manager logs 1000 >"$d/manager-log.txt" 2>&1 || true
+          for c in $(docker ps -a --format '{{.Names}}'); do docker logs "$c" >"$d/logs-$c.txt" 2>&1 || true; done
+      - name: upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-${{ matrix.suite }}
+          path: ${{ runner.temp }}/diag
+          retention-days: 7
+      - name: make down
+        if: always()
+        run: make down
+
+  # the README promises the images build with Docker 20's classic builder too
+  classic-builder:
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: DOCKER_BUILDKIT=0 make images

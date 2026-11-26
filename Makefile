@@ -14,7 +14,10 @@ SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh imag
               images/khaos-node/khaos-hc-peers.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
-HADOLINT = hadolint/hadolint:v2.15.1
+HADOLINT   = hadolint/hadolint:v2.15.1
+ACTIONLINT = rhysd/actionlint:1.7.12
+# what demo-core and suite build first; CI loads the images itself (IMAGES=)
+IMAGES ?= images
 # tests/<suite>.sh, each runnable on its own (make suite SUITE=…); make demo runs them all
 SUITES = volumes agents ts-authkey gateway wg-relay status ts-lan trust help
 
@@ -30,13 +33,21 @@ endif
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
-lint: ## shellcheck all scripts, hadolint all Dockerfiles, no names from before one controller per host
+lint: ## shellcheck, hadolint, actionlint; CI in step with the Makefile; no names from before one controller per host
 	@echo "no stale controller names"
 	! grep -nE 'node add [^`|]*--(controller|tailscale|publish)|remote[- ]controller' README.md khaos.conf.example \
 	  khaos-nodes.sh images/*/*.yaml images/*/Dockerfile images/*/*.sh
 	! grep -nE 'CTRL_INTERNET|PUBLISHED_TO_CTRL|NODE_CTRL_IMAGE' khaos-nodes.sh khaos-setup.sh khaos.conf.example \
 	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh images/nodemgr/nodemgr-run
 	shellcheck -x $(SCRIPTS)
+	@echo "docker-bake.hcl (CI) builds what make images builds"
+	[ "$$(grep -E '^ *tags *=' docker-bake.hcl | grep -o '"khaos-[a-z]*:latest"' | tr -d '"' | sort | tr '\n' ' ')" = \
+	  "$$(sed -n '/^images:/,/^$$/p' Makefile | grep -o -- '-t khaos-[a-z]*' | sed 's/^-t //; s/$$/:latest/' | sort | tr '\n' ' ')" ]
+	@echo "CI's demo matrix: core and every suite but help (which runs in lint)"
+	[ "$$(sed -n 's/^ *suite: \[\(.*\)\]$$/\1/p' .github/workflows/ci.yml | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" = \
+	  "$$(printf '%s\n' core $(filter-out help,$(SUITES)) | sort | tr '\n' ' ')" ]
+	@echo "actionlint .github/workflows"
+	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo $(ACTIONLINT) -color
 	@for f in $(DOCKERFILES); do echo "hadolint $$f"; \
 	  docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.hadolint.yaml:ro" $(HADOLINT) \
 	    hadolint --config /.hadolint.yaml - < $$f || exit 1; done
@@ -58,7 +69,7 @@ test: up ## run khaos-setup.sh's isolation/DNS tests
 demo: demo-core ## everything: demo-core, then every suite in tests/ (SUITES)
 	@for s in $(SUITES); do printf '\n=== tests/%s.sh\n' "$$s"; KEY=$(KEY) tests/$$s.sh || exit 1; done
 
-demo-core: up images ## node manager, controller, a khaos node through them, jumps, proxy, teardown
+demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, jumps, proxy, teardown
 	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
 	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
 	@echo "--- the node manager is always at .4 (no --ip)"
@@ -346,7 +357,7 @@ demo-core: up images ## node manager, controller, a khaos node through them, jum
 	$(SUDO) ./khaos-nodes.sh controller stop --purge
 	! sudo test -e $(STATE)/nodes/ctl
 
-suite: up images ## one suite in tests/, from a clean start: make suite SUITE=volumes
+suite: up $(IMAGES) ## one suite in tests/, from a clean start: make suite SUITE=volumes
 	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
 	KEY=$(KEY) tests/$(SUITE).sh
 

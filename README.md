@@ -1065,6 +1065,10 @@ make suite SUITE=volumes   # one suite in tests/ on its own (also: agents, trust
 make down      # tear down    (make clean also removes state and images)
 ```
 
+CI (`.github/workflows/ci.yml`) runs `make lint` on every push, and `make test`,
+`make demo-core` and each suite on pull requests to `main` and on `main`, on
+GitHub-hosted runners (images built once with `docker-bake.hcl`, from a shared cache).
+
 The sandbox is a single host. WireGuard between hosts and Tailscale need real hosts to
 test. `tests/wg-relay.sh` stands in for them: two hosts' tunnel through two gateways'
 relay rules, over a Docker network in Tailscale's place.
