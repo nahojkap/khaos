@@ -1,0 +1,3 @@
+# 'A && B || die "..."' is the house style for "die unless both hold" — intended, so
+# SC2015 ("not if-then-else") isn't useful here.
+disable=SC2015

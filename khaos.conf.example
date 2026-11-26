@@ -29,33 +29,52 @@ CTRL_TO_KHAOS=(
 # Controller -> local edge (default: everything)
 CTRL_TO_EDGE=( "all::" )
 
-# The host's one controller, ctl at 10.21.<HOST_ID>.3 — 'khaos-nodes.sh controller apply'
+# The host's one controller, ctl at 10.21.<HOST_ID>.3 — 'khaos-nodes.sh controller start'
 # creates it from these, and re-applies the firewall when CONTROLLER_INTERNET changed.
 CONTROLLER_USER=admin       # login user
 CONTROLLER_SUDO=1           # passwordless sudo for it
 CONTROLLER_PUBLISH=""       # e.g. 2222: its SSH on that host port (a bastion)
 CONTROLLER_INTERNET=0       # 1 = direct internet for ctl (else only through the edge proxy)
 CONTROLLER_TAILSCALE=0      # 1 = also this host's Tailscale gateway (advertises the controller
-                            # subnet, never khaos); needs CONTROLLER_INTERNET=1 or the proxy
+                            # subnet, never khaos); needs CONTROLLER_INTERNET=1 or the proxy.
+                            # Required on a host with WireGuard peers,
+                            # and it carries their tunnel
 CONTROLLER_TS_ROUTES=""     # advertise these controller subnets instead (default: this host's)
 CONTROLLER_TS_SSH=0         # 1 = Tailscale SSH as well
+CONTROLLER_TS_PORT=""       # e.g. 41641: hosts on the same LAN (one public address) connect
+                            # directly, not through a Tailscale relay: tailscaled in ctl
+                            # listens on this UDP port, the host publishes it on its LAN
+                            # address and ctl offers that address. Needs
+                            # CONTROLLER_INTERNET=1; not WG_PORT
+CONTROLLER_TS_ADDR=""       # that LAN address (default: the source of the default route,
+                            # looked up at 'controller start')
 
 # The other hosts. Easiest: leave this empty and use './khaos-setup.sh peer add ...' (as root)
 # (stored in /etc/khaos/peers). Peers listed here work too, but can't be changed
 # with the peer commands. Get each line by running './khaos-setup.sh wg-keys' (as root) on that host.
-#   "id|public-key|endpoint-host:port"   (leave the endpoint empty if that host is behind NAT)
+#   "id|public-key|tailnet-ip:port|sync-key"   the endpoint is that host's ctl on the tailnet:
+# the tunnel runs over Tailscale, relayed by each host's ctl, so no host opens a port
 WG_PEERS=(
-  # "2|AbCd...=|host2.example.com:51820"
-  # "3|EfGh...=|"
+  # "2|AbCd...=|100.101.102.103:51820|AAAAC3NzaC1lZDI1NTE5..."
 )
+# WG_PORT=51820   # the tunnel's port on this host (ctl relays it); the same on every host is simplest
+# WG_MTU=1220     # the tunnel and the khaos network: Tailscale's 1280 less WireGuard's 60
 
 # --- used by khaos-nodes.sh
 NODE_IMAGE=khaos-node:latest
-CONTROLLER_IMAGE=khaos-controller:latest # the controller ('khaos-nodes.sh controller apply')
+CONTROLLER_IMAGE=khaos-controller:latest # the controller ('khaos-nodes.sh controller start')
 NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('khaos-nodes.sh manager start')
 TS_AUTHKEY=""                       # Tailscale auth key for the controller's first login (keep this file root-only)
 NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets it
 PROXY_MODE=allowlist                # edge proxy: allowlist (only listed domains) or open
 SYNC_INTERVAL=30                    # seconds between proxy-domain syncs with the other hosts
+
+# Mounts on khaos nodes. Managed volumes and tmpfs need
+# nothing here. Host folders ('node add --mount SRC:DST', from this host only) must be
+# under one of MOUNT_ROOTS: real paths, no symlinks, nothing like /etc, /run or $STATE_DIR.
+# 'manager start' mounts them read-only into the node manager: restart it after a change.
+# Every host user who can write inside a root decides what nodes see there.
+MOUNT_ROOTS=()                      # e.g. ( /srv/khaos-share /data/sets ); empty = no host folders
+TMPFS_MAX=1g                        # largest --tmpfs SIZE (k, m or g)
 TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"    # public resolvers for the controller as a Tailscale gateway with direct internet
 # (the jump host for outside access is set where you connect from: KHAOS_JUMP or -J)

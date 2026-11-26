@@ -66,6 +66,22 @@ if [[ -d /workspace && -d $home && ! -e $home/workspace && ! -L $home/workspace 
   chown -h "$SSH_USER:" "$home/workspace"
 fi
 
+# herdr-core (hc): its new terminals are login shells, like an SSH session (/workspace,
+# the proxy, the agent credentials), wherever its server was started ('ssh node hc
+# connect' runs in ~, in a non-login shell). Without KHAOS_IN_WORKSPACE, which the
+# server inherits from an SSH session that started it. Written once, as the login user
+# (the home is theirs, links included): a config.toml already there is left alone.
+if command -v herdr-core >/dev/null && [[ -d $home ]]; then
+  # shellcheck disable=SC2016  # expanded by the login user's sh
+  setpriv --reuid="$SSH_USER" --regid="$SSH_USER" --init-groups -- env HOME="$home" sh -c '
+    c=$HOME/.config/herdr-core/config.toml
+    [ -e "$c" ] || [ -L "$c" ] && exit 0
+    mkdir -p "${c%/*}" && printf "%s\n" \
+      "# khaos: new terminals are login shells, like an SSH session (see the khaos README)" \
+      "shell = [\"env\", \"-u\", \"KHAOS_IN_WORKSPACE\", \"bash\", \"-l\"]" >"$c"
+  ' || warn "could not write the hc config in $home/.config/herdr-core"
+fi
+
 case "${SSH_SUDO:-}" in
   1) echo "$SSH_USER ALL=(ALL) NOPASSWD:ALL" >"/etc/sudoers.d/$SSH_USER"
      chmod 440 "/etc/sudoers.d/$SSH_USER" ;;
@@ -98,6 +114,31 @@ fi
     [[ -n ${!v:-} ]] && printf 'export %s=%q\n' "$v" "${!v}"
   done
 } >/etc/profile.d/container-env.sh || true
+
+# herdr-core (hc): its server runs from the start, as the login user, in /workspace, with
+# a login shell's environment (the proxy, the agent credentials the node has now), so
+# 'hc connect' over SSH (herdr-app, another machine's 'hc machine add') attaches to it
+# instead of starting one that ends with that connection (no systemd here). It detaches;
+# tini adopts it. A failure doesn't stop the node: 'hc' then starts one as before.
+if command -v herdr-core >/dev/null && [[ -d $home ]]; then
+  ws=$home; [[ -d /workspace ]] && ws=/workspace
+  # shellcheck disable=SC2016  # expanded by the login user's bash
+  setpriv --reuid="$SSH_USER" --regid="$SSH_USER" --init-groups -- \
+    env -i HOME="$home" USER="$SSH_USER" LOGNAME="$SSH_USER" SHELL=/bin/bash \
+      PATH=/usr/local/bin:/usr/bin:/bin KHAOS_WS="$ws" \
+    bash -lc 'cd "$KHAOS_WS" && unset KHAOS_WS && exec hc server start' </dev/null >/dev/null 2>&1 \
+    || warn "could not start the hc server (hc starts one when it's first used)"
+  # trust groups: the other members as hc machines, kept in step with
+  # /etc/ssh/trust/peers; detached, so tini (not sshd or the app) adopts it. Without a
+  # group it makes one pass (removing what it added) and ends.
+  if [[ -x /usr/local/bin/khaos-hc-peers ]]; then
+    # shellcheck disable=SC2016  # expanded by the login user's bash
+    ( setpriv --reuid="$SSH_USER" --regid="$SSH_USER" --init-groups -- \
+        env -i HOME="$home" USER="$SSH_USER" LOGNAME="$SSH_USER" SHELL=/bin/bash \
+          PATH=/usr/local/bin:/usr/bin:/bin KHAOS_WS="$ws" \
+        bash -lc 'cd "$KHAOS_WS" && unset KHAOS_WS && exec khaos-hc-peers' </dev/null >/dev/null 2>&1 & )
+  fi
+fi
 
 /usr/sbin/sshd -t
 

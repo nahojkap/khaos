@@ -4,7 +4,15 @@
 # from stdin (as sent by khaos-nodes.sh -H — never parsed by a shell), allows only
 # operations on KHAOS nodes, logs them, and hands them to khaos-nodes.sh.
 set -euo pipefail
+umask 022            # 'docker exec' (the host's calls) starts with 0000: no world-writable files
 export NODEMGR=1     # khaos-nodes.sh: we are the node manager (sudo dropped the env)
+# Who called, for khaos-nodes.sh: 'host' only in the host's own branch below. Set here,
+# unconditionally — never passed on from this process's environment.
+export KHAOS_TRUST=remote
+# Secrets reach khaos-nodes.sh only in these, never in its argv (/proc/*/cmdline is
+# readable by everyone on the host): an agent credential ('agent set ... --value V') and
+# a Tailscale auth key ('controller start ... --ts-authkey K'); see take_secret below.
+unset KHAOS_AGENT_VALUE KHAOS_TS_AUTHKEY
 
 # Audit log in the host's state dir (mounted at the same path), which comes from the
 # host's khaos.conf (mounted read-only; khaos-nodes.sh reads the same file). Never from
@@ -40,7 +48,7 @@ audit() {   # to $LOG, and to the container's log ('docker logs nodemgr') via PI
 audit_cmd() {   # the command, with secrets blanked out
   local a prev="" out=()
   for a in "${args[@]}"; do
-    if [[ $prev == --ts-authkey ]]; then out+=("<redacted>"); else out+=("$a"); fi
+    if [[ $prev == --ts-authkey || $prev == --value ]]; then out+=("<redacted>"); else out+=("$a"); fi
     prev=$a
   done
   audit "$(printf '%q ' "${out[@]}" | cut -c1-600)"
@@ -53,6 +61,25 @@ mapfile -d '' -t args || true
 (( ${#args[@]} <= 200 )) || deny "too many arguments"
 
 cmd=${args[0]}
+# who called, for khaos-nodes.sh's records (agent credentials: who set them)
+KHAOS_CLIENT=$(client); export KHAOS_CLIENT
+
+# take_secret OPTION VAR — 'OPTION V' (before any --) goes out of the arguments into the
+# exported VAR; at most once. The audit line is written before, with V redacted.
+take_secret() {
+  local opt=$1 var=$2 i rest=() seen=0 dd=0
+  for (( i = 0; i < ${#args[@]}; i++ )); do
+    if [[ $dd == 0 && ${args[i]} == "$opt" ]]; then
+      (( ! seen )) || deny "$cmd: $opt more than once"
+      (( i + 1 < ${#args[@]} )) || deny "$cmd: $opt needs a value"
+      seen=1; i=$(( i + 1 )); export "$var=${args[i]}"
+    else
+      [[ ${args[i]} != -- ]] || dd=1
+      rest+=("${args[i]}")
+    fi
+  done
+  args=("${rest[@]}")
+}
 
 # Another host's node manager, logging in with its sync key, may only read the
 # proxy domain list — nothing else.
@@ -70,20 +97,25 @@ fi
 sub=""
 if [[ $cmd == node ]]; then
   sub=${args[1]:-}
-  [[ $sub =~ ^(add|remove|keys|info|list)$ ]] || deny "node: add, remove, keys, info or list"
+  [[ $sub =~ ^(add|remove|keys|info|list|status)$ ]] || deny "node: add, remove, keys, info, list or status"
 fi
 
 # the host itself: every node and proxy command, and the controller (ctl);
 # the manager itself only with 'khaos-nodes.sh manager ...', which never comes here
 if [[ -n $local_caller ]]; then
+  export KHAOS_TRUST=host
   case $cmd in
-    node|proxy|controller) ;;
+    node|proxy|controller|volume|agent|trust-group) ;;
     *) deny "'$cmd' is not a node-manager command" ;;
   esac
   [[ $sub != add || ${args[2]:-} != nodemgr ]] || deny "the node manager is started with 'khaos-nodes.sh manager start'"
   [[ $sub != remove || ${args[2]:-} != nodemgr ]] || deny "the node manager is stopped with 'khaos-nodes.sh manager stop'"
-  [[ ! $sub =~ ^(add|remove)$ || ${args[2]:-} != ctl ]] || deny "the controller is changed with 'khaos-nodes.sh controller apply/remove'"
+  [[ ! $sub =~ ^(add|remove)$ || ${args[2]:-} != ctl ]] || deny "the controller is changed with 'khaos-nodes.sh controller start/stop'"
   audit_cmd
+  case $cmd in
+    agent)      take_secret --value KHAOS_AGENT_VALUE ;;
+    controller) take_secret --ts-authkey KHAOS_TS_AUTHKEY ;;
+  esac
   exec /opt/khaos/khaos-nodes.sh "${args[@]}"
 fi
 
@@ -102,7 +134,48 @@ case $cmd in
     esac
     audit_cmd
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
-  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, proxy domains, proxy logs)" ;;
+  volume)
+    # managed volumes: volume create|remove NAME [options], volume list
+    case ${args[1]:-} in
+      create|remove) [[ -n ${args[2]:-} && ${args[2]} != -* ]] || deny "volume ${args[1]}: missing volume name" ;;
+      list)          [[ ${#args[@]} == 2 ]] || deny "volume list takes no arguments" ;;
+      *)             deny "volume: create, list or remove" ;;
+    esac
+    audit_cmd
+    exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
+  agent)
+    # agent credentials: set|remove PROVIDER [options], list, push|clear
+    # [options]. The login container and sharing with other hosts are host-only.
+    case ${args[1]:-} in
+      set|remove) [[ -n ${args[2]:-} && ${args[2]} != -* ]] || deny "agent ${args[1]}: missing provider" ;;
+      list)       [[ ${#args[@]} == 2 ]] || deny "agent list takes no arguments" ;;
+      push|clear) ;;
+      *)          deny "agent: set, remove, list, push or clear" ;;
+    esac
+    for a in "${args[@]:2}"; do
+      [[ $a != --value-file ]] || deny "--value-file must be resolved on the client — use khaos-nodes.sh -H <id>"
+    done
+    audit_cmd
+    take_secret --value KHAOS_AGENT_VALUE
+    exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
+  trust-group)
+    # trust groups: list|apply [G], rekey NODE (khaos nodes only), export G,
+    # import G --host ID ... (half of a client's 'link'). link/unlink run on the client.
+    case ${args[1]:-} in
+      list|apply) (( ${#args[@]} <= 3 )) || deny "trust-group ${args[1]} [G]" ;;
+      export)     (( ${#args[@]} == 3 )) || deny "trust-group export G" ;;
+      import)     ;;
+      rekey)
+        (( ${#args[@]} == 3 )) || deny "trust-group rekey NODE"
+        name=${args[2]}
+        [[ $name != nodemgr && $name != ctl && $name != -* ]] || deny "trust-group rekey: $name is not a khaos node"
+        role=$(docker container inspect -f '{{index .Config.Labels "khaos.node"}}' "$name" 2>/dev/null || true)
+        [[ -z $role || $role == khaos ]] || deny "$name is a $role node — trust groups are for khaos nodes" ;;
+      *)          deny "trust-group: list, apply, rekey, export or import (link/unlink run on the client)" ;;
+    esac
+    audit_cmd
+    exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
+  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, node status, volume, agent, trust-group, proxy domains, proxy logs)" ;;
 esac
 
 for a in "${args[@]:2}"; do
@@ -110,10 +183,23 @@ for a in "${args[@]:2}"; do
   case $a in
     --key-file|--github)
       deny "$a must be resolved on the client — use khaos-nodes.sh -H <id>" ;;
+    # host folders: only from the host itself (khaos-nodes.sh checks it again)
+    --mount)
+      deny "--mount (host folders) only from the host itself" ;;
   esac
 done
 
-if [[ $sub != list ]]; then
+if [[ $sub == status ]]; then
+  # read-only: khaos nodes by name, any number (none: all of them); no options
+  (( ${#args[@]} <= 66 )) || deny "node status: at most 64 names"
+  for name in "${args[@]:2}"; do
+    [[ $name != -* ]] || deny "node status takes node names, no options"
+    [[ $name != nodemgr && $name != ctl ]] \
+      || deny "$name: node status is for khaos nodes — on its host: khaos-nodes.sh controller status / manager status"
+    role=$(docker container inspect -f '{{index .Config.Labels "khaos.node"}}' "$name" 2>/dev/null || true)
+    [[ -z $role || $role == khaos ]] || deny "$name is a $role node — node status is for khaos nodes"
+  done
+elif [[ $sub != list ]]; then
   name=${args[2]:-}
   [[ -n $name && $name != -* ]] || deny "missing node name"
   [[ $name != nodemgr ]] || deny "the node manager can only be changed on its host"

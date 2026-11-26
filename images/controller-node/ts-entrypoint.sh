@@ -15,12 +15,22 @@
 # Env:
 #   TS_AUTHKEY / TS_AUTHKEY_FILE  auth key for the first login; without one, a login URL
 #                      is printed in 'docker logs'. Not needed once logged in (state persists).
+#                      Prefer the file: TS_AUTHKEY stays in 'docker inspect' (it's only
+#                      passed on as a root-only file, never on a command line).
 #   TS_HOSTNAME        tailnet machine name (default: container hostname)
 #   TS_ROUTES          gateway: controller subnets to advertise, comma-separated
 #                      (default: this host's, from KHAOS_HOST). Must be inside CTRL_PREFIX.
 #   KHAOS_HOST, KHAOS_PREFIX (10.20), CTRL_PREFIX (10.21)
 #   TS_SSH             1 = also enable Tailscale SSH (tailnet ACLs instead of SSH keys)
-#   TS_USERSPACE       auto (default: kernel networking if /dev/net/tun exists), 1, 0
+#   TS_USERSPACE       auto (default: kernel networking if /dev/net/tun exists), 1, 0.
+#                      A gateway needs kernel networking to carry the host's WireGuard
+#                      tunnel (khaos-ts-nat)
+#   KHAOS_WG_PORT      gateway: the host's WireGuard port (51820), relayed over the tailnet
+#   TS_PORT            gateway: tailscaled's UDP port (default: any), which the host
+#                      publishes on its LAN address (CONTROLLER_TS_PORT)
+#   TS_LAN_ENDPOINT    gateway: that LAN ADDR:PORT, offered to the tailnet as a direct path
+#                      (tailscaled's TS_DEBUG_PRETENDPOINT): the other hosts' gateways on the
+#                      same LAN reach this one there, not through the router or a DERP relay
 #   TS_EXTRA_ARGS      extra 'tailscale up' flags, e.g. "--advertise-tags=tag:khaos-gw"
 #   HTTPS_PROXY        if set, Tailscale reaches its servers through it (relayed via DERP)
 set -euo pipefail
@@ -50,7 +60,7 @@ if [[ $MODE == gateway ]]; then
 fi
 
 # --- a remote client runs off-host: never on a khaos host's networks, where the only
-#     Tailscale is the host's controller (CONTROLLER_TAILSCALE=1, docs/adr/0003)
+#     Tailscale is the host's controller (CONTROLLER_TAILSCALE=1)
 if [[ $MODE == remote ]]; then
   addrs=$(ip -4 -o addr show scope global | awk '{print $4}')
   if grep -qE "^(${KHAOS_PREFIX//./\\.}|${CTRL_PREFIX//./\\.})\." <<<"$addrs"; then
@@ -67,6 +77,19 @@ if [[ $userspace == auto ]]; then
   if [[ -c /dev/net/tun ]]; then userspace=0; else userspace=1; fi
 fi
 targs=(--state="$STATE/tailscaled.state" --statedir="$STATE" --socket="$SOCK")
+tenv=()   # tailscaled's environment
+if [[ $MODE == gateway && -n ${TS_PORT:-} ]]; then
+  [[ $TS_PORT =~ ^[1-9][0-9]{0,4}$ ]] && (( TS_PORT <= 65535 )) || die "TS_PORT must be 1-65535"
+  targs+=(--port="$TS_PORT")
+  if [[ -n ${TS_LAN_ENDPOINT:-} ]]; then
+    [[ $TS_LAN_ENDPOINT =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:${TS_PORT}$ ]] \
+      || die "TS_LAN_ENDPOINT must be IPv4:$TS_PORT (TS_PORT), got '$TS_LAN_ENDPOINT'"
+    tenv+=("TS_DEBUG_PRETENDPOINT=$TS_LAN_ENDPOINT")
+    log "offering $TS_LAN_ENDPOINT (the host's LAN address) as a direct path"
+  fi
+elif [[ -n ${TS_LAN_ENDPOINT:-} ]]; then
+  die "TS_LAN_ENDPOINT needs TS_MODE=gateway and TS_PORT"
+fi
 if [[ $userspace == 1 ]]; then
   targs+=(--tun=userspace-networking)
   log "userspace networking (no /dev/net/tun)"
@@ -100,6 +123,12 @@ if [[ $MODE == gateway ]]; then
     iptables -t raw -A KHAOS-TS -j DROP
     iptables -t raw -C PREROUTING -i tailscale0 -j KHAOS-TS 2>/dev/null \
       || iptables -t raw -A PREROUTING -i tailscale0 -j KHAOS-TS
+    # the host's WireGuard tunnel over the tailnet, and the remote clients' SNAT
+    # (Tailscale's own would also rewrite the tunnel's packets: off)
+    /usr/local/bin/khaos-ts-nat
+    up_args+=(--snat-subnet-routes=false)
+  else
+    warn "userspace networking: this gateway can't carry the host's WireGuard tunnel (needs /dev/net/tun)"
   fi
 else
   up_args+=(--advertise-routes=
@@ -112,7 +141,7 @@ up_args+=("${extra[@]}")
 
 # --- tailscaled, restarted if it exits
 ( while true; do
-    tailscaled "${targs[@]}" --verbose=0 || true
+    env "${tenv[@]}" tailscaled "${targs[@]}" --verbose=0 || true
     warn "tailscaled exited — restarting in 2s"; sleep 2
   done ) &
 
@@ -127,11 +156,19 @@ for _ in $(seq 1 30); do
   [[ -n $state && $state != NoState ]] && break
   sleep 0.5
 done
-key=${TS_AUTHKEY:-}
-if [[ -z $key && -n ${TS_AUTHKEY_FILE:-} && -r ${TS_AUTHKEY_FILE} ]]; then key=$(<"$TS_AUTHKEY_FILE"); fi
+# 'tailscale up' gets the key as file:PATH, never on its command line (readable by
+# everyone on the host); TS_AUTHKEY goes to a root-only file first, and out of the env
+key_file="" tmp_key=""
+if [[ -n ${TS_AUTHKEY:-} ]]; then
+  tmp_key=/run/khaos-ts-authkey key_file=$tmp_key
+  (umask 077; printf '%s' "$TS_AUTHKEY" >"$tmp_key")
+elif [[ -n ${TS_AUTHKEY_FILE:-} && -r ${TS_AUTHKEY_FILE} ]]; then
+  key_file=$TS_AUTHKEY_FILE
+fi
+unset TS_AUTHKEY
 if [[ $state == NeedsLogin ]]; then
-  if [[ -n $key ]]; then
-    up_args+=(--authkey="$key")
+  if [[ -n $key_file ]]; then
+    up_args+=(--auth-key="file:$key_file")
   else
     log "not logged in and no auth key — open the login URL printed below"
   fi
@@ -146,6 +183,7 @@ fi
     fi
   else
     warn "'tailscale up' failed — see messages above"
-  fi ) &
+  fi
+  if [[ -n $tmp_key ]]; then rm -f "$tmp_key"; fi ) &
 
 exec /usr/local/bin/entrypoint.sh "$@"

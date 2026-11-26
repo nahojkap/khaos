@@ -1,5 +1,5 @@
 # khaos-controller: the controller image (never for khaos nodes) — each host's one
-# controller, ctl (docs/adr/0003): khaos-node plus khaos-nodes (manage khaos nodes on any
+# controller, ctl: khaos-node plus khaos-nodes (manage khaos nodes on any
 # host via its node manager: khaos-nodes -H <id>; defaults to its own host), tmux, jq,
 # rsync — and Tailscale, which links remote clients to the controller networks; khaos is
 # never advertised or forwarded to.
@@ -19,13 +19,13 @@
 # Build (after khaos-base, the khaos-node image without its agent CLIs: see
 # images/khaos-node/Dockerfile), from the folder holding khaos-nodes.sh:
 #   docker build -f images/controller-node/Dockerfile -t khaos-controller .
-# Controller: sudo ./khaos-nodes.sh controller apply --key-file ~/.ssh/id_ed25519.pub
+# Controller: sudo ./khaos-nodes.sh controller start --key-file ~/.ssh/id_ed25519.pub
 #             (settings, e.g. CONTROLLER_TAILSCALE=1 for the gateway, in khaos.conf)
 # Remote:     see images/controller-node/remote-client.compose.yaml
 #
 # Needs at run time: --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun,
 # a state volume on /var/lib/tailscale, internet access, and for a gateway also
-# --sysctl net.ipv4.ip_forward=1 ('controller apply' sets all of this).
+# --sysctl net.ipv4.ip_forward=1 ('controller start' sets all of this).
 
 ARG BASE_IMAGE=khaos-base:latest
 ARG TAILSCALE_IMAGE=tailscale/tailscale:stable
@@ -43,8 +43,9 @@ RUN apt-get update \
 
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
 COPY images/controller-node/ts-entrypoint.sh /usr/local/bin/ts-entrypoint.sh
+COPY images/controller-node/ts-nat.sh /usr/local/bin/khaos-ts-nat
 COPY khaos-nodes.sh /opt/khaos/khaos-nodes.sh
-RUN chmod 755 /usr/local/bin/ts-entrypoint.sh /opt/khaos/khaos-nodes.sh \
+RUN chmod 755 /usr/local/bin/ts-entrypoint.sh /usr/local/bin/khaos-ts-nat /opt/khaos/khaos-nodes.sh \
  && ln -s /opt/khaos/khaos-nodes.sh /usr/local/bin/khaos-nodes
 
 ENV TS_MODE=off \

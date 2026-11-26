@@ -2,7 +2,7 @@
 # Set HOST_ID and SSH_AUTHORIZED_KEYS in .env (see .env.example).
 # Pinned IPs go in .3-.127 of this host's khaos subnet.
 # The controller is not a Compose service: each host has exactly one, ctl at
-# 10.21.<HOST_ID>.3, created with 'khaos-nodes.sh controller apply' (docs/adr/0003).
+# 10.21.<HOST_ID>.3, created with 'khaos-nodes.sh controller start'.
 # Nothing else may join the controller network.
 
 x-khaos-node: &khaos-node
