@@ -2,7 +2,7 @@
 # tests/volumes.sh — volumes, workspace volumes, tmpfs and host folders on khaos nodes:
 # the tests of docs/specs/node-volumes.md §11 (numbered as there), plus a few more.
 #
-# For the dev container's sandbox only (run by 'make demo' and 'make demo-volumes'): it
+# For the dev container's sandbox only (run by 'make demo' and 'make suite'): it
 # restarts the node manager, applies the controller, adds and removes the nodes va, vb,
 # vc, vh, vi and vx, deletes $STATE_DIR/volumes and everything in /srv/khaos-test.
 # Needs CONF (the dev conf, MOUNT_ROOTS=(/srv/khaos-test)) and KEY (a private SSH key

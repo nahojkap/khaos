@@ -14,10 +14,20 @@ SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh imag
               images/khaos-node/khaos-hc-peers.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
-.PHONY: help lint images up test demo demo-volumes demo-agents demo-trust down clean
+# tests/<suite>.sh, each runnable on its own (make suite SUITE=…); make demo runs them all
+SUITES = volumes agents ts-authkey gateway wg-relay status ts-lan trust help
+
+# make suite: SUITE checked before anything is brought up or built
+ifneq ($(filter suite,$(MAKECMDGOALS)),)
+ifneq ($(words $(SUITE)) $(filter $(SUITE),$(SUITES)),1 $(SUITE))
+$(error usage: make suite SUITE=<one of: $(SUITES)>)
+endif
+endif
+
+.PHONY: help lint images up test demo demo-core suite down clean
 
 help:
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
 lint: ## shellcheck all scripts, hadolint all Dockerfiles, no names from before one controller per host
 	@echo "no stale controller names"
@@ -44,7 +54,10 @@ up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 test: up ## run khaos-setup.sh's isolation/DNS tests
 	$(SUDO) ./khaos-setup.sh test
 
-demo: up images ## start the node manager, then add/list/remove a khaos node through it
+demo: demo-core ## everything: demo-core, then every suite in tests/ (SUITES)
+	@for s in $(SUITES); do printf '\n=== tests/%s.sh\n' "$$s"; KEY=$(KEY) tests/$$s.sh || exit 1; done
+
+demo-core: up images ## node manager, controller, a khaos node through them, jumps, proxy, teardown
 	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
 	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
 	@echo "--- the node manager is always at .4 (no --ip)"
@@ -273,24 +286,6 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	t=$$(mktemp); { cat $(CONF); echo 'SSH_JUMP=admin@old.example'; } >$$t; \
 	  out=$$(sudo env CONF=$$t ./khaos-nodes.sh node list 2>&1); rc=$$?; rm -f $$t; \
 	  echo "$$out"; [ $$rc = 0 ] && ! echo "$$out" | grep -q SSH_JUMP
-	@echo "--- volumes, workspace volumes, tmpfs and host folders (tests/volumes.sh)"
-	KEY=$(KEY) tests/volumes.sh
-	@echo "--- node tags and agent credentials (tests/agents.sh)"
-	KEY=$(KEY) tests/agents.sh
-	@echo "--- a Tailscale auth key is never on a command line (tests/ts-authkey.sh)"
-	KEY=$(KEY) tests/ts-authkey.sh
-	@echo "--- a host with WireGuard peers must be a Tailscale gateway (tests/gateway.sh)"
-	KEY=$(KEY) tests/gateway.sh
-	@echo "--- the tunnel over the tailnet: two stand-in hosts behind stand-in gateways (tests/wg-relay.sh)"
-	tests/wg-relay.sh
-	@echo "--- controller status, manager status, node status (tests/status.sh)"
-	KEY=$(KEY) tests/status.sh
-	@echo "--- ctl's Tailscale port on the host's LAN address (tests/ts-lan.sh)"
-	KEY=$(KEY) tests/ts-lan.sh
-	@echo "--- trust groups: nodes that drive each other's hc terminals (tests/trust.sh)"
-	KEY=$(KEY) tests/trust.sh
-	@echo "--- a command on its own prints its help (tests/help.sh)"
-	tests/help.sh
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"
@@ -350,14 +345,9 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	$(SUDO) ./khaos-nodes.sh controller stop --purge
 	! sudo test -e $(STATE)/nodes/ctl
 
-demo-volumes: up images ## only the volume/mount tests (restarts the node manager, applies the controller)
-	KEY=$(KEY) tests/volumes.sh
-
-demo-agents: up images ## only the tag/agent credential tests (restarts the node manager, applies the controller)
-	KEY=$(KEY) tests/agents.sh
-
-demo-trust: up images ## only the trust-group tests (restarts the node manager, applies the controller)
-	KEY=$(KEY) tests/trust.sh
+suite: up images ## one suite in tests/, from a clean start: make suite SUITE=volumes
+	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
+	KEY=$(KEY) tests/$(SUITE).sh
 
 down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	@# everything below goes through the node manager, which must run these scripts:

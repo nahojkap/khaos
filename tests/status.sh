@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # tests/status.sh — khaos-nodes.sh controller status, manager status and node status.
 #
-# For the dev container's sandbox only (run by 'make demo'): needs CONF (the dev conf, no
-# peers, CONTROLLER_TAILSCALE=0) and KEY. Restarts the node manager and the controller
-# (stops each once), adds and removes the nodes sa, sb and sx, tags the images
-# khaos-status-test:*, and moves $STATE_DIR/sync_key aside for a moment.
+# For the dev container's sandbox only (run by 'make demo' and 'make suite'): needs CONF
+# (the dev conf, no peers, CONTROLLER_TAILSCALE=0) and KEY. Restarts the node manager and
+# the controller (stops each once), adds and removes the nodes sa, sb and sx, tags the
+# images khaos-status-test:*, and moves $STATE_DIR/sync_key aside for a moment (made with
+# 'wg-keys' if the host has none, and removed after, with its WireGuard key).
 # The tailnet part of 'controller status' is checked with made-up tailscaled output: the
 # sandbox has no tailnet.
 # shellcheck disable=SC2016  # '...' code runs in an inner bash
@@ -36,15 +37,15 @@ cleanup() {
   rm -f "${tmps[@]}"
   # back to the dev conf's manager and controller
   docker start nodemgr ctl >/dev/null 2>&1 || true
+  drop_made_keys
 }
 trap cleanup EXIT
 cleanup
 C=$CONF
 
-step "set-up: the node manager and the controller, from the dev conf"
-kn manager start --key-file "$KEY.pub" >/dev/null
-kn controller start --key-file "$KEY.pub" >/dev/null
-ctl_key
+step "set-up: the node manager and the controller, from the dev conf; the host's sync key"
+manager_and_ctl
+host_keys
 
 step "1. manager status: all fine — ok lines, exit 0"
 st_run out rc manager status

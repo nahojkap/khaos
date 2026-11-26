@@ -34,8 +34,8 @@ khaos dev container — all networking runs in this container's own Docker.
   make lint      shellcheck + hadolint
   make images    build khaos-node, khaos-controller, khaos-nodemgr
   make test      bring up the networks and run khaos-setup.sh's isolation tests
-  make demo      + node manager and a khaos node, managed through the manager
-  make demo-volumes  only the volume/tmpfs/host-folder tests (tests/volumes.sh)
+  make demo      + node manager and a khaos node, managed through the manager, and every suite
+  make suite SUITE=volumes   one suite in tests/ on its own
   make down      tear it all down
   claude         Claude Code (see CLAUDE.md)
 EOF

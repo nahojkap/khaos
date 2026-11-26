@@ -3,8 +3,8 @@
 # khaos-nodes.sh's in the node manager (nodemgr-run moves --ts-authkey into
 # KHAOS_TS_AUTHKEY), not on 'tailscale up''s in the controller image (file:PATH).
 #
-# For the dev container's sandbox only (run by 'make demo'): needs the node manager and
-# the controller running (CONTROLLER_TAILSCALE=0, so ctl isn't recreated), CONF and KEY.
+# For the dev container's sandbox only (run by 'make demo' and 'make suite'): starts the
+# node manager and the controller (CONF: the dev conf, CONTROLLER_TAILSCALE=0); needs KEY.
 # Starts and removes the container khaos-tstest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,6 +20,9 @@ host_gate() {   # host_gate ARGS... — straight to nodemgr-run, as the host's k
 cleanup() { docker rm -f khaos-tstest >/dev/null 2>&1 || true; sudo rm -f "$KEYFILE"; }
 trap cleanup EXIT
 cleanup
+
+step "set-up: the node manager and the controller"
+manager_and_ctl
 
 step "1. controller start --ts-authkey-file: stored root-only, redacted in the audit log"
 f=$(mktemp); printf '%s\n' "$TSKEY" >"$f"

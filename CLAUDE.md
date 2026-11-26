@@ -70,6 +70,8 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - `CONF` points at `.devcontainer/khaos.dev.conf` (STATE_DIR=/etc/khaos-dev).
 - Before finishing a change: `make lint`, and for networking changes `make test`
   (and `make demo` for khaos-nodes / node manager changes).
+  One suite alone: `make suite SUITE=<name>`; each suite in `tests/` sets up what it
+  needs, so it runs on its own.
 - WireGuard/multi-host paths can't be fully tested in one container; reason about
   them carefully and say what wasn't tested.
 - Write tests for everything new or changed

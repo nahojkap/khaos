@@ -53,3 +53,29 @@ ctl_key() {
   docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <"$KEY.pub"
   docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
 }
+# manager_and_ctl — the node manager and the controller up (as the dev conf has them), ctl
+# with the test key: the start of every suite that needs them, so each runs on its own
+manager_and_ctl() {
+  kn manager start --key-file "$KEY.pub" >/dev/null
+  kn controller start --key-file "$KEY.pub" >/dev/null
+  ctl_key
+}
+# host_keys — the host's WireGuard key and proxy-domain sync key, as 'khaos-setup.sh
+# wg-keys' makes them (it makes both first, then refuses the rest: ctl isn't a gateway
+# here). A fresh host has neither. MADE_KEYS: the files made now, for drop_made_keys.
+MADE_KEYS=()
+host_keys() {
+  local st f
+  st=$(bash -c '. "$1" && echo "$STATE_DIR"' _ "$CONF")
+  MADE_KEYS=()
+  for f in wg.key sync_key; do
+    sudo test -f "$st/$f" || MADE_KEYS+=("$st/$f" "$st/$f.pub")
+  done
+  sudo env CONF="$CONF" ./khaos-setup.sh wg-keys >/dev/null 2>&1 || true
+  for f in wg.key sync_key; do sudo test -f "$st/$f" || fail "'wg-keys' made no $st/$f"; done
+}
+# drop_made_keys — remove the keys host_keys made, so the host is left as it was found
+drop_made_keys() {
+  if ((${#MADE_KEYS[@]})); then sudo rm -f "${MADE_KEYS[@]}"; fi
+  MADE_KEYS=()
+}

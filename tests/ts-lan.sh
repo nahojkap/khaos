@@ -5,8 +5,8 @@
 # tailscaled on that port offering ADDR:PORT, the firewall letting in exactly that, and
 # 'controller status' reporting it.
 #
-# For the dev container's sandbox only (run by 'make demo'): needs the node manager and
-# the controller running, CONF (the dev conf: CONTROLLER_TAILSCALE=0) and KEY. Recreates
+# For the dev container's sandbox only (run by 'make demo' and 'make suite'): starts the
+# node manager and the controller; needs CONF (the dev conf: CONTROLLER_TAILSCALE=0) and KEY. Recreates
 # ctl as a gateway with direct internet (not logged in: no tailnet here), then puts it and
 # the firewall back as the dev conf has them. Needs /dev/net/tun for the gateway part.
 # shellcheck disable=SC2016  # '...' code runs in an inner bash
@@ -32,6 +32,9 @@ tconf() { local t; t=$(conf_with "$1"); tmps+=("$t"); echo "$t"; }
 kc() { sudo env CONF="$1" ./khaos-nodes.sh "${@:2}"; }
 GW='CONTROLLER_TAILSCALE=1
 CONTROLLER_INTERNET=1'
+
+step "set-up: the node manager and the controller"
+manager_and_ctl
 
 step "1. controller_check: CONTROLLER_TS_PORT and CONTROLLER_TS_ADDR"
 ok() { mgr_fn "controller_check admin 1 $1" >/dev/null || fail "refused: controller_check admin 1 $1"; }
