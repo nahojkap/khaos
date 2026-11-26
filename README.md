@@ -9,7 +9,7 @@ Every host gets three Docker networks:
 | Network (Docker name) | Subnet | Purpose |
 |---|---|---|
 | **edge** (`khaos-edge`) | `10.20.0.0/24` (same on every host) | Talks to the internet: the edge proxy (khaos's only way out), reverse proxies, mirrors |
-| **khaos** (`khaos`) | `10.20.<HOST_ID>.0/24` | Isolated workloads ("khaos nodes"). No internet. Reaches khaos on every host, plus only the edge ports you allow |
+| **khaos** (`khaos`) | `10.20.<HOST_ID>.0/24` | Isolated workloads ("khaos nodes"), plus CoreDNS (`.2`, the same container as on controller). No internet. Reaches khaos on every host, plus only the edge ports you allow |
 | **controller** (`khaos-controller`) | `10.21.<HOST_ID>.0/24` | Management: exactly one **controller**, `ctl` at `.3`, plus the node manager (`.4`) and CoreDNS (`.2`). Only `ctl` reaches khaos (SSH and ping by default) on every host. Nothing can connect in |
 
 Hosts are joined by **WireGuard**, so khaos and controller networks span every host.
