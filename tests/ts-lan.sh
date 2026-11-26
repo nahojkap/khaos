@@ -19,8 +19,10 @@ PORT=41641
 ADDR=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 [[ -n $ADDR ]] || fail "no default route here"
 tmps=()
+LAN_NS=khaos-tslan LAN_IF=khaos-tslan0   # the stand-in LAN host (step 5)
 cleanup() {
-  docker rm -f khaos-tslan-probe >/dev/null 2>&1 || true
+  sudo ip netns del "$LAN_NS" 2>/dev/null || true   # takes its end of the veth, so both go
+  sudo ip link del "$LAN_IF" 2>/dev/null || true
   if [[ $(docker inspect -f '{{index .Config.Labels "khaos.tailscale"}}' ctl 2>/dev/null) == 1 ]]; then
     kn controller start >/dev/null 2>&1 || true   # back to the dev conf's (re-applies the firewall)
     ctl_key
@@ -103,13 +105,24 @@ rules=$(sudo iptables -S KHAOS-FWD)
 grep -E -- "-d 10\.21\.1\.3/32 ! -i br-\+ -o br-ctrl -p udp .*--ctstate DNAT .*--dport $PORT .*-j ACCEPT" <<<"$rules" >/dev/null \
   || { grep udp <<<"$rules"; fail "no firewall rule for udp/$PORT"; }
 
-step "5. from outside (another Docker network, as from the LAN): $ADDR:$PORT reaches ctl; other ports don't"
-# the probe's packets (source port 40001, kept by Docker's masquerade), whatever their port
+step "5. from the LAN (a stand-in host on a veth): $ADDR:$PORT reaches ctl; other ports don't"
+# Not a container: from a Docker bridge, Docker skips its DNAT for the host's own address
+# (Docker 28: '-A DOCKER -i docker0 -j RETURN') and its userland proxy relays instead, a
+# new source port. A LAN packet comes in on another interface: DNAT, then KHAOS-FWD.
+sudo ip netns add "$LAN_NS"
+sudo ip link add "$LAN_IF" type veth peer name eth0 netns "$LAN_NS"
+sudo ip addr add 192.0.2.1/30 dev "$LAN_IF"
+sudo ip link set "$LAN_IF" up
+sudo ip -n "$LAN_NS" addr add 192.0.2.2/30 dev eth0
+sudo ip -n "$LAN_NS" link set eth0 up
+sudo ip -n "$LAN_NS" route add default via 192.0.2.1
+# the probe's packets (source port 40001, not masqueraded on the way in), whatever their port
 docker exec ctl iptables -t mangle -I PREROUTING -i eth0 -p udp --sport 40001 -j ACCEPT
 count() { docker exec ctl iptables -t mangle -L PREROUTING -v -n -x | awk '$3 == "ACCEPT" && /spt:40001/ {print $1; exit}'; }
 before=$(count)
-docker run --rm --network bridge alpine:3 sh -c "for i in 1 2 3; do echo x | nc -u -p 40001 -w1 $ADDR $PORT; done
-  echo x | nc -u -p 40001 -w1 $ADDR 51820; echo x | nc -u -p 40001 -w1 $ADDR $((PORT + 1))" || true
+lan_send() { echo x | sudo ip netns exec "$LAN_NS" nc -u -p 40001 -w1 "$ADDR" "$1" || true; }
+for _ in 1 2 3; do lan_send "$PORT"; done
+lan_send 51820; lan_send $((PORT + 1))
 after=$(count)
 docker exec ctl iptables -t mangle -D PREROUTING -i eth0 -p udp --sport 40001 -j ACCEPT
 (( after - before == 3 )) || fail "expected exactly the 3 packets to udp/$PORT in ctl, got $((after - before))"

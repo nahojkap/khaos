@@ -305,8 +305,10 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	  [ "$$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' edge-proxy)" = running/0 ] \
 	    || { docker logs --tail 5 edge-proxy; exit 1; }; done
 	@echo "--- the proxy starts even with a huge open-file limit (Squid is capped at 65536)"
+	@echo "    (the kernel's ceiling, fs.nr_open: a container can't be given more)"
 	docker rm -f khaos-fdtest >/dev/null 2>&1 || true
-	docker run -d --name khaos-fdtest --ulimit nofile=1073741816:1073741816 khaos-proxy >/dev/null; \
+	n=$$(cat /proc/sys/fs/nr_open); [ "$$n" -gt 65536 ] || exit 1; \
+	  docker run -d --name khaos-fdtest --ulimit nofile=$$n:$$n khaos-proxy >/dev/null; \
 	  sleep 5; docker exec khaos-fdtest grep -q 'With 65536 file descriptors' /var/log/squid/cache.log; \
 	  rc=$$?; docker rm -f khaos-fdtest >/dev/null; exit $$rc
 	docker exec -u admin ctl khaos-nodes proxy domains add .example.com
