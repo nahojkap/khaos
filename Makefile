@@ -14,6 +14,7 @@ SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh imag
               images/khaos-node/khaos-hc-peers.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
+HADOLINT = hadolint/hadolint:v2.15.1
 # tests/<suite>.sh, each runnable on its own (make suite SUITE=…); make demo runs them all
 SUITES = volumes agents ts-authkey gateway wg-relay status ts-lan trust help
 
@@ -37,7 +38,7 @@ lint: ## shellcheck all scripts, hadolint all Dockerfiles, no names from before 
 	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh images/nodemgr/nodemgr-run
 	shellcheck -x $(SCRIPTS)
 	@for f in $(DOCKERFILES); do echo "hadolint $$f"; \
-	  docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.hadolint.yaml:ro" hadolint/hadolint \
+	  docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.hadolint.yaml:ro" $(HADOLINT) \
 	    hadolint --config /.hadolint.yaml - < $$f || exit 1; done
 
 images: ## build khaos-base, khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
