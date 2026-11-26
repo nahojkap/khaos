@@ -28,6 +28,11 @@ Each host has **exactly one controller**, `ctl` at `10.21.<HOST_ID>.3`
 
 All of it is plain Bash, iptables, Docker, WireGuard and CoreDNS. No orchestrator is needed.
 
+> **Heads-up: this is a very vibe-coded project.** Nearly all of it was written by an AI
+> coding agent, with a human steering, reviewing and testing it on a couple of real hosts.
+> It has tests and a firewall that tries hard, but it hasn't had an independent security
+> review. Read the scripts before you trust them with anything that matters.
+
 ---
 
 ## Contents
