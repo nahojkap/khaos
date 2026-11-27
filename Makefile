@@ -8,9 +8,9 @@ STATE := $(shell bash -c '. "$$1" && echo "$$STATE_DIR"' _ $(CONF))
 # the invoking user's key, also under sudo
 KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id_ed25519
 
-SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-agents.sh \
+SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-creds.sh \
               images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/agents.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh tests/help.sh \
+              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/creds.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh tests/help.sh \
               images/khaos-node/khaos-hc-peers.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
@@ -19,7 +19,7 @@ ACTIONLINT = rhysd/actionlint:1.7.12
 # what demo-core and suite build first; CI loads the images itself (IMAGES=)
 IMAGES ?= images
 # tests/<suite>.sh, each runnable on its own (make suite SUITE=…); make demo runs them all
-SUITES = volumes agents ts-authkey gateway wg-relay status ts-lan trust help
+SUITES = volumes creds ts-authkey gateway wg-relay status ts-lan trust help
 
 # make suite: SUITE checked before anything is brought up or built
 ifneq ($(filter suite,$(MAKECMDGOALS)),)
@@ -200,7 +200,7 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	p=$$(docker exec web pgrep -u admin -xf "/usr/local/bin/herdr-core serve"); \
 	  docker exec -u admin ctl ssh web.h1 'hc server status' | grep -q "\"pid\":$$p," && \
 	  [ "$$(docker exec web pgrep -u admin -xf "/usr/local/bin/herdr-core serve")" = "$$p" ]
-	@echo "--- hc: a new terminal is a login shell in /workspace (proxy, agent credentials), though its server was started by 'ssh node cmd' from a session"
+	@echo "--- hc: a new terminal is a login shell in /workspace (proxy, credentials), though its server was started by 'ssh node cmd' from a session"
 	docker exec -u admin ctl ssh web.h1 'grep -qx '\''shell = \["env", "-u", "KHAOS_IN_WORKSPACE", "bash", "-l"\]'\'' ~/.config/herdr-core/config.toml'
 	out=$$(docker exec -u admin ctl ssh web.h1 'hc server stop >/dev/null 2>&1; cd ~ && KHAOS_IN_WORKSPACE=1 hc server start >/dev/null && \
 	    t=$$(hc run --bg | sed -n '\''s/.*"address":"\([^"]*\)".*/\1/p'\'') && sleep 2 && \

@@ -3,7 +3,7 @@
 #
 # For the dev container's sandbox only (run by 'make demo' and 'make suite'): it
 # restarts the node manager, applies the controller, adds and removes the nodes ua, ub,
-# ul, un and ux, builds two throwaway images, deletes $STATE_DIR/agents and
+# ul, un and ux, builds two throwaway images, deletes $STATE_DIR/creds and
 # $STATE_DIR/trust, and briefly adds a key to $STATE_DIR/sync. Needs CONF (the dev conf)
 # and KEY (a private SSH key with KEY.pub next to it). Every check fails loudly.
 # Not tested here (one host): linking real hosts — import's checks are, driven directly.
@@ -31,12 +31,12 @@ sync_restore() {
 cleanup() {
   local n
   for n in "${NODES[@]}"; do kn node remove "$n" --purge >/dev/null 2>&1 || true; done
-  sudo rm -rf "$STATE/agents" "$STATE/trust"
+  sudo rm -rf "$STATE/creds" "$STATE/trust"
   docker image rm -f "$IMG_OLD" "$IMG_NOHC" >/dev/null 2>&1 || true
   sync_restore
 }
 trap cleanup EXIT
-kset() { local v=$1; shift; printf '%s\n' "$v" | kn agent set "$@" --value-file -; }   # kset VALUE PROVIDER [opts]
+kset() { local v=$1; shift; printf '%s\n' "$v" | kn cred set "$@" --value-file -; }   # kset VALUE PROVIDER [opts]
 tfile() { sudo cat "$STATE/nodes/$1/trust/$2"; }                     # tfile NODE FILE
 body()  { tfile "$@" | grep -v '^#' || true; }                        # ...without its header
 machines() { run "$1" 'hc machine ls --json' | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | sort | tr '\n' ' '; }
@@ -46,7 +46,7 @@ wait_machines() {
   fail "$1: hc machines '$(machines "$1")', expected '$2'"
 }
 fp() { sudo ssh-keygen -lf "$STATE/nodes/$1/trust-key.pub" | awk '{print $2}'; }
-store() { sudo sh -c "cd '$STATE/agents' && cat claude* copilot* 2>/dev/null; true" | sha256sum; }
+store() { sudo sh -c "cd '$STATE/creds' && cat claude* copilot* 2>/dev/null; true" | sha256sum; }
 
 step "set-up: a clean slate, the node manager and the controller"
 cleanup
@@ -175,7 +175,7 @@ kn trust-group list dev | matches -E '^  ua +1 +member .* stale$' || { kn trust-
 kn trust-group apply dev >/dev/null
 eq "$(sums)" "$before" "apply restores"
 sudo test ! -e "$STATE/nodes/ua/trust/extra" || fail "apply left a stray file"
-kn trust-group list | matches -x 'trust group dev: 3 member(s); agent credentials: ok' || { kn trust-group list; fail "list: header"; }
+kn trust-group list | matches -x 'trust group dev: 3 member(s); credentials: ok' || { kn trust-group list; fail "list: header"; }
 
 step "10. --replace keeps the group and the key; the others' files don't change"
 f=$(fp ub); before=$(sums)
@@ -220,22 +220,22 @@ sudo test -e "$STATE/nodes/ux/data/home/.ssh/khaos_trust_ed25519" || fail "the p
 kn node remove ux --purge >/dev/null
 sudo test ! -e "$STATE/nodes/ux" || fail "--purge kept ux's data"
 
-# --------------------------------------------------------- agent credentials --
-step "15. agent credentials: members the same, a lead at least theirs — refused otherwise, nothing changed"
+# --------------------------------------------------------- credentials --
+step "15. credentials: members the same, a lead at least theirs — refused otherwise, nothing changed"
 kset "$CLAUDE" claude >/dev/null
-unchanged ub "can't be in trust group dev" kn node add ub --replace --agents none
-unchanged ub "can't be in trust group dev" kn node add ub --replace --agents codex
+unchanged ub "can't be in trust group dev" kn node add ub --replace --creds none
+unchanged ub "can't be in trust group dev" kn node add ub --replace --creds codex
 s=$(store)
 refused "copilot not stored" kset "$COPILOT" copilot --applies-to ua
-refused "reaches ua.h1, which gets agent credentials it does not: copilot" kset "$COPILOT" copilot --applies-to ua
-eq "$(store)" "$s" "the store after a refused 'agent set'"
+refused "reaches ua.h1, which gets credentials it does not: copilot" kset "$COPILOT" copilot --applies-to ua
+eq "$(store)" "$s" "the store after a refused 'cred set'"
 kset "$COPILOT" copilot --applies-to ul >/dev/null   # the lead only: fine
-unchanged ul "ul.h1 (lead) reaches ua.h1, which gets agent credentials it does not: claude" kn node add ul --replace --agents copilot
+unchanged ul "ul.h1 (lead) reaches ua.h1, which gets credentials it does not: claude" kn node add ul --replace --creds copilot
 kset "$COPILOT" copilot >/dev/null                    # everyone: fine
-unchanged ua "can't be in trust group dev" kn node add ua --replace --tag x --agents claude
-kn agent remove copilot >/dev/null
-unchanged un "un can't be in trust group dev" kn node add un --replace --agents none --trust-group dev
-kn trust-group list dev | matches -x 'trust group dev: 3 member(s); agent credentials: ok' || fail "list: credentials"
+unchanged ua "can't be in trust group dev" kn node add ua --replace --tag x --creds claude
+kn cred remove copilot >/dev/null
+unchanged un "un can't be in trust group dev" kn node add un --replace --creds none --trust-group dev
+kn trust-group list dev | matches -x 'trust group dev: 3 member(s); credentials: ok' || fail "list: credentials"
 
 # ------------------------------------------------------------------- remote --
 step "16. from ctl (-H): join, leave, list, rekey; never ctl or the node manager; link only on the client"
@@ -273,7 +273,7 @@ refused "isn't a WireGuard peer" raw trust-group import dev --host 2
 peer2='WG_PEERS=("2|x|y|"); HOST_ID=1'
 k2=$(docker exec ctl sh -c 'rm -f /tmp/k2*; ssh-keygen -q -t ed25519 -N "" -f /tmp/k2 && cut -d" " -f1,2 /tmp/k2.pub')
 h2=$(docker exec ctl sh -c 'ssh-keygen -q -t ed25519 -N "" -f /tmp/k2h && cut -d" " -f1,2 /tmp/k2h.pub')
-cl=$(sudo sh -c "cut -d= -f2- '$STATE/agents/claude'" | tr -d '\n' | sha256sum | cut -c1-12)
+cl=$(sudo sh -c "cut -d= -f2- '$STATE/creds/claude'" | tr -d '\n' | sha256sum | cut -c1-12)
 imp() { mgr_fn "$peer2; trust_import \"\$@\"" dev --host 2 "$@"; }
 for bad in "ctl member admin $k2 $h2 -" "c2 boss admin $k2 $h2 -" "c2 member Admin $k2 $h2 -" \
            "c2 member admin ssh-rsa AAAA $h2 -" "c2 member admin $k2 $h2 claude:xyz" "c2 member admin $k2 $h2" \
@@ -283,7 +283,7 @@ done
 refused "twice" imp --member "c2 member admin $k2 $h2 claude:$cl" --member "c2 member admin $k2 $h2 claude:$cl"
 many=(); for i in $(seq 1 65); do many+=(--member "c$i member admin $k2 $h2 claude:$cl"); done
 refused "at most 64" imp "${many[@]}"
-refused "get other agent credentials" imp --member "c2 member admin $k2 $h2 -"
+refused "get other credentials" imp --member "c2 member admin $k2 $h2 -"
 imp --member "c2 member admin $k2 $h2 claude:$cl" --dry-run >/dev/null
 sudo test ! -e "$STATE/trust/dev/h2" || fail "--dry-run wrote a snapshot"
 imp --member "c2 member admin $k2 $h2 claude:$cl" >/dev/null

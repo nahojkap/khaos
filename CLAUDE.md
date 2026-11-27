@@ -42,8 +42,8 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   volume's `/workspace/data`. Volume data lives only in `$STATE_DIR/volumes`; `--purge`
   never deletes volumes. Never mounts on `ctl` or the node manager (except the manager's
   read-only `MOUNT_ROOTS`). Labels on the node are the only record of its mounts.
-- Agent credentials: long-lived tokens/API keys only, stored per host in
-  `$STATE_DIR/agents` (root-only, written only by the node manager); copied into khaos
+- Credentials: long-lived tokens/API keys only, stored per host in
+  `$STATE_DIR/creds` (root-only, written only by the node manager); copied into khaos
   nodes with `docker exec -u <user>` from stdin (never mounted, never written into a
   node's home from the host). The login container and `--to`/`share` are host-only.
 - Trust groups: off by default; a node is in at most one (label
@@ -52,15 +52,15 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   only into the root-owned, read-only `/etc/ssh/trust/<user>` (rendered by the node
   manager, never the user's `~/.ssh`), each with `from=` the other node's host's khaos
   /24, `restrict` and `command="herdr-core connect"`; host keys pinned, no TOFU. Members
-  reach members; a lead reaches members and nobody reaches it. No node may gain agent
+  reach members; a lead reaches members and nobody reaches it. No node may gain
   credentials through trust (members equal, a lead ⊇ members): refused on node add,
-  agent set and import. Cross-host links only by a client through both node managers
+  cred set and import. Cross-host links only by a client through both node managers
   (`trust-group link`), as snapshots — never by a node manager or a sync key.
 - hc: its server starts with the node (login user, /workspace, login
   environment); the pinned binary is never replaced in a node.
-- Secrets (agent credentials, Tailscale auth keys) are never in an argv (`/proc/*/cmdline`
+- Secrets (credentials, Tailscale auth keys) are never in an argv (`/proc/*/cmdline`
   is world-readable on the host), a log or output: they travel in the NUL arguments,
-  `nodemgr-run` redacts them and moves them into env (`KHAOS_AGENT_VALUE`,
+  `nodemgr-run` redacts them and moves them into env (`KHAOS_CRED_VALUE`,
   `KHAOS_TS_AUTHKEY`); `tailscale up` gets `--auth-key=file:PATH`.
 - Scripts are `set -euo pipefail`; keep them idempotent (`up`/`apply` re-runnable).
 

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# tests/lib.sh — helpers for the sandbox tests (tests/volumes.sh, tests/agents.sh).
+# tests/lib.sh — helpers for the sandbox tests (tests/volumes.sh, tests/creds.sh).
 # Sourced from the repository's root, with CONF (the dev conf) and KEY (a private SSH
 # key with KEY.pub next to it) set.
 # shellcheck disable=SC2016  # '...' code runs in an inner bash: its $1 and $@ expand there

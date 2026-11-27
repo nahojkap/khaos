@@ -204,8 +204,8 @@ RUN apt-get update \
 # user's home) from the host, so both survive re-creation; without that mount it's an
 # ordinary folder in the container.
 COPY workspace.sh /etc/profile.d/khaos-workspace.sh
-# agent credentials from the node manager ('khaos-nodes.sh agent push'), in login shells
-COPY khaos-agents.sh /etc/profile.d/khaos-agents.sh
+# credentials from the node manager ('khaos-nodes.sh cred push'), in login shells
+COPY khaos-creds.sh /etc/profile.d/khaos-creds.sh
 # trust groups, khaos nodes only: a member's sshd also takes the other
 # members' trust keys from /etc/ssh/trust/<user> (root-owned, mounted read-only by
 # khaos-nodes.sh), and its ssh their Host entries (pinned host keys); missing on nodes

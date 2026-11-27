@@ -54,7 +54,7 @@ All of it is plain Bash, iptables, Docker, WireGuard and CoreDNS. No orchestrato
   - [Shared data: volumes, tmpfs, host folders](#shared-data-volumes-tmpfs-host-folders)
 - [Allowing domains](#allowing-domains)
   - [Coding agents: Claude Code, Copilot, Codex, Gemini](#coding-agents-claude-code-copilot-codex-gemini)
-  - [Agent credentials: log in once per host](#agent-credentials-log-in-once-per-host)
+  - [Credentials: log in once per host](#credentials-log-in-once-per-host)
   - [Trust groups: nodes that drive each other's terminals](#trust-groups-nodes-that-drive-each-others-terminals)
 - [Remote clients via Tailscale](#setting-up-tailscale)
 - [Configuration reference](#configuration-reference)
@@ -427,10 +427,10 @@ can jump through another host's `ctl`.
 ├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
 ├── docs/adr/                 architecture decisions not implemented yet (0001: --dockerfile)
-├── docs/specs/               implementation specs (node-volumes.md, agent-credentials.md)
+├── docs/specs/               implementation specs (node-volumes.md, credentials.md)
 ├── tests/                    sandbox test suites, part of make demo, each runnable alone
 │                             (make suite SUITE=…): volumes.sh (volumes, tmpfs, host folders),
-│                             agents.sh (tags, agent credentials), ts-authkey.sh, gateway.sh,
+│                             creds.sh (tags, credentials), ts-authkey.sh, gateway.sh,
 │                             wg-relay.sh (the tunnel through stand-in gateways), status.sh,
 │                             ts-lan.sh, trust.sh (trust groups, hc), help.sh; lib.sh (helpers)
 ├── images/                   Docker images (build them with `make images`)
@@ -442,7 +442,7 @@ can jump through another host's `ctl`.
 │   │   ├── sshd_config       key-only; allows ssh -J through it, no agent forwarding; a trust
 │   │   │                     group's keys from /etc/ssh/trust (khaos-node only)
 │   │   ├── workspace.sh      /etc/profile.d: interactive logins start in /workspace
-│   │   ├── khaos-agents.sh   /etc/profile.d: the agent credentials the node manager gave it
+│   │   ├── khaos-creds.sh   /etc/profile.d: the credentials the node manager gave it
 │   │   ├── khaos-hc-peers.sh keeps hc's machines in step with the node's trust group
 │   │   └── compose.yaml      plain-Compose example
 │   ├── controller-node/      khaos-controller image: khaos-base + khaos-nodes + Tailscale
@@ -564,7 +564,7 @@ sequenceDiagram
 
 ```bash
 ./khaos-nodes.sh node        # a command on its own (or with --help): its help — also
-                             # volume, agent, trust-group, controller, manager, proxy
+                             # volume, cred, trust-group, controller, manager, proxy
 # on a host (as root) — this host
 sudo ./khaos-nodes.sh node add web --key-file id.pub --from 10.21.0.0/16 --alias www -- my-app
 sudo ./khaos-nodes.sh node keys web --append --github alice # live, no restart
@@ -758,7 +758,7 @@ survives `--replace` and image updates. Only `node remove --purge` deletes it.
 
 Sign in either per node, in a browser (below), or once per host, with long-lived
 tokens and API keys the node manager hands out to the nodes
-([Agent credentials](#agent-credentials-log-in-once-per-host)).
+([Credentials](#credentials-log-in-once-per-host)).
 
 - **Start them in `/workspace`** (interactive sessions start there) or a repository
   inside it. They remember which folders you trust: say yes once for `/workspace` and
@@ -842,7 +842,7 @@ machine. `git` over SSH (`git@github.com:…`) doesn't go through the proxy, so 
 doesn't work from a khaos node: use HTTPS (`gh auth setup-git` makes git use gh's
 token).
 
-### Agent credentials: log in once per host
+### Credentials: log in once per host
 
 Instead of signing in on every node, store long-lived credentials once per host; the
 node manager writes them into the khaos nodes:
@@ -855,37 +855,37 @@ node manager writes them into the khaos nodes:
 | `gemini` | a Gemini API key | `GEMINI_API_KEY` (Gemini asks once to use it) |
 
 ```bash
-sudo ./khaos-nodes.sh agent login claude            # a throwaway container runs 'claude setup-token':
-                                                    # sign in, then paste the token it prints
-sudo ./khaos-nodes.sh agent set copilot             # asks for the token (hidden)
-sudo ./khaos-nodes.sh agent set codex --value-file key.txt --tag ai   # only nodes tagged ai
-sudo ./khaos-nodes.sh agent set gemini --applies-to 'dev-.*'          # nodes named dev-...
-sudo ./khaos-nodes.sh agent list                    # fingerprints, scopes, what each node has
-sudo ./khaos-nodes.sh agent push                    # bring nodes up to date (e.g. after a restart)
-sudo ./khaos-nodes.sh agent remove codex            # from the store and every node
-khaos-nodes -H 2,3 agent set claude                 # from a controller: asked once, set on hosts 2 and 3
-sudo ./khaos-nodes.sh agent share claude --to 2,3   # this host's stored value to hosts 2 and 3
-sudo ./khaos-nodes.sh agent login claude --to 2,3   # ...or right after signing in
+sudo ./khaos-nodes.sh cred login claude            # a throwaway container runs 'claude setup-token':
+                                                   # sign in, then paste the token it prints
+sudo ./khaos-nodes.sh cred set copilot             # asks for the token (hidden)
+sudo ./khaos-nodes.sh cred set codex --value-file key.txt --tag ai   # only nodes tagged ai
+sudo ./khaos-nodes.sh cred set gemini --applies-to 'dev-.*'          # nodes named dev-...
+sudo ./khaos-nodes.sh cred list                    # fingerprints, scopes, what each node has
+sudo ./khaos-nodes.sh cred push                    # bring nodes up to date (e.g. after a restart)
+sudo ./khaos-nodes.sh cred remove codex            # from the store and every node
+khaos-nodes -H 2,3 cred set claude                 # from a controller: asked once, set on hosts 2 and 3
+sudo ./khaos-nodes.sh cred share claude --to 2,3   # this host's stored value to hosts 2 and 3
+sudo ./khaos-nodes.sh cred login claude --to 2,3   # ...or right after signing in
 ```
 
-- **Where they live:** on the host, root-only in `$STATE_DIR/agents`; in a node, in
-  `~/.config/khaos/agents.env` (0600), read by login shells (SSH sessions, `bash -lc`, new hc terminals),
+- **Where they live:** on the host, root-only in `$STATE_DIR/creds`; in a node, in
+  `~/.config/khaos/creds.env` (0600), read by login shells (SSH sessions, `bash -lc`, new hc terminals),
   not by the node's app. Pushing works on running nodes, without a restart; a new node
   (`node add`, `--replace`) gets them right away. A stopped node keeps its last copy;
-  `agent list` shows it as `old` or `missing` until `agent push`.
+  `cred list` shows it as `old` or `missing` until `cred push`.
 - **Which nodes:** a provider's scope is set with it (`--tag T`, `--applies-to REGEX`, a
   full match of the node name; both: both must match; none: every node) and kept until
-  it's set again. A node can opt out or limit itself: `node add --agents none` or
-  `--agents claude,codex` (kept on `--replace`). Tags: `node add --tag ai,web`.
-  `agent push|clear --tag/--applies-to` only pick the nodes acted on now.
+  it's set again. A node can opt out or limit itself: `node add --creds none` or
+  `--creds claude,codex` (kept on `--replace`). Tags: `node add --tag ai,web`.
+  `cred push|clear --tag/--applies-to` only pick the nodes acted on now.
 - **Never shown:** values aren't printed, logged (the audit log says `<redacted>`), put
-  in a command line or in a container's environment; `agent list` shows fingerprints.
+  in a command line or in a container's environment; `cred list` shows fingerprints.
 - **Trust:** everyone who may manage khaos nodes on a host (the host, node-manager key
   holders) can get and replace these, and every node in scope holds them (and every
   node of its [trust group](#trust-groups-nodes-that-drive-each-others-terminals) can read them). Scope them,
-  use keys with limits, rotate them (`agent set` again, then revoke the old one with the
-  provider: `agent remove` doesn't).
-- **`agent login`** needs the proxy and its Claude domains (it warns otherwise); the
+  use keys with limits, rotate them (`cred set` again, then revoke the old one with the
+  provider: `cred remove` doesn't).
+- **`cred login`** needs the proxy and its Claude domains (it warns otherwise); the
   container is khaos-node's `claude`, read-only, without mounts or capabilities.
 
 ### Trust groups: nodes that drive each other's terminals
@@ -915,9 +915,9 @@ hc exec --on b.h1 'git -C /workspace/repo status'
   and nobody reaches it. A node is in at most one group; `--replace` keeps it (leave
   with `--no-trust-group`). Joining or leaving recreates that node only.
 - **One trust domain:** whoever is in a node can be its login user in every node it
-  reaches — the workspace, the home, the agent credentials, and root with sudo. So
-  members must get the **same agent credentials**, a lead at least theirs: `node add`
-  (`--agents`, `--tag`) and `agent set` (scopes) refuse anything else. Put only nodes
+  reaches — the workspace, the home, the credentials, and root with sudo. So
+  members must get the **same credentials**, a lead at least theirs: `node add`
+  (`--creds`, `--tag`) and `cred set` (scopes) refuse anything else. Put only nodes
   that work on the same thing in one group; `--no-sudo` keeps it to the login user.
 - **Only hc:** each node gets a key of its own (made in it, `~/.ssh/khaos_trust_ed25519`;
   only the public half leaves it). The others accept it from that node's host's khaos
@@ -1037,11 +1037,11 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 
 | Command | |
 |---|---|
-| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`, `--tag`/`--no-tags`, `--agents all\|none\|P,…`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
+| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`, `--tag`/`--no-tags`, `--creds all\|none\|P,…`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
 | `node add … --workspace V` · `--volume V:DST[:ro\|:rw]` · `--tmpfs DST[:SIZE]` · `--mount SRC:DST[:ro\|:rw]` | mounts ([Shared data](#shared-data-volumes-tmpfs-host-folders)); `--replace` keeps each kind unless given anew or cleared with `--no-workspace` / `--no-volumes` / `--no-tmpfs` / `--no-mounts`. `--mount`: host only |
 | `volume create V [--owner UID:GID] [--mode MODE]` · `volume list` · `volume remove V` | managed volumes on a host (also with `-H`; several IDs only for `list`); `remove` deletes the data and is refused while a node uses it |
-| `agent set P [--value-file F\|-] [--tag T] [--applies-to RE]` · `agent remove P` · `agent list` · `agent push\|clear [--tag T] [--applies-to RE]` | agent credentials (P: `claude`, `copilot`, `codex`, `gemini`), stored per host and written into khaos nodes ([Agent credentials](#agent-credentials-log-in-once-per-host)); also with `-H` |
-| `agent login claude [--to IDS] [--tag T] [--applies-to RE]` · `agent share P --to IDS […]` | sign in with `claude setup-token` in a throwaway container / send this host's value to other hosts (host only) |
+| `cred set P [--value-file F\|-] [--tag T] [--applies-to RE]` · `cred remove P` · `cred list` · `cred push\|clear [--tag T] [--applies-to RE]` | credentials (P: `claude`, `copilot`, `codex`, `gemini`), stored per host and written into khaos nodes ([Credentials](#credentials-log-in-once-per-host)); also with `-H` |
+| `cred login claude [--to IDS] [--tag T] [--applies-to RE]` · `cred share P --to IDS […]` | sign in with `claude setup-token` in a throwaway container / send this host's value to other hosts (host only) |
 | `node add … --trust-group G[:lead]` · `--no-trust-group` | join (as a member, or its lead) or leave a trust group ([Trust groups](#trust-groups-nodes-that-drive-each-others-terminals)); kept on `--replace` |
 | `trust-group list [G]` · `apply [G]` · `rekey NODE` | members and their state / write their files again / a new trust key (also with `-H`; several IDs only for `list`) |
 | `-H A,B[,…] trust-group link G` · `unlink G` | one group across those hosts (every pair), through each node manager with your access; a snapshot of each side |
@@ -1054,7 +1054,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `controller stop [--purge]` | remove its container, keeping its keys and host key (`--purge`: those too); `controller start` brings it back (host only; refused while khaos nodes exist) |
 | `manager start [key options]` / `manager stop` | the node manager, always at `.4` (host only) |
 | `controller status` · `manager status` | health checks, one line each: `ok`, `!!` (works, but look at it) or `xx` (broken; exit 1). Read straight from Docker on the host, so they work while the node manager is down (host only). **Controller:** running and healthy; made from `khaos.conf` as it is now (else `controller start`); its keys; as a gateway: logged in, its subnet route approved, the tunnel relayed, and how it reaches each peer's gateway: direct, through Tailscale's relay (slower), offline, missing from the tailnet, or through the khaos tunnel itself (a loop: Tailscale inside the tunnel that runs over Tailscale). **Manager:** running and healthy; current image, `khaos.conf` and `MOUNT_ROOTS` (else `manager start`); its scripts are the host's; its keys; the proxy-domain sync with each peer host; its last log entry |
-| `manager logs [N]` | the node manager's audit log: every node, volume, agent, trust-group and proxy command, the host's own too, secrets redacted (host only; also in `docker logs nodemgr`) |
+| `manager logs [N]` | the node manager's audit log: every node, volume, cred, trust-group and proxy command, the host's own too, secrets redacted (host only; also in `docker logs nodemgr`) |
 | `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |
 | `proxy start --update-nodes` | give existing khaos nodes without a proxy the settings in `/etc/profile.d/khaos-proxy.sh`: new SSH sessions use it. A container's environment can't change, so the node's app gets it only when the node is recreated (`node add NAME --replace`, with `NODE_PROXY` set). Nodes with their own `--proxy` are left alone |
 | `proxy domains list` · `add [--local] DOMAIN…` · `remove [--local] DOMAIN…` | allowed domains: global (synced) or this host only (also with `-H`) |
@@ -1087,7 +1087,7 @@ make images    # build the images
 make test      # khaos-setup.sh up + isolation/DNS tests
 make demo      # demo-core, then every suite in tests/
 make demo-core # node manager + controller; add/ssh/remove a khaos node through it
-make suite SUITE=volumes   # one suite in tests/ on its own (also: agents, trust, …)
+make suite SUITE=volumes   # one suite in tests/ on its own (also: creds, trust, …)
 make down      # tear down    (make clean also removes state and images)
 ```
 
