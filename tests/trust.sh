@@ -226,10 +226,10 @@ kset "$CLAUDE" claude >/dev/null
 unchanged ub "can't be in trust group dev" kn node add ub --replace --creds none
 unchanged ub "can't be in trust group dev" kn node add ub --replace --creds codex
 s=$(store)
-refused "copilot not stored" kset "$COPILOT" copilot --applies-to ua
-refused "reaches ua.h1, which gets credentials it does not: copilot" kset "$COPILOT" copilot --applies-to ua
+refused "copilot not stored" kset "$COPILOT" copilot --nodes ua
+refused "reaches ua.h1, which gets credentials it does not: copilot" kset "$COPILOT" copilot --nodes ua
 eq "$(store)" "$s" "the store after a refused 'cred set'"
-kset "$COPILOT" copilot --applies-to ul >/dev/null   # the lead only: fine
+kset "$COPILOT" copilot --nodes ul >/dev/null   # the lead only: fine
 unchanged ul "ul.h1 (lead) reaches ua.h1, which gets credentials it does not: claude" kn node add ul --replace --creds copilot
 kset "$COPILOT" copilot >/dev/null                    # everyone: fine
 unchanged ua "can't be in trust group dev" kn node add ua --replace --tag x --creds claude

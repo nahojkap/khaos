@@ -114,19 +114,19 @@ grep -Eq "^claude +CLAUDE_CODE_OAUTH_TOKEN +$fp +[0-9T:+-]+ +host:" <<<"$list" |
 grep -Eq '^ta +all +claude$' <<<"$list" || { echo "$list"; fail "cred list: ta"; }
 grep -Eq '^tc +none +-$' <<<"$list" || { echo "$list"; fail "cred list: tc"; }
 
-step "7. cred set --tag/--applies-to: the provider's scope, kept — every push follows it"
+step "7. cred set --tag/--nodes: the provider's scope, kept — every push follows it"
 kset "$COPILOT" copilot --tag web >/dev/null
 eq "$(envof ta COPILOT_GITHUB_TOKEN)" "$COPILOT" "ta: tagged web"
 eq "$(envof tb COPILOT_GITHUB_TOKEN)" "" "tb: not tagged web"
 eq "$(envof td COPILOT_GITHUB_TOKEN)" "" "td: --creds claude,gemini"
-kset "$CODEX" codex --applies-to 't[bc]' >/dev/null
+kset "$CODEX" codex --nodes tb,tc >/dev/null
 eq "$(envof tb OPENAI_API_KEY)" "$CODEX" "tb: matches"
 eq "$(docker exec tb sh -c 'find /home/admin/.codex ! -type l -perm /go+w | wc -l')" 0 "tb: nothing in ~/.codex writable by others"
 codex_status tb | matches 'API key configured' || fail "tb: codex isn't logged in"
 codex_status ta | matches 'Not logged in' || fail "ta: codex logged in"
 eq "$(envof ta OPENAI_API_KEY)" "" "ta: doesn't match"
 has_file tc && fail "tc (--creds none) got a file"
-kset "$GEMINI" gemini --tag web --applies-to 'td|tb' >/dev/null
+kset "$GEMINI" gemini --tag web --nodes td,tb >/dev/null
 eq "$(envof td GEMINI_API_KEY)" "$GEMINI" "td: tagged web and matches"
 eq "$(envof ta GEMINI_API_KEY)" "" "ta: tagged web, doesn't match"
 eq "$(envof tb GEMINI_API_KEY)" "" "tb: matches, not tagged web"
@@ -134,16 +134,22 @@ kn cred push >/dev/null
 eq "$(envof tb COPILOT_GITHUB_TOKEN)$(envof ta OPENAI_API_KEY)$(envof ta GEMINI_API_KEY)" "" "push keeps to the scopes"
 list=$(kn cred list)
 grep -Eq '^copilot .* nodes tagged web$' <<<"$list" || { echo "$list"; fail "cred list: copilot's scope"; }
-grep -Eq '^codex .* nodes matching "t\[bc\]"$' <<<"$list" || { echo "$list"; fail "cred list: codex's scope"; }
-grep -Eq '^gemini .* nodes tagged web and matching "td\|tb"$' <<<"$list" || { echo "$list"; fail "cred list: gemini's scope"; }
+grep -Eq '^codex .* nodes named tb or tc$' <<<"$list" || { echo "$list"; fail "cred list: codex's scope"; }
+grep -Eq '^gemini .* nodes tagged web and named td or tb$' <<<"$list" || { echo "$list"; fail "cred list: gemini's scope"; }
 grep -Eq '^claude .* every node$' <<<"$list" || { echo "$list"; fail "cred list: claude's scope"; }
 for l in 'ta +all +claude copilot' 'tb +all +claude codex' 'tc +none +-' 'td +claude,gemini +claude gemini'; do
   grep -Eq "^$l\$" <<<"$list" || { echo "$list"; fail "cred list: no line '$l'"; }
 done
-kn cred push --applies-to 't' | matches -x '  (no khaos nodes matching "t")' || fail "push: a full match, and said so"
-refused "not a valid regular expression" kn cred push --applies-to 'a('
-refused "a regular expression of 1-256 characters" kn cred push --applies-to "$(printf 'a%.0s' {1..257})"
-refused "not a valid regular expression" kset "$CODEX" codex --applies-to '('
+kn cred push --nodes t | matches -x '  (no khaos nodes named t)' || fail "push: a whole name, and said so"
+eq "$(kn cred push --nodes 't?' | sed -n 's/^  \([a-z0-9-]*\):.*/\1/p' | paste -sd,)" "ta,tb,tc,td" "push --nodes 't?': a glob"
+eq "$(kn cred push --nodes 'x*,tb,*c' | sed -n 's/^  \([a-z0-9-]*\):.*/\1/p' | paste -sd,)" "tb,tc" "push --nodes: any of a list of names and globs"
+for v in 'a(' 'A' 'a_b' 't[a]' 'a b' '' ',' 'a,' ',a' 'a,,b' "$(printf 'a%.0s' {1..64})"; do
+  refused "--nodes: node names or globs" kn cred push --nodes "$v"
+done
+refused "--nodes: at most 32" kn cred push --nodes "$(seq -s, -f 'n%g' 1 33)"
+refused "--nodes: once" kn cred push --nodes ta --nodes tb
+refused "--nodes: node names or globs" kset "$CODEX" codex --nodes '('
+refused "unknown option '--applies-to'" kn cred push --applies-to ta
 refused "invalid tag 'Web'" kn cred push --tag Web
 refused "--tag: once" kn cred push --tag a --tag b
 refused "unknown option '--all'" kn cred push --all
@@ -151,7 +157,7 @@ refused "unknown option '--all'" kn cred push --all
 step "8. cred set again: a new scope (no options: every node) — nodes out of it lose it"
 kset "$COPILOT" copilot >/dev/null
 eq "$(envof tb COPILOT_GITHUB_TOKEN)" "$COPILOT" "tb: every node now"
-kset "$COPILOT" copilot --applies-to ta >/dev/null
+kset "$COPILOT" copilot --nodes ta >/dev/null
 eq "$(envof tb COPILOT_GITHUB_TOKEN)" "" "tb: out of the scope again"
 eq "$(envof ta COPILOT_GITHUB_TOKEN)" "$COPILOT" "ta"
 
@@ -180,7 +186,7 @@ kn cred list | matches -E '^tb +all +claude\(old\) codex$' || { kn cred list; fa
 docker start tb >/dev/null
 eq "$(envof tb CLAUDE_CODE_OAUTH_TOKEN)" "$CLAUDE" "tb kept its file"
 eq "$(envof ta ANTHROPIC_API_KEY)$(envof ta CLAUDE_CODE_OAUTH_TOKEN)" "$CLAUDE2" "ta: the key, not the old token"
-kn cred push --applies-to tb >/dev/null
+kn cred push --nodes tb >/dev/null
 eq "$(envof tb ANTHROPIC_API_KEY)$(envof tb CLAUDE_CODE_OAUTH_TOKEN)" "$CLAUDE2" "tb after push"
 kn cred list | matches -E '^tb +all +claude codex$' || { kn cred list; fail "cred list: tb up to date"; }
 
@@ -211,14 +217,14 @@ refused "unknown option '--tag'" kn cred remove claude --tag web
 refused "unknown provider 'x'" kn cred remove x
 
 step "13. cred clear: the file goes from the picked nodes (the store stays)"
-kn cred clear --applies-to ta >/dev/null
+kn cred clear --nodes ta >/dev/null
 has_file ta && fail "ta: still has its file"
 has_file tb || fail "tb: lost its file"
 kn cred list | matches -E '^ta +all +claude\(missing\) copilot\(missing\)$' || { kn cred list; fail "cred list: ta cleared"; }
 sudo test -f "$CREDS/claude" || fail "clear changed the store"
 
 step "14. remote (ctl, through the node manager): set, list, push; the gate's limits"
-ckset "$GEMINI" gemini --applies-to 'ta|td' >/dev/null
+ckset "$GEMINI" gemini --nodes ta,td >/dev/null
 eq "$(envof ta GEMINI_API_KEY)" "$GEMINI" "remote set"
 eq "$(envof td GEMINI_API_KEY)" "$GEMINI" "remote set: td"
 kn cred list | matches -E '^gemini +GEMINI_API_KEY +[0-9a-f]{12} +[^ ]+ +10\.21\.1\.3 SHA256:' \
@@ -275,7 +281,7 @@ trap restore EXIT
 printf '%s\n' 'FROM khaos-node:latest' \
   "RUN printf '#!/bin/sh\\necho \"args: \$*\"; echo \"uid: \$(id -u)\"; echo \"proxy: \$HTTPS_PROXY\"; echo token follows\\n' >/usr/local/bin/claude" \
   | docker build -q -t khaos-node:latest - >/dev/null
-out=$( (sleep 8; printf '%s\n' "$CLAUDE") | script -qec "sudo env CONF=$CONF ./khaos-nodes.sh cred login claude --applies-to ta" /dev/null | tr -d '\r')
+out=$( (sleep 8; printf '%s\n' "$CLAUDE") | script -qec "sudo env CONF=$CONF ./khaos-nodes.sh cred login claude --nodes ta" /dev/null | tr -d '\r')
 restore; trap - EXIT
 for l in 'args: setup-token' 'uid: 1000' 'proxy: http://10.20.0.10:3128' "claude stored on host 1 (CLAUDE_CODE_OAUTH_TOKEN" '  ta: claude'; do
   grep -qF -- "$l" <<<"$out" || { echo "$out"; fail "cred login: no '$l'"; }
@@ -283,7 +289,7 @@ done
 grep -qF -- "$CLAUDE" <<<"$out" && { echo "$out"; fail "the token was echoed"; }
 gone khaos-cred-login
 eq "$(envof ta CLAUDE_CODE_OAUTH_TOKEN)" "$CLAUDE" "ta got the token"
-kn cred list | matches -E '^claude .* nodes matching "ta"$' || { kn cred list; fail "scope from cred login"; }
+kn cred list | matches -E '^claude .* nodes named ta$' || { kn cred list; fail "scope from cred login"; }
 
 step "19. github: GH_TOKEN for gh, and git over HTTPS through gh's credential helper"
 gitpw() {   # gitpw NODE HOST -> the password git's credential helpers give for https://HOST
@@ -297,7 +303,7 @@ done
 sudo test -e "$CREDS"/github && fail "github stored after refusals"
 eq "$(sudo sha256sum "$CREDS"/claude)" "$before" "store unchanged"
 eq "$(gitpw ta github.com)" "" "ta: no token yet, git gets none"
-kset "$GITHUB" github --applies-to 'ta|td' >/dev/null
+kset "$GITHUB" github --nodes 'ta,t?d,td' >/dev/null
 sudo cat "$CREDS"/github | matches -x "GH_TOKEN=$GITHUB" || fail "store: GH_TOKEN"
 eq "$(envof ta GH_TOKEN)" "$GITHUB" "ta: in scope"
 eq "$(envof td GH_TOKEN)" "" "td: --creds claude,gemini"
@@ -307,11 +313,22 @@ eq "$(gitpw ta github.com)" "$GITHUB" "ta: git over HTTPS to github.com gets it"
 eq "$(gitpw ta gist.github.com)" "$GITHUB" "ta: ...and to gist.github.com"
 eq "$(gitpw ta example.com)" "" "ta: not for other hosts"
 eq "$(gitpw te github.com)" "" "te: git gets none"
-kn cred list | matches -E "^github +GH_TOKEN +$(printf %s "$GITHUB" | sha256sum | cut -c1-12) .* nodes matching \"ta\|td\"\$" \
+kn cred list | matches -E "^github +GH_TOKEN +$(printf %s "$GITHUB" | sha256sum | cut -c1-12) .* nodes named ta or t\\?d or td\$" \
   || { kn cred list; fail "cred list: github"; }
 kn cred list | matches -E '^ta +all +.*github' || { kn cred list; fail "cred list: ta has github"; }
-kset "$GITHUB2" github --applies-to ta >/dev/null
+kset "$GITHUB2" github --nodes ta,ta >/dev/null
 eq "$(envof ta GH_TOKEN)" "$GITHUB2" "a gh auth token (gho_) works too"
+kn cred list | matches -E '^github .* nodes named ta$' || { kn cred list; fail "--nodes: duplicates dropped"; }
+
+step "20. a scope stored by the old --applies-to (re=) matches no node — never every node"
+sudo sh -c 'printf "re=ta\n" >>"$1"' _ "$CREDS/github.meta"
+kn cred push >/dev/null
+eq "$(envof ta GH_TOKEN)$(envof te GH_TOKEN)" "" "nobody has it"
+kn cred list | matches -E '^github .* no node \(its scope was set with --applies-to: set it again\)$' \
+  || { kn cred list; fail "cred list: the stale scope"; }
+kset "$GITHUB2" github --nodes ta >/dev/null
+eq "$(envof ta GH_TOKEN)" "$GITHUB2" "set again: back"
+sudo grep -qx 're=.*' "$CREDS/github.meta" && fail "re= still in the meta"
 kn cred remove github >/dev/null
 eq "$(envof ta GH_TOKEN)" "" "removed"
 eq "$(gitpw ta github.com)" "" "git gets none after the remove"

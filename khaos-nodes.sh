@@ -65,28 +65,29 @@
 # ~/.config/khaos/creds.env, read by login shells. PROVIDER: claude
 # ('claude setup-token' token or API key), copilot (fine-grained GitHub token), codex
 # (OpenAI API key), gemini (Gemini API key), github (GitHub token for gh and git). -H ID[,ID...] works for all of these:
-#   cred set PROVIDER [--value-file FILE|-] [--tag T] [--applies-to REGEX]
+#   cred set PROVIDER [--value-file FILE|-] [--tag T] [--nodes LIST]
 #                                    store it (asked for, hidden, unless --value-file; -:
-#                                    stdin) and give it to the nodes. --tag / --applies-to
-#                                    (a full match of the node name; both: both must match)
-#                                    limit which nodes get it, until it's set again
+#                                    stdin) and give it to the nodes. --tag / --nodes
+#                                    (node names or globs, comma-separated: web,dev-*;
+#                                    both: both must match) limit which nodes get it,
+#                                    until it's set again
 #   cred remove PROVIDER             delete it, from the store and from every node
 #   cred list                        what's stored (fingerprints, never values), for which
 #                                    nodes, and what each node has
-#   cred push [--tag T] [--applies-to REGEX]
+#   cred push [--tag T] [--nodes LIST]
 #                                    give the nodes what they should have now
-#   cred clear [--tag T] [--applies-to REGEX]
+#   cred clear [--tag T] [--nodes LIST]
 #                                    delete the file from those nodes ('cred push' brings
 #                                    it back; --creds none keeps it away)
 # On the host itself only (sending to other hosts takes your SSH access to their node
 # managers, as -H does):
-#   cred login claude [--to ID[,ID]] [--tag T] [--applies-to REGEX]
+#   cred login claude [--to ID[,ID]] [--tag T] [--nodes LIST]
 #                                    sign in with 'claude setup-token' in a throwaway
 #                                    container (khaos-node, through the proxy: allow
 #                                    claude.ai platform.claude.com api.anthropic.com), paste
 #                                    the token it shows; stored as 'cred set claude', also
 #                                    on the --to hosts
-#   cred share PROVIDER --to ID[,ID] [--tag T] [--applies-to REGEX]
+#   cred share PROVIDER --to ID[,ID] [--tag T] [--nodes LIST]
 #                                    send this host's stored value to other hosts
 #
 # Trust groups — khaos nodes that may drive each other's hc terminals (hc machine add,
@@ -743,7 +744,7 @@ mount_plan() {
 # ----------------------------------------------------------- credentials --
 # docs/specs/credentials.md. A store per host, in the manager:
 # $CRED_DIR/<provider> ("VAR=value"), <provider>.meta (set=, by=, and its scope: tag=,
-# re= — which nodes get it), and what each node was given, $CRED_DIR/nodes/<node>
+# nodes= — which nodes get it), and what each node was given, $CRED_DIR/nodes/<node>
 # ("provider fingerprint" lines). A node gets a provider when it's stored, the node's
 # khaos.creds label wants it, and the node is in its scope.
 # Long-lived credentials only (tokens, API keys): nothing in a node refreshes them, so
@@ -828,36 +829,53 @@ cred_lock() {
   exec 7>"$CRED_DIR/.lock"; flock 7
 }
 
-# Which nodes: --tag T (nodes with that tag) and --applies-to REGEX (a full match of the
-# node name); both given: both must match. On 'cred set' it's the provider's scope,
-# kept in the store; on push/clear, the nodes acted on now. Sets SEL_TAG and SEL_RE.
-SEL_TAG="" SEL_RE=""
+# Which nodes: --tag T (nodes with that tag) and --nodes LIST (node names or globs —
+# '*' any characters, '?' one — comma-separated; a node matching any of them); both
+# given: both must match. On 'cred set' it's the provider's scope, kept in the store;
+# on push/clear, the nodes acted on now. Sets SEL_TAG and SEL_NODES.
+SEL_TAG="" SEL_NODES=""
+NODES_MAX=32
 sel_opt() {   # sel_opt OPTION VALUE
   case $1 in
     --tag)
-      [[ -z $SEL_TAG ]] || die "--tag: once (nodes with all of several tags: --applies-to)"
+      [[ -z $SEL_TAG ]] || die "--tag: once"
       valid_tag "$2"; SEL_TAG=$2 ;;
-    --applies-to)
-      [[ -z $SEL_RE ]] || die "--applies-to: once (use | inside the expression)"
-      [[ -n $2 && ${#2} -le 256 && $2 != *$'\n'* ]] || die "--applies-to: a regular expression of 1-256 characters, one line"
-      # [[ =~ ]] returns 2 for a regex that doesn't compile
-      local rc=0
-      # shellcheck disable=SC2319 # that status is the one wanted
-      [[ "" =~ ^($2)$ ]] || rc=$?
-      (( rc != 2 )) || die "--applies-to: not a valid regular expression: '$2'"
-      SEL_RE=$2 ;;
+    --nodes)
+      [[ -z $SEL_NODES ]] || die "--nodes: once (several: --nodes a,b,web-*)"
+      SEL_NODES=$(norm_nodes "$2") || exit 1 ;;
   esac
 }
-in_scope() {   # in_scope NAME TAGS TAG RE — is the node (with TAGS) picked by TAG and RE?
+norm_nodes() {   # norm_nodes LIST -> its names/globs, checked, duplicates dropped (order kept)
+  local p parts out=() seen=,
+  IFS=, read -ra parts <<<"$1,"
+  (( ${#parts[@]} )) || die "--nodes: node names or globs, comma-separated (got '$1')"
+  for p in "${parts[@]}"; do
+    [[ $p =~ ^[a-z0-9*?-]{1,63}$ ]] \
+      || die "--nodes: node names or globs (lowercase letters, digits, '-', and '*' or '?'), comma-separated (got '$1')"
+    [[ $seen == *,"$p",* ]] || { out+=("$p"); seen+="$p,"; }
+  done
+  (( ${#out[@]} <= NODES_MAX )) || die "--nodes: at most $NODES_MAX names or globs"
+  (IFS=,; echo "${out[*]}")
+}
+in_scope() {   # in_scope NAME TAGS TAG NODES — is the node (with TAGS) picked by TAG and NODES?
   if [[ -n $3 && ,$2, != *,"$3",* ]]; then return 1; fi
-  if [[ -n $4 ]] && ! [[ $1 =~ ^($4)$ ]]; then return 1; fi
-  return 0
+  [[ -n $4 ]] || return 0
+  local g gs; IFS=, read -ra gs <<<"$4"
+  # shellcheck disable=SC2053 # a glob, on purpose
+  for g in "${gs[@]}"; do [[ $1 == $g ]] && return 0; done
+  return 1
+}
+# scope_nodes P -> P's stored --nodes. A scope stored by the --applies-to of before
+# (re=) matches no node — never every node — until P is set again
+SCOPE_STALE='!applies-to'
+scope_nodes() {
+  if [[ -n $(meta_get "$1" re) ]]; then echo "$SCOPE_STALE"; else meta_get "$1" nodes; fi
 }
 cred_nodes() {   # khaos nodes (running or stopped) that the selection picks, one per line
   local n tags
   while IFS='|' read -r n tags; do
     [[ -n $n ]] || continue
-    if in_scope "$n" "$tags" "$SEL_TAG" "$SEL_RE"; then echo "$n"; fi
+    if in_scope "$n" "$tags" "$SEL_TAG" "$SEL_NODES"; then echo "$n"; fi
   done < <(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}|{{.Label "khaos.tags"}}' | sort)
 }
 meta_get() { sed -n "s/^$2=//p" "$CRED_DIR/$1.meta" 2>/dev/null || true; }   # meta_get PROVIDER KEY
@@ -874,7 +892,7 @@ cred_push_node() {
   user=$(label "$name" khaos.ssh-user); want=$(label "$name" khaos.creds); tags=$(label "$name" khaos.tags)
   for p in "${CRED_PROVIDERS[@]}"; do
     cred_wants "$want" "$p" && [[ -f $CRED_DIR/$p ]] || continue
-    in_scope "$name" "$tags" "$(meta_get "$p" tag)" "$(meta_get "$p" re)" || continue
+    in_scope "$name" "$tags" "$(meta_get "$p" tag)" "$(scope_nodes "$p")" || continue
     IFS='=' read -r var val <"$CRED_DIR/$p"
     content+="export $var='$val'"$'\n'
     fp=$(fingerprint "$val"); got+=("$p"); rec+="$p $fp"$'\n'
@@ -909,7 +927,7 @@ cred_push() {   # cred_push — every node the selection picks; fails if any fai
     any=1
     cred_push_node "$n" || rc=1
   done < <(cred_nodes)
-  (( any )) || echo "  (no khaos nodes${SEL_TAG:+ tagged $SEL_TAG}${SEL_RE:+ matching \"$SEL_RE\"})"
+  (( any )) || echo "  (no khaos nodes${SEL_TAG:+ tagged $SEL_TAG}${SEL_NODES:+ named $SEL_NODES})"
   return "$rc"
 }
 
@@ -917,7 +935,7 @@ cred_set() {
   local p=${1:-} value=${KHAOS_CRED_VALUE:-} var; valid_provider "$p"; shift
   while (( $# )); do
     case $1 in
-      --tag|--applies-to) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
+      --tag|--nodes) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
       --value) die "--value is read by the node manager's gate (nodemgr-run) — run this through khaos-nodes.sh" ;;
       *) die "unknown option '$1'" ;;
     esac
@@ -927,7 +945,7 @@ cred_set() {
   var=$(cred_var "$p" "$value") || exit 1
   trust_lock; cred_lock   # this order everywhere: node add holds the first, then takes the second
   printf '%s=%s\n' "$var" "$value" >"$CRED_DIR/.$p.new"; chmod 600 "$CRED_DIR/.$p.new"
-  printf 'set=%s\nby=%s\ntag=%s\nre=%s\n' "$(date -Is)" "${KHAOS_CLIENT:-?}" "$SEL_TAG" "$SEL_RE" >"$CRED_DIR/.$p.meta.new"
+  printf 'set=%s\nby=%s\ntag=%s\nnodes=%s\n' "$(date -Is)" "${KHAOS_CLIENT:-?}" "$SEL_TAG" "$SEL_NODES" >"$CRED_DIR/.$p.meta.new"
   # kept until the trust groups are checked with the new value and scope
   local f; for f in "$p" "$p.meta"; do
     if [[ -f $CRED_DIR/$f ]]; then cp -p "$CRED_DIR/$f" "$CRED_DIR/.$f.old"; else rm -f "$CRED_DIR/.$f.old"; fi
@@ -938,17 +956,18 @@ cred_set() {
     for f in "$p" "$p.meta"; do
       if [[ -f $CRED_DIR/.$f.old ]]; then mv -f "$CRED_DIR/.$f.old" "$CRED_DIR/$f"; else rm -f "$CRED_DIR/$f"; fi
     done
-    die "$p not stored: with $(scope_text "$SEL_TAG" "$SEL_RE") it would give members of a trust group different credentials"
+    die "$p not stored: with $(scope_text "$SEL_TAG" "$SEL_NODES") it would give members of a trust group different credentials"
   fi
   rm -f "$CRED_DIR/.$p.old" "$CRED_DIR/.$p.meta.old"
-  log "$p stored on host $HOST_ID ($var, fingerprint $(fingerprint "$value"), for $(scope_text "$SEL_TAG" "$SEL_RE")); the nodes now have:"
-  SEL_TAG="" SEL_RE=""   # every node: the new scope may also take it away from some
+  log "$p stored on host $HOST_ID ($var, fingerprint $(fingerprint "$value"), for $(scope_text "$SEL_TAG" "$SEL_NODES")); the nodes now have:"
+  SEL_TAG="" SEL_NODES=""   # every node: the new scope may also take it away from some
   cred_push
 }
-scope_text() {   # scope_text TAG RE -> "every node", "nodes tagged T", ...
+scope_text() {   # scope_text TAG NODES -> "every node", "nodes tagged T", ...
   local t=""
+  [[ $2 != "$SCOPE_STALE" ]] || { echo "no node (its scope was set with --applies-to: set it again)"; return; }
   [[ -z $1 ]] || t="tagged $1"
-  [[ -z $2 ]] || t="${t:+$t and }matching \"$2\""
+  [[ -z $2 ]] || t="${t:+$t and }named ${2//,/ or }"
   if [[ -n $t ]]; then echo "nodes $t"; else echo "every node"; fi
 }
 
@@ -971,7 +990,7 @@ cred_list() {
     IFS='=' read -r var val <"$CRED_DIR/$p"
     when=$(meta_get "$p" set); by=$(meta_get "$p" by)
     printf '%-8s %-24s %-12s %-25s %-24s %s\n' "$p" "$var" "$(fingerprint "$val")" "${when:-?}" "${by:-?}" \
-      "$(scope_text "$(meta_get "$p" tag)" "$(meta_get "$p" re)")"
+      "$(scope_text "$(meta_get "$p" tag)" "$(scope_nodes "$p")")"
   done
   echo
   # HAS: what the node was given — p(old): an older value, p(missing): not yet (stopped,
@@ -985,7 +1004,7 @@ cred_list() {
       should=0 val=""
       if [[ -f $CRED_DIR/$p ]]; then IFS='=' read -r var val <"$CRED_DIR/$p"; fi
       if [[ -n $val ]] && cred_wants "$want" "$p" \
-         && in_scope "$n" "$tags" "$(meta_get "$p" tag)" "$(meta_get "$p" re)"; then should=1; fi
+         && in_scope "$n" "$tags" "$(meta_get "$p" tag)" "$(scope_nodes "$p")"; then should=1; fi
       had=$(awk -v p="$p" '$1 == p {print $2}' "$CRED_DIR/nodes/$n" 2>/dev/null || true)
       if (( should )) && [[ -n $had ]]; then
         if [[ $had == "$(fingerprint "$val")" ]]; then held+=("$p"); else held+=("$p(old)"); fi
@@ -1075,7 +1094,7 @@ cmd_cred() {
     push|clear)
       while (( $# )); do
         case $1 in
-          --tag|--applies-to) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
+          --tag|--nodes) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
           *) die "unknown option '$1'" ;;
         esac
       done
@@ -1084,7 +1103,7 @@ cmd_cred() {
       else
         log "removing credentials from the nodes:"; cred_clear
       fi ;;
-    *) die "usage: $0 cred set PROVIDER [--value-file F] [--tag T] [--applies-to RE] | remove PROVIDER | list | push|clear [--tag T] [--applies-to RE]" ;;
+    *) die "usage: $0 cred set PROVIDER [--value-file F] [--tag T] [--nodes LIST] | remove PROVIDER | list | push|clear [--tag T] [--nodes LIST]" ;;
   esac
 }
 
@@ -1144,7 +1163,7 @@ node_creds() {
   local p var val out=()
   for p in "${CRED_PROVIDERS[@]}"; do
     [[ -f $CRED_DIR/$p ]] && cred_wants "$3" "$p" || continue
-    in_scope "$1" "$2" "$(meta_get "$p" tag)" "$(meta_get "$p" re)" || continue
+    in_scope "$1" "$2" "$(meta_get "$p" tag)" "$(scope_nodes "$p")" || continue
     IFS='=' read -r var val <"$CRED_DIR/$p"
     out+=("$p:$(fingerprint "$val")")
   done
@@ -1609,7 +1628,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   cred_lock
   if cred_stored || [[ -f $CRED_DIR/nodes/$name ]]; then
     echo; log "credentials:"
-    cred_push_node "$name" || warn "$name: credentials not updated — 'cred push --applies-to $name'"
+    cred_push_node "$name" || warn "$name: credentials not updated — 'cred push --nodes $name'"
   fi
 }
 
@@ -2884,7 +2903,7 @@ remote_send() {
 }
 remote_run() { local rc=0; remote_send "$@" || rc=$?; exit "$rc"; }
 
-# cred_login [--to ID[,ID]] [--tag T] [--applies-to RE] — on the host: the login
+# cred_login [--to ID[,ID]] [--tag T] [--nodes LIST] — on the host: the login
 # container (created by the manager) on your terminal, then the token it showed, asked
 # for here; stored and pushed here, then sent to the --to hosts' node managers.
 cred_login() {
@@ -2893,7 +2912,7 @@ cred_login() {
   while (( $# )); do
     case $1 in
       --to) to=${2:?--to needs ID[,ID...]}; shift 2 ;;
-      --tag|--applies-to) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
+      --tag|--nodes) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
       *) die "unknown option '$1'" ;;
     esac
   done
@@ -2924,7 +2943,7 @@ valid_to() {   # valid_to ID[,ID...] — other hosts only
   IFS=, read -ra ids <<<"$1"
   for id in "${ids[@]}"; do [[ $id != "$HOST_ID" ]] || die "--to: $id is this host"; done
 }
-# cred_share PROVIDER --to ID[,ID] [--tag T] [--applies-to RE] — this host's stored
+# cred_share PROVIDER --to ID[,ID] [--tag T] [--nodes LIST] — this host's stored
 # value to other hosts' node managers (as 'cred set' there: their scope from these options)
 cred_share() {
   local p=${1:-} to="" rest=() var val; shift || true
@@ -2932,7 +2951,7 @@ cred_share() {
   while (( $# )); do
     case $1 in
       --to) to=${2:?--to needs ID[,ID...]}; shift 2 ;;
-      --tag|--applies-to) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
+      --tag|--nodes) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
       *) die "unknown option '$1'" ;;
     esac
   done

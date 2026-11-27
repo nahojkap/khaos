@@ -861,7 +861,7 @@ sudo ./khaos-nodes.sh cred login claude            # a throwaway container runs 
                                                    # sign in, then paste the token it prints
 sudo ./khaos-nodes.sh cred set copilot             # asks for the token (hidden)
 sudo ./khaos-nodes.sh cred set codex --value-file key.txt --tag ai   # only nodes tagged ai
-sudo ./khaos-nodes.sh cred set gemini --applies-to 'dev-.*'          # nodes named dev-...
+sudo ./khaos-nodes.sh cred set gemini --nodes 'dev-*,ci'           # nodes named dev-... and ci
 sudo ./khaos-nodes.sh cred set github --tag ci     # gh and git push on nodes tagged ci
 sudo ./khaos-nodes.sh cred list                    # fingerprints, scopes, what each node has
 sudo ./khaos-nodes.sh cred push                    # bring nodes up to date (e.g. after a restart)
@@ -876,11 +876,12 @@ sudo ./khaos-nodes.sh cred login claude --to 2,3   # ...or right after signing i
   not by the node's app. Pushing works on running nodes, without a restart; a new node
   (`node add`, `--replace`) gets them right away. A stopped node keeps its last copy;
   `cred list` shows it as `old` or `missing` until `cred push`.
-- **Which nodes:** a provider's scope is set with it (`--tag T`, `--applies-to REGEX`, a
-  full match of the node name; both: both must match; none: every node) and kept until
-  it's set again. A node can opt out or limit itself: `node add --creds none` or
+- **Which nodes:** a provider's scope is set with it (`--tag T`; `--nodes LIST`, node
+  names or globs, comma-separated — `web,dev-*`, `*` any characters, `?` one; both: both
+  must match; none: every node) and kept until it's set again. `cred list` shows each
+  provider's scope, and `cred set` prints which nodes got it. A node can opt out or limit itself: `node add --creds none` or
   `--creds claude,codex` (kept on `--replace`). Tags: `node add --tag ai,web`.
-  `cred push|clear --tag/--applies-to` only pick the nodes acted on now.
+  `cred push|clear --tag/--nodes` only pick the nodes acted on now.
 - **Never shown:** values aren't printed, logged (the audit log says `<redacted>`), put
   in a command line or in a container's environment; `cred list` shows fingerprints.
 - **Trust:** everyone who may manage khaos nodes on a host (the host, node-manager key
@@ -1043,8 +1044,8 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`, `--tag`/`--no-tags`, `--creds all\|none\|P,…`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
 | `node add … --workspace V` · `--volume V:DST[:ro\|:rw]` · `--tmpfs DST[:SIZE]` · `--mount SRC:DST[:ro\|:rw]` | mounts ([Shared data](#shared-data-volumes-tmpfs-host-folders)); `--replace` keeps each kind unless given anew or cleared with `--no-workspace` / `--no-volumes` / `--no-tmpfs` / `--no-mounts`. `--mount`: host only |
 | `volume create V [--owner UID:GID] [--mode MODE]` · `volume list` · `volume remove V` | managed volumes on a host (also with `-H`; several IDs only for `list`); `remove` deletes the data and is refused while a node uses it |
-| `cred set P [--value-file F\|-] [--tag T] [--applies-to RE]` · `cred remove P` · `cred list` · `cred push\|clear [--tag T] [--applies-to RE]` | credentials (P: `claude`, `copilot`, `codex`, `gemini`), stored per host and written into khaos nodes ([Credentials](#credentials-log-in-once-per-host)); also with `-H` |
-| `cred login claude [--to IDS] [--tag T] [--applies-to RE]` · `cred share P --to IDS […]` | sign in with `claude setup-token` in a throwaway container / send this host's value to other hosts (host only) |
+| `cred set P [--value-file F\|-] [--tag T] [--nodes LIST]` · `cred remove P` · `cred list` · `cred push\|clear [--tag T] [--nodes LIST]` | credentials (P: `claude`, `copilot`, `codex`, `gemini`, `github`), stored per host and written into khaos nodes ([Credentials](#credentials-log-in-once-per-host)); also with `-H` |
+| `cred login claude [--to IDS] [--tag T] [--nodes LIST]` · `cred share P --to IDS […]` | sign in with `claude setup-token` in a throwaway container / send this host's value to other hosts (host only) |
 | `node add … --trust-group G[:lead]` · `--no-trust-group` | join (as a member, or its lead) or leave a trust group ([Trust groups](#trust-groups-nodes-that-drive-each-others-terminals)); kept on `--replace` |
 | `trust-group list [G]` · `apply [G]` · `rekey NODE` | members and their state / write their files again / a new trust key (also with `-H`; several IDs only for `list`) |
 | `-H A,B[,…] trust-group link G` · `unlink G` | one group across those hosts (every pair), through each node manager with your access; a snapshot of each side |

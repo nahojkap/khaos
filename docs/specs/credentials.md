@@ -9,7 +9,7 @@ Tests: `tests/creds.sh`
 - **Store:** `$STATE_DIR/creds/` on a host, written only by its node manager.
 - **Scope:** which nodes a stored provider is meant for: a tag and/or a regular
   expression, kept with it.
-- **Selection:** `--tag T` / `--applies-to REGEX` on `cred push|clear`: the nodes acted
+- **Selection:** `--tag T` / `--nodes LIST` on `cred push|clear`: the nodes acted
   on now.
 
 ## 2. Command line
@@ -29,17 +29,19 @@ Tests: `tests/creds.sh`
 
 | Command | Where | Does |
 |---|---|---|
-| `cred set P [--value-file F\|-] [--tag T] [--applies-to RE]` | host, `-H` | store P (scope from the options), then push to every node |
+| `cred set P [--value-file F\|-] [--tag T] [--nodes LIST]` | host, `-H` | store P (scope from the options), then push to every node |
 | `cred remove P` | host, `-H` | delete P from the store, then push to every node |
 | `cred list` | host, `-H` | providers (variable, fingerprint, set, by, scope), nodes (`--creds`, what they have) |
-| `cred push [--tag T] [--applies-to RE]` | host, `-H` | push to the picked nodes |
-| `cred clear [--tag T] [--applies-to RE]` | host, `-H` | delete the file from the picked nodes |
-| `cred login claude [--to IDS] [--tag T] [--applies-to RE]` | host only | login container, paste, `cred set claude`; then the `--to` hosts |
-| `cred share P --to IDS [--tag T] [--applies-to RE]` | host only | this host's value as `cred set P` on the `--to` hosts |
+| `cred push [--tag T] [--nodes LIST]` | host, `-H` | push to the picked nodes |
+| `cred clear [--tag T] [--nodes LIST]` | host, `-H` | delete the file from the picked nodes |
+| `cred login claude [--to IDS] [--tag T] [--nodes LIST]` | host only | login container, paste, `cred set claude`; then the `--to` hosts |
+| `cred share P --to IDS [--tag T] [--nodes LIST]` | host only | this host's value as `cred set P` on the `--to` hosts |
 
-- `--tag` and `--applies-to` at most once each; both given: both must match.
-- `--applies-to`: 1–256 characters, one line, must compile (`[[ =~ ]]` status 2 means
-  it doesn't); matched as `^(RE)$` against the node name.
+- `--tag` and `--nodes` at most once each; both given: both must match.
+- `--nodes`: comma-separated node names or globs, each `^[a-z0-9*?-]{1,63}$` (`*` any
+  characters, `?` one; no brackets, no regular expressions); no empty parts; at most 32;
+  duplicates dropped, order kept. A node is picked when its whole name matches any of
+  them (`[[ $name == $glob ]]`). `cred list` shows it as `nodes named a or b*`.
 - `--to`: `ID[,ID…]`, digits only, never this host's ID.
 - Without `--value-file`, `cred set` asks on `/dev/tty` (hidden), once even for several
   `-H` hosts; no terminal: refused. `--value` on the command line works, with a warning
@@ -62,7 +64,9 @@ Tests: `tests/creds.sh`
   around every change and push.
 - `creds/P`: `VAR=value\n`, 0600; written to `.P.new`, then renamed.
 - `creds/P.meta`: lines `set=<date -Is>`, `by=<caller>` (`host:<user> -`, or the SSH
-  caller's `IP SHA256:…` — `KHAOS_CLIENT`, set by `nodemgr-run`), `tag=`, `re=`.
+  caller's `IP SHA256:…` — `KHAOS_CLIENT`, set by `nodemgr-run`), `tag=`, `nodes=`.
+- A `P.meta` with a non-empty `re=` (the earlier `--applies-to`) matches no node
+  — never every node — and `cred list` says so, until P is set again.
 - `creds/nodes/<node>`: `P <fingerprint>` lines, what the node was last given;
   deleted on `node remove --purge` and when the node gets nothing.
 - Fingerprint: the first 12 hex digits of the value's sha256. No command prints a value.
@@ -134,10 +138,12 @@ had codex.
    non-login one; `--creds` sorted, default `all`, in `node info`.
 6. The value isn't in `docker inspect` (nodes, manager), the audit log (redacted there),
    `cred list` or the command's output.
-7. Scopes: `--tag`, `--applies-to`, both; a node's `--creds` still counts; codex logged
+7. Scopes: `--tag`, `--nodes`, both; a node's `--creds` still counts; codex logged
    in where it's given (and nothing in `~/.codex` writable by others), not elsewhere;
-   push keeps to the scopes; `cred list` scopes and per-node lines; bad regex, too long,
-   bad tag, repeated `--tag`, unknown option: refused.
+   push keeps to the scopes; `cred list` scopes and per-node lines; `--nodes`: a whole
+   name, globs (`t?`, `*c`), a list; bad characters (upper case, `_`, `(`, `[`,
+   spaces), empty parts, too long, 33 entries, repeated `--nodes` or `--tag`, bad tag,
+   `--applies-to`, unknown option: refused.
 8. Setting again replaces the scope (out-of-scope nodes lose it).
 9. Bad values per provider, unknown provider, empty value, unreadable file, no terminal:
    refused, store unchanged; `--value` on the command line warns.
@@ -159,14 +165,17 @@ had codex.
 17. The login container's settings (user, entrypoint, command, read-only, capabilities,
     `no-new-privileges`, TTY, label, not privileged, only the khaos network, no binds,
     the proxy); `login-done` removes it; a foreign container with its name is left alone.
-18. `cred login claude --applies-to ta` on a terminal (`script`), with a stand-in
+18. `cred login claude --nodes ta` on a terminal (`script`), with a stand-in
     `claude` as `khaos-node:latest`: it ran `setup-token` as UID 1000 with the proxy; the
     pasted token is stored (scope kept), pushed, not echoed; the container is gone.
 19. `github`: `ghu_`, `ghs_`, `ghr_` and unprefixed values refused (store unchanged);
     stored as `GH_TOKEN`, pushed to the scope (a node's `--creds` still counts);
     `gh auth token` gives it, and so does `git credential fill` for `https://github.com`
     and `https://gist.github.com`, not for other hosts nor where the node lacks it;
-    `cred list`; a `gho_` token replaces it; `cred remove` takes it away from git too.
+    `cred list`; a `gho_` token replaces it (`--nodes ta,ta`: shown once).
+20. A meta with `re=` (the old `--applies-to`): a push gives it to no node, `cred list`
+    says to set it again; set again, it's back and `re=` is gone; `cred remove` takes
+    it away from git too.
 
 `make demo` also checks that `codex` and `gemini` run in a node (not in `ctl` or the
 node manager, nor Node.js), Gemini's update checks are off, and neither binary is
