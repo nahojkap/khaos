@@ -839,8 +839,9 @@ khaos-nodes proxy domains add .amazonaws.com
 
 `aws sso login` and `gh auth login` print a URL to open in a browser on your own
 machine. `git` over SSH (`git@github.com:…`) doesn't go through the proxy, so it
-doesn't work from a khaos node: use HTTPS (`gh auth setup-git` makes git use gh's
-token).
+doesn't work from a khaos node: use HTTPS, which git does with gh's token (the image
+sets gh as git's credential helper for github.com). Rather than `gh auth login` on
+every node, store a token once per host: `cred set github` (below).
 
 ### Credentials: log in once per host
 
@@ -853,6 +854,7 @@ node manager writes them into the khaos nodes:
 | `copilot` | a fine-grained GitHub token with the "Copilot Requests" permission (classic `ghp_` tokens don't work) | `COPILOT_GITHUB_TOKEN` |
 | `codex` | an OpenAI API key | `OPENAI_API_KEY`, and a `codex login --with-api-key` |
 | `gemini` | a Gemini API key | `GEMINI_API_KEY` (Gemini asks once to use it) |
+| `github` | a GitHub personal access token (fine-grained `github_pat_…` or classic `ghp_…`) or `gh auth token`'s `gho_…`; short-lived app tokens (`ghu_`, `ghs_`) are refused | `GH_TOKEN`, for `gh` and `git` over HTTPS |
 
 ```bash
 sudo ./khaos-nodes.sh cred login claude            # a throwaway container runs 'claude setup-token':
@@ -860,6 +862,7 @@ sudo ./khaos-nodes.sh cred login claude            # a throwaway container runs 
 sudo ./khaos-nodes.sh cred set copilot             # asks for the token (hidden)
 sudo ./khaos-nodes.sh cred set codex --value-file key.txt --tag ai   # only nodes tagged ai
 sudo ./khaos-nodes.sh cred set gemini --applies-to 'dev-.*'          # nodes named dev-...
+sudo ./khaos-nodes.sh cred set github --tag ci     # gh and git push on nodes tagged ci
 sudo ./khaos-nodes.sh cred list                    # fingerprints, scopes, what each node has
 sudo ./khaos-nodes.sh cred push                    # bring nodes up to date (e.g. after a restart)
 sudo ./khaos-nodes.sh cred remove codex            # from the store and every node

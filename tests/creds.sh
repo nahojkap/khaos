@@ -20,6 +20,8 @@ CLAUDE2=sk-ant-api03-$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)
 COPILOT=github_pat_$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)
 CODEX=sk-proj-$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)
 GEMINI=AIza$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)
+GITHUB=github_pat_$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)
+GITHUB2=gho_$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)
 
 # shellcheck source=tests/lib.sh
 . tests/lib.sh
@@ -282,6 +284,37 @@ grep -qF -- "$CLAUDE" <<<"$out" && { echo "$out"; fail "the token was echoed"; }
 gone khaos-cred-login
 eq "$(envof ta CLAUDE_CODE_OAUTH_TOKEN)" "$CLAUDE" "ta got the token"
 kn cred list | matches -E '^claude .* nodes matching "ta"$' || { kn cred list; fail "scope from cred login"; }
+
+step "19. github: GH_TOKEN for gh, and git over HTTPS through gh's credential helper"
+gitpw() {   # gitpw NODE HOST -> the password git's credential helpers give for https://HOST
+  docker exec -u admin "$1" bash -lc 'printf "protocol=https\nhost=%s\n\n" "$1" \
+    | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | sed -n "s/^password=//p"' _ "$2" || true
+}
+before=$(sudo sha256sum "$CREDS"/claude)
+for v in "ghu_abcdefghijklmnop" "ghs_abcdefghijklmnop" "ghr_abcdefghijklmnop" "abcdefghijklmnop"; do
+  refused "github: not a personal access token" kset "$v" github
+done
+sudo test -e "$CREDS"/github && fail "github stored after refusals"
+eq "$(sudo sha256sum "$CREDS"/claude)" "$before" "store unchanged"
+eq "$(gitpw ta github.com)" "" "ta: no token yet, git gets none"
+kset "$GITHUB" github --applies-to 'ta|td' >/dev/null
+sudo cat "$CREDS"/github | matches -x "GH_TOKEN=$GITHUB" || fail "store: GH_TOKEN"
+eq "$(envof ta GH_TOKEN)" "$GITHUB" "ta: in scope"
+eq "$(envof td GH_TOKEN)" "" "td: --creds claude,gemini"
+eq "$(envof te GH_TOKEN)" "" "te: out of scope"
+eq "$(docker exec -u admin ta bash -lc 'gh auth token')" "$GITHUB" "ta: gh uses it"
+eq "$(gitpw ta github.com)" "$GITHUB" "ta: git over HTTPS to github.com gets it"
+eq "$(gitpw ta gist.github.com)" "$GITHUB" "ta: ...and to gist.github.com"
+eq "$(gitpw ta example.com)" "" "ta: not for other hosts"
+eq "$(gitpw te github.com)" "" "te: git gets none"
+kn cred list | matches -E "^github +GH_TOKEN +$(printf %s "$GITHUB" | sha256sum | cut -c1-12) .* nodes matching \"ta\|td\"\$" \
+  || { kn cred list; fail "cred list: github"; }
+kn cred list | matches -E '^ta +all +.*github' || { kn cred list; fail "cred list: ta has github"; }
+kset "$GITHUB2" github --applies-to ta >/dev/null
+eq "$(envof ta GH_TOKEN)" "$GITHUB2" "a gh auth token (gho_) works too"
+kn cred remove github >/dev/null
+eq "$(envof ta GH_TOKEN)" "" "removed"
+eq "$(gitpw ta github.com)" "" "git gets none after the remove"
 
 step "clean-up"
 cleanup

@@ -60,11 +60,11 @@
 #   volume remove V                  delete it and its data; refused while any node,
 #                                    running or stopped, uses it
 #
-# Credentials — long-lived tokens and API keys for the coding agents, stored per
-# host (root-only, $STATE_DIR/creds) and copied into khaos nodes as
+# Credentials — long-lived tokens and API keys for the coding agents and gh, stored
+# per host (root-only, $STATE_DIR/creds) and copied into khaos nodes as
 # ~/.config/khaos/creds.env, read by login shells. PROVIDER: claude
 # ('claude setup-token' token or API key), copilot (fine-grained GitHub token), codex
-# (OpenAI API key), gemini (Gemini API key). -H ID[,ID...] works for all of these:
+# (OpenAI API key), gemini (Gemini API key), github (GitHub token for gh and git). -H ID[,ID...] works for all of these:
 #   cred set PROVIDER [--value-file FILE|-] [--tag T] [--applies-to REGEX]
 #                                    store it (asked for, hidden, unless --value-file; -:
 #                                    stdin) and give it to the nodes. --tag / --applies-to
@@ -753,7 +753,7 @@ mount_plan() {
 # container's environment. In the manager the value comes in KHAOS_CRED_VALUE, which
 # nodemgr-run sets (it takes '--value V' off the command line).
 
-CRED_PROVIDERS=(claude copilot codex gemini)
+CRED_PROVIDERS=(claude copilot codex gemini github)
 CRED_VALUE_RE='^[A-Za-z0-9._~+/=-]{8,4096}$'
 # in the node, as its login user: the file from stdin, replaced in one step; or removed
 # shellcheck disable=SC2016 # expanded by the node's sh
@@ -787,6 +787,12 @@ cred_var() {   # cred_var PROVIDER VALUE -> the environment variable it goes int
       [[ $2 =~ ^[A-Za-z0-9_-]+$ ]] || die "codex: an OpenAI API key has only letters, digits, - and _"
       echo OPENAI_API_KEY ;;
     gemini) echo GEMINI_API_KEY ;;
+    github)
+      # long-lived only: ghu_/ghs_ (apps' tokens) expire within hours, ghr_ refreshes them
+      case $2 in
+        github_pat_*|ghp_*|gho_*) echo GH_TOKEN ;;
+        *) die "github: not a personal access token (github_pat_... or ghp_...) or a 'gh auth token' (gho_...)" ;;
+      esac ;;
   esac
 }
 cred_stored() {   # is anything in the store?

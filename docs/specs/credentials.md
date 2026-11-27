@@ -5,7 +5,7 @@ Tests: `tests/creds.sh`
 
 ## 1. Terms
 
-- **Provider:** `claude`, `copilot`, `codex`, `gemini`.
+- **Provider:** `claude`, `copilot`, `codex`, `gemini`, `github`.
 - **Store:** `$STATE_DIR/creds/` on a host, written only by its node manager.
 - **Scope:** which nodes a stored provider is meant for: a tag and/or a regular
   expression, kept with it.
@@ -53,6 +53,8 @@ Tests: `tests/creds.sh`
 - `copilot`: `ghp_…` refused (Copilot doesn't take classic tokens) → `COPILOT_GITHUB_TOKEN`.
 - `codex`: only `[A-Za-z0-9_-]` (what `codex login --with-api-key` takes) → `OPENAI_API_KEY`.
 - `gemini` → `GEMINI_API_KEY`.
+- `github`: `github_pat_…`, `ghp_…` or `gho_…` → `GH_TOKEN`; anything else refused (`ghu_`,
+  `ghs_` expire within hours, `ghr_` refreshes them).
 
 ## 4. Store
 
@@ -115,7 +117,9 @@ had codex.
 - `khaos-nodes.sh` usage; README "Coding agents"; CLAUDE.md invariant; this spec.
 - `khaos-node` image: Codex (static binary) and Gemini (npm tarball, Debian Node.js),
   pinned by sha256 / sha512 integrity; `/etc/gemini-cli/settings.json` turns off
-  Gemini's update checks; `/etc/profile.d/khaos-creds.sh`. The controller and node
+  Gemini's update checks; `/etc/profile.d/khaos-creds.sh`; the system gitconfig makes
+  `gh auth git-credential` git's credential helper for `https://github.com` and
+  `https://gist.github.com`. The controller and node
   manager images get none of it.
 
 ## 9. Tests
@@ -158,6 +162,11 @@ had codex.
 18. `cred login claude --applies-to ta` on a terminal (`script`), with a stand-in
     `claude` as `khaos-node:latest`: it ran `setup-token` as UID 1000 with the proxy; the
     pasted token is stored (scope kept), pushed, not echoed; the container is gone.
+19. `github`: `ghu_`, `ghs_`, `ghr_` and unprefixed values refused (store unchanged);
+    stored as `GH_TOKEN`, pushed to the scope (a node's `--creds` still counts);
+    `gh auth token` gives it, and so does `git credential fill` for `https://github.com`
+    and `https://gist.github.com`, not for other hosts nor where the node lacks it;
+    `cred list`; a `gho_` token replaces it; `cred remove` takes it away from git too.
 
 `make demo` also checks that `codex` and `gemini` run in a node (not in `ctl` or the
 node manager, nor Node.js), Gemini's update checks are off, and neither binary is

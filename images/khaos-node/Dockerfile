@@ -163,7 +163,8 @@ RUN apt-get update \
 # GitHub CLI ('gh', with Debian's git, which it runs for clone, checkout, push) and
 # AWS CLI v2 ('aws'). Pinned, checksums kept here; both reach the internet only through
 # the edge proxy. Neither can update itself (root-owned), and gh's update notices are
-# off (/etc/profile.d below). To update:
+# off (/etc/profile.d below). git over HTTPS to GitHub asks gh for the password (the
+# system gitconfig): GH_TOKEN ('cred set github') or a 'gh auth login'. To update:
 #   gh: version from https://github.com/cli/cli/releases/latest, sha256s from
 #     .../download/v<version>/gh_<version>_checksums.txt (gh_<version>_linux_amd64/arm64.tar.gz)
 #   AWS CLI: version from https://github.com/aws/aws-cli/tags (2.x); fetch
@@ -196,6 +197,9 @@ RUN apt-get update \
  && "$tmp/aws/install" --install-dir /usr/local/aws-cli --bin-dir /usr/local/bin \
  && apt-get purge -y --auto-remove unzip \
  && rm -rf /var/lib/apt/lists/* "$tmp" \
+ && for h in github.com gist.github.com; do \
+      git config --system "credential.https://$h.helper" '!/usr/local/bin/gh auth git-credential'; \
+    done \
  && printf '%s\n' \
       '# khaos-node: gh is updated by rebuilding the image' \
       'export GH_NO_UPDATE_NOTIFIER=1' >/etc/profile.d/gh.sh
