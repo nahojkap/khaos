@@ -1,7 +1,7 @@
 # Spec: node tags and agent credentials
 
 Tests: `tests/agents.sh`
-(`make demo-agents`, part of `make demo`), numbered as in §9.
+(`make suite SUITE=agents`, part of `make demo`), numbered as in §9.
 
 ## 1. Terms
 

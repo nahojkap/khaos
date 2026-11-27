@@ -2,7 +2,7 @@
 # tests/agents.sh — node tags and agent credentials
 # (docs/specs/agent-credentials.md: the tests of its §9, numbered as there).
 #
-# For the dev container's sandbox only (run by 'make demo' and 'make demo-agents'): it
+# For the dev container's sandbox only (run by 'make demo' and 'make suite'): it
 # restarts the node manager, applies the controller, adds and removes the nodes ta, tb,
 # tc and td, and deletes $STATE_DIR/agents. Needs CONF (the dev conf) and KEY (a private
 # SSH key with KEY.pub next to it). Every check fails loudly; "refused" means a non-zero

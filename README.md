@@ -428,10 +428,11 @@ can jump through another host's `ctl`.
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
 ├── docs/adr/                 architecture decisions not implemented yet (0001: --dockerfile)
 ├── docs/specs/               implementation specs (node-volumes.md, agent-credentials.md)
-├── tests/                    sandbox tests, part of make demo: volumes.sh (volumes, tmpfs, host
-│                             folders), agents.sh (tags, agent credentials), ts-authkey.sh,
-│                             gateway.sh, wg-relay.sh (the tunnel through stand-in gateways),
-│                             trust.sh (trust groups, hc), lib.sh (helpers)
+├── tests/                    sandbox test suites, part of make demo, each runnable alone
+│                             (make suite SUITE=…): volumes.sh (volumes, tmpfs, host folders),
+│                             agents.sh (tags, agent credentials), ts-authkey.sh, gateway.sh,
+│                             wg-relay.sh (the tunnel through stand-in gateways), status.sh,
+│                             ts-lan.sh, trust.sh (trust groups, hc), help.sh; lib.sh (helpers)
 ├── images/                   Docker images (build them with `make images`)
 │   ├── khaos-node/           node image: Debian + sshd (key-only) + login user + hc (herdr-core)
 │   │                         + claude, copilot, codex, gemini (+ Node.js); its 'base' stage
@@ -1056,13 +1057,17 @@ notes it uses.
 
 ```bash
 make lint      # shellcheck + hadolint
-make images    # build the three images
+make images    # build the images
 make test      # khaos-setup.sh up + isolation/DNS tests
-make demo      # node manager + controller; add/ssh/remove a khaos node through it
-               # (includes tests/volumes.sh and tests/agents.sh; 'make demo-volumes' and
-               # 'make demo-agents' run only one of them)
+make demo      # demo-core, then every suite in tests/
+make demo-core # node manager + controller; add/ssh/remove a khaos node through it
+make suite SUITE=volumes   # one suite in tests/ on its own (also: agents, trust, …)
 make down      # tear down    (make clean also removes state and images)
 ```
+
+CI (`.github/workflows/ci.yml`) runs `make lint` on every push, and `make test`,
+`make demo-core` and each suite on pull requests to `main` and on `main`, on
+GitHub-hosted runners (images built once with `docker-bake.hcl`, from a shared cache).
 
 The sandbox is a single host. WireGuard between hosts and Tailscale need real hosts to
 test. `tests/wg-relay.sh` stands in for them: two hosts' tunnel through two gateways'

@@ -2,7 +2,7 @@
 # tests/volumes.sh — volumes, workspace volumes, tmpfs and host folders on khaos nodes:
 # the tests of docs/specs/node-volumes.md §11 (numbered as there), plus a few more.
 #
-# For the dev container's sandbox only (run by 'make demo' and 'make demo-volumes'): it
+# For the dev container's sandbox only (run by 'make demo' and 'make suite'): it
 # restarts the node manager, applies the controller, adds and removes the nodes va, vb,
 # vc, vh, vi and vx, deletes $STATE_DIR/volumes and everything in /srv/khaos-test.
 # Needs CONF (the dev conf, MOUNT_ROOTS=(/srv/khaos-test)) and KEY (a private SSH key
@@ -292,10 +292,12 @@ step "    the path checks themselves, in the manager: by component, the denylist
 docker exec nodemgr mkdir -p /srv/khaos-tes
 refused "isn't under MOUNT_ROOTS" mgr_fn 'host_folder_ok vx /srv/khaos-tes ro ""'
 docker exec nodemgr rmdir /srv/khaos-tes
+# khaos.conf's folder: wherever the checkout is (here, or a CI runner's work folder)
+confdir=$(dirname "$(readlink -f "$CONF")")
 eq "$(mgr_fn 'for p in "$@"; do deny_hit "$p" || echo "-"; done' / /etc /etc/x /var/run /run/docker.sock \
-       /var/lib/docker/volumes "$STATE" "$STATE/nodes/ctl" /workspaces /workspaces/khaos/.devcontainer/x \
+       /var/lib/docker/volumes "$STATE" "$STATE/nodes/ctl" "$(dirname "$confdir")" "$confdir/x" \
        /srv /srv/khaos-test /usr2 | tr '\n' ' ')" \
-   "/ /etc /etc /var/run /run /var/lib/docker /etc /etc /workspaces/khaos/.devcontainer /workspaces/khaos/.devcontainer - - - " \
+   "/ /etc /etc /var/run /run /var/lib/docker /etc /etc $confdir $confdir - - - " \
    "deny_hit"
 eq "$(mgr_fn 'STATE_DIR=/data/khaos; for p in "$@"; do deny_hit "$p" || echo "-"; done' /data /data/khaos/n /data/other | tr '\n' ' ')" \
    "/data/khaos /data/khaos - " "deny_hit: \$STATE_DIR, under and containing"

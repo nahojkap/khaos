@@ -5,10 +5,12 @@
 # tailnet addresses, routed via ctl, the port open only to them. (The relay itself, in
 # ctl: tests/wg-relay.sh.)
 #
-# For the dev container's sandbox only (run by 'make demo'): needs the node manager and
-# the controller running, CONF (the dev conf: no peers, CONTROLLER_TAILSCALE=0) and KEY.
+# For the dev container's sandbox only (run by 'make demo' and 'make suite'): starts the
+# node manager and the controller; needs CONF (the dev conf: no peers,
+# CONTROLLER_TAILSCALE=0) and KEY.
 # Writes and removes $STATE_DIR/peers; brings khaos-wg up with a peer that isn't there,
-# then takes it down again ('apply' with the dev conf).
+# then takes it down again ('apply' with the dev conf). Makes the host's WireGuard and
+# sync keys with 'wg-keys' if it has none, and removes them after.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${CONF:?CONF must point at the dev conf}" "${KEY:?KEY must be an SSH private key}"
@@ -31,11 +33,16 @@ restore_peers() {
 }
 cleanup() {
   restore_peers
+  drop_made_keys
   # a failed step 7 leaves the tunnel up: back to the dev conf's (none)
   if ip link show khaos-wg >/dev/null 2>&1; then ks "$CONF" apply >/dev/null 2>&1 || true; fi
   rm -f "$saved" ${peers_t:+"$peers_t"} ${bad_t:+"$bad_t"} ${ts_t:+"$ts_t"} ${tsp_t:+"$tsp_t"}
 }
 trap cleanup EXIT
+
+step "set-up: the node manager and the controller; the host's WireGuard key"
+manager_and_ctl
+host_keys
 
 step "1. peer add: refused without CONTROLLER_TAILSCALE=1, nothing written"
 before=$(sudo cat "$STATE/peers" 2>/dev/null || true)

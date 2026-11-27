@@ -14,20 +14,42 @@ SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh imag
               images/khaos-node/khaos-hc-peers.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
-.PHONY: help lint images up test demo demo-volumes demo-agents demo-trust down clean
+HADOLINT   = hadolint/hadolint:v2.15.1
+ACTIONLINT = rhysd/actionlint:1.7.12
+# what demo-core and suite build first; CI loads the images itself (IMAGES=)
+IMAGES ?= images
+# tests/<suite>.sh, each runnable on its own (make suite SUITE=…); make demo runs them all
+SUITES = volumes agents ts-authkey gateway wg-relay status ts-lan trust help
+
+# make suite: SUITE checked before anything is brought up or built
+ifneq ($(filter suite,$(MAKECMDGOALS)),)
+ifneq ($(words $(SUITE)) $(filter $(SUITE),$(SUITES)),1 $(SUITE))
+$(error usage: make suite SUITE=<one of: $(SUITES)>)
+endif
+endif
+
+.PHONY: help lint images up test demo demo-core suite down clean
 
 help:
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
-lint: ## shellcheck all scripts, hadolint all Dockerfiles, no names from before one controller per host
+lint: ## shellcheck, hadolint, actionlint; CI in step with the Makefile; no names from before one controller per host
 	@echo "no stale controller names"
 	! grep -nE 'node add [^`|]*--(controller|tailscale|publish)|remote[- ]controller' README.md khaos.conf.example \
 	  khaos-nodes.sh images/*/*.yaml images/*/Dockerfile images/*/*.sh
 	! grep -nE 'CTRL_INTERNET|PUBLISHED_TO_CTRL|NODE_CTRL_IMAGE' khaos-nodes.sh khaos-setup.sh khaos.conf.example \
 	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh images/nodemgr/nodemgr-run
 	shellcheck -x $(SCRIPTS)
+	@echo "docker-bake.hcl (CI) builds what make images builds"
+	[ "$$(grep -E '^ *tags *=' docker-bake.hcl | grep -o '"khaos-[a-z]*:latest"' | tr -d '"' | sort | tr '\n' ' ')" = \
+	  "$$(sed -n '/^images:/,/^$$/p' Makefile | grep -o -- '-t khaos-[a-z]*' | sed 's/^-t //; s/$$/:latest/' | sort | tr '\n' ' ')" ]
+	@echo "CI's demo matrix: core and every suite but help (which runs in lint)"
+	[ "$$(sed -n 's/^ *suite: \[\(.*\)\]$$/\1/p' .github/workflows/ci.yml | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" = \
+	  "$$(printf '%s\n' core $(filter-out help,$(SUITES)) | sort | tr '\n' ' ')" ]
+	@echo "actionlint .github/workflows"
+	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo $(ACTIONLINT) -color
 	@for f in $(DOCKERFILES); do echo "hadolint $$f"; \
-	  docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.hadolint.yaml:ro" hadolint/hadolint \
+	  docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.hadolint.yaml:ro" $(HADOLINT) \
 	    hadolint --config /.hadolint.yaml - < $$f || exit 1; done
 
 images: ## build khaos-base, khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
@@ -44,7 +66,10 @@ up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 test: up ## run khaos-setup.sh's isolation/DNS tests
 	$(SUDO) ./khaos-setup.sh test
 
-demo: up images ## start the node manager, then add/list/remove a khaos node through it
+demo: demo-core ## everything: demo-core, then every suite in tests/ (SUITES)
+	@for s in $(SUITES); do printf '\n=== tests/%s.sh\n' "$$s"; KEY=$(KEY) tests/$$s.sh || exit 1; done
+
+demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, jumps, proxy, teardown
 	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
 	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
 	@echo "--- the node manager is always at .4 (no --ip)"
@@ -273,24 +298,6 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	t=$$(mktemp); { cat $(CONF); echo 'SSH_JUMP=admin@old.example'; } >$$t; \
 	  out=$$(sudo env CONF=$$t ./khaos-nodes.sh node list 2>&1); rc=$$?; rm -f $$t; \
 	  echo "$$out"; [ $$rc = 0 ] && ! echo "$$out" | grep -q SSH_JUMP
-	@echo "--- volumes, workspace volumes, tmpfs and host folders (tests/volumes.sh)"
-	KEY=$(KEY) tests/volumes.sh
-	@echo "--- node tags and agent credentials (tests/agents.sh)"
-	KEY=$(KEY) tests/agents.sh
-	@echo "--- a Tailscale auth key is never on a command line (tests/ts-authkey.sh)"
-	KEY=$(KEY) tests/ts-authkey.sh
-	@echo "--- a host with WireGuard peers must be a Tailscale gateway (tests/gateway.sh)"
-	KEY=$(KEY) tests/gateway.sh
-	@echo "--- the tunnel over the tailnet: two stand-in hosts behind stand-in gateways (tests/wg-relay.sh)"
-	tests/wg-relay.sh
-	@echo "--- controller status, manager status, node status (tests/status.sh)"
-	KEY=$(KEY) tests/status.sh
-	@echo "--- ctl's Tailscale port on the host's LAN address (tests/ts-lan.sh)"
-	KEY=$(KEY) tests/ts-lan.sh
-	@echo "--- trust groups: nodes that drive each other's hc terminals (tests/trust.sh)"
-	KEY=$(KEY) tests/trust.sh
-	@echo "--- a command on its own prints its help (tests/help.sh)"
-	tests/help.sh
 	@echo "--- edge proxy: allow a domain from the controller, then use it from the khaos node"
 	$(SUDO) ./khaos-nodes.sh proxy start --update-nodes
 	@echo "--- the proxy comes back after restarts (no stale PID file)"
@@ -298,8 +305,10 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	  [ "$$(docker inspect -f '{{.State.Status}}/{{.RestartCount}}' edge-proxy)" = running/0 ] \
 	    || { docker logs --tail 5 edge-proxy; exit 1; }; done
 	@echo "--- the proxy starts even with a huge open-file limit (Squid is capped at 65536)"
+	@echo "    (the kernel's ceiling, fs.nr_open: a container can't be given more)"
 	docker rm -f khaos-fdtest >/dev/null 2>&1 || true
-	docker run -d --name khaos-fdtest --ulimit nofile=1073741816:1073741816 khaos-proxy >/dev/null; \
+	n=$$(cat /proc/sys/fs/nr_open); [ "$$n" -gt 65536 ] || exit 1; \
+	  docker run -d --name khaos-fdtest --ulimit nofile=$$n:$$n khaos-proxy >/dev/null; \
 	  sleep 5; docker exec khaos-fdtest grep -q 'With 65536 file descriptors' /var/log/squid/cache.log; \
 	  rc=$$?; docker rm -f khaos-fdtest >/dev/null; exit $$rc
 	docker exec -u admin ctl khaos-nodes proxy domains add .example.com
@@ -350,14 +359,9 @@ demo: up images ## start the node manager, then add/list/remove a khaos node thr
 	$(SUDO) ./khaos-nodes.sh controller stop --purge
 	! sudo test -e $(STATE)/nodes/ctl
 
-demo-volumes: up images ## only the volume/mount tests (restarts the node manager, applies the controller)
-	KEY=$(KEY) tests/volumes.sh
-
-demo-agents: up images ## only the tag/agent credential tests (restarts the node manager, applies the controller)
-	KEY=$(KEY) tests/agents.sh
-
-demo-trust: up images ## only the trust-group tests (restarts the node manager, applies the controller)
-	KEY=$(KEY) tests/trust.sh
+suite: up $(IMAGES) ## one suite in tests/, from a clean start: make suite SUITE=volumes
+	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
+	KEY=$(KEY) tests/$(SUITE).sh
 
 down: ## remove nodes, proxy, networks, rules and CoreDNS (sandbox)
 	@# everything below goes through the node manager, which must run these scripts:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/trust.sh — trust groups and the hc details they rely on.
 #
-# For the dev container's sandbox only (run by 'make demo' and 'make demo-trust'): it
+# For the dev container's sandbox only (run by 'make demo' and 'make suite'): it
 # restarts the node manager, applies the controller, adds and removes the nodes ua, ub,
 # ul, un and ux, builds two throwaway images, deletes $STATE_DIR/agents and
 # $STATE_DIR/trust, and briefly adds a key to $STATE_DIR/sync. Needs CONF (the dev conf)
