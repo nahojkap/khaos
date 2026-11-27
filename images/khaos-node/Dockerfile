@@ -6,6 +6,8 @@
 #   - coding agent CLIs, khaos nodes only (last stage): Claude Code ('claude'), GitHub
 #     Copilot CLI ('copilot'), OpenAI Codex CLI ('codex') and Gemini CLI ('gemini', with
 #     Debian's Node.js), pinned below
+#   - GitHub CLI ('gh', with git) and AWS CLI v2 ('aws'), khaos nodes only (last stage),
+#     pinned below
 #   - khaos nodes only (last stage): interactive logins start in /workspace; /mounts for
 #     volumes, tmpfs and host folders (khaos-nodes.sh node add --volume/--tmpfs/--mount)
 #
@@ -157,6 +159,46 @@ RUN apt-get update \
  && install -d /etc/gemini-cli \
  && printf '%s\n' '{"general": {"enableAutoUpdate": false, "enableAutoUpdateNotification": false}}' \
       >/etc/gemini-cli/settings.json
+
+# GitHub CLI ('gh', with Debian's git, which it runs for clone, checkout, push) and
+# AWS CLI v2 ('aws'). Pinned, checksums kept here; both reach the internet only through
+# the edge proxy. Neither can update itself (root-owned), and gh's update notices are
+# off (/etc/profile.d below). To update:
+#   gh: version from https://github.com/cli/cli/releases/latest, sha256s from
+#     .../download/v<version>/gh_<version>_checksums.txt (gh_<version>_linux_amd64/arm64.tar.gz)
+#   AWS CLI: version from https://github.com/aws/aws-cli/tags (2.x); fetch
+#     https://awscli.amazonaws.com/awscli-exe-linux-<x86_64|aarch64>-<version>.zip and its
+#     .sig, check the signature against the AWS CLI key from the AWS CLI install guide
+#     (fingerprint FB5D B77F D5C1 18B8 0511  ADA8 A631 0ACC 4672 475C), then take the sha256s
+ARG GH_VERSION=2.106.0
+ARG GH_SHA256_AMD64=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+ARG GH_SHA256_ARM64=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
+ARG AWSCLI_VERSION=2.42.4
+ARG AWSCLI_SHA256_X86_64=8998885d7fc32370c50efc2e44746c34b222a03d70015113a5554f98be79165c
+ARG AWSCLI_SHA256_AARCH64=d0203a83caa162118c128ad16bc6c11835e998bd23763a3b195aeb323c78d010
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git unzip \
+ && case "$(dpkg --print-architecture)" in \
+      amd64) gh_arch=amd64; aws_arch=x86_64;  gh_sum=$GH_SHA256_AMD64; aws_sum=$AWSCLI_SHA256_X86_64 ;; \
+      arm64) gh_arch=arm64; aws_arch=aarch64; gh_sum=$GH_SHA256_ARM64; aws_sum=$AWSCLI_SHA256_AARCH64 ;; \
+      *) echo "gh, aws: no build for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+ && tmp=$(mktemp -d) \
+ && curl -fsSL -o "$tmp/gh.tar.gz" \
+      "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_$gh_arch.tar.gz" \
+ && curl -fsSL -o "$tmp/aws.zip" \
+      "https://awscli.amazonaws.com/awscli-exe-linux-$aws_arch-$AWSCLI_VERSION.zip" \
+ && printf '%s  %s\n' "$gh_sum" "$tmp/gh.tar.gz" "$aws_sum" "$tmp/aws.zip" >"$tmp/sums" \
+ && sha256sum -c --quiet "$tmp/sums" \
+ && tar -xzf "$tmp/gh.tar.gz" -C "$tmp" "gh_${GH_VERSION}_linux_$gh_arch/bin/gh" \
+ && install -m 755 "$tmp/gh_${GH_VERSION}_linux_$gh_arch/bin/gh" /usr/local/bin/gh \
+ && unzip -q "$tmp/aws.zip" -d "$tmp" \
+ && "$tmp/aws/install" --install-dir /usr/local/aws-cli --bin-dir /usr/local/bin \
+ && apt-get purge -y --auto-remove unzip \
+ && rm -rf /var/lib/apt/lists/* "$tmp" \
+ && printf '%s\n' \
+      '# khaos-node: gh is updated by rebuilding the image' \
+      'export GH_NO_UPDATE_NOTIFIER=1' >/etc/profile.d/gh.sh
 
 # /workspace: where interactive logins start. khaos-nodes.sh mounts it (and the login
 # user's home) from the host, so both survive re-creation; without that mount it's an

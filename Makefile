@@ -177,6 +177,16 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	docker exec -u admin ctl ssh web.h1 'mkdir -p ~/.claude ~/.copilot && test -w ~/.claude && test -w ~/.copilot'
 	docker exec ctl sh -c '! command -v claude && ! command -v copilot && ! command -v codex && ! command -v gemini && ! command -v node'
 	docker exec nodemgr sh -c '! command -v claude && ! command -v copilot && ! command -v codex && ! command -v gemini && ! command -v node'
+	@echo "--- gh (with git) and aws in the node's SSH sessions, the pinned versions, gh's update notices off; not in the controller or node manager"
+	v=$$(sed -n 's/^ARG GH_VERSION=//p' images/khaos-node/Dockerfile); \
+	  docker exec -u admin ctl ssh web.h1 'gh --version' | grep -q "^gh version $$v "
+	v=$$(sed -n 's/^ARG AWSCLI_VERSION=//p' images/khaos-node/Dockerfile); \
+	  docker exec -u admin ctl ssh web.h1 'aws --version' | grep -q "^aws-cli/$$v "
+	docker exec -u admin ctl ssh web.h1 'git --version && ! command -v unzip'
+	docker exec -u admin ctl ssh web.h1 'bash -lc '\''[ -n "$$HTTPS_PROXY" ] && [ "$$GH_NO_UPDATE_NOTIFIER" = 1 ]'\'
+	docker exec -u admin ctl ssh web.h1 '! test -w /usr/local/bin/gh && ! test -w "$$(readlink -f /usr/local/bin/aws)" && ! test -w /usr/local/aws-cli'
+	docker exec ctl sh -c '! command -v gh && ! command -v aws && ! command -v git'
+	docker exec nodemgr sh -c '! command -v gh && ! command -v aws && ! command -v git'
 	@echo "--- interactive sessions start in /workspace; 'ssh node cmd' and login shells it runs stay in ~"
 	printf 'pwd; exit\n' | docker exec -i -u admin ctl ssh -tt web.h1 2>/dev/null | tr -d '\r' | grep -qx /workspace
 	[ "$$(docker exec -u admin ctl ssh web.h1 pwd)" = /home/admin ]
