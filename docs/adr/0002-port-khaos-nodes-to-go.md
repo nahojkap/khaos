@@ -79,6 +79,7 @@ minutes.
     node/ volume/ cred/ trust/ proxy/ controller/ manager/ status/ remote/ sshconfig/
                       one package per command group
     version/          the build's version, set at link time
+    util/             truly generic helpers, domain-free (see Code structure)
   ```
 
 - **Dependencies:** the Docker client and `golang.org/x/sys` (for `flock`). All pinned in
@@ -185,17 +186,22 @@ remote gate: the client shows the gate's reason and fix, not a bare "denied".
   per concern**. For example, `cred/`: `providers.go` (the provider table, value rules),
   `scope.go`, `store.go`, `push.go`, `list.go`, `login.go`, `share.go`, each with its
   `_test.go`. Aim for files under ~400 lines and functions that fit on a screen.
-- **Shared code has a home by what it is, never a `util`/`common` package:**
+- **Shared code has a home by what it is:**
   - types → `model`
   - files and locks → `store`
   - output → `ui`
   - errors → `errs`
   - external processes → `docker`, `ssh`
+  - truly generic helpers → `util`: small, domain-free functions used by several
+    packages, such as a sorted set of strings, comma-list parsing or atomic file
+    replacement primitives. `util` imports nothing from `internal/`, and has its own
+    tests and doc comments. If a helper knows about nodes, hosts or credentials, it
+    belongs to that domain's package instead.
 - **Parse, don't re-validate:** input becomes a `model` type at the edge (`cli`, `gate`),
   and a `model.NodeName` is valid by construction. Validation rules live with their type,
   once.
 - **Dependencies point one way:** `cmd` → `cli` → command groups → (`model`, `store`,
-  `docker`, `ssh`, `ui`, `errs`, `conf`). A command group doesn't import another; what
+  `docker`, `ssh`, `ui`, `errs`, `conf`, `util`). A command group doesn't import another; what
   they share (e.g. "which credentials a node gets", needed by `cred` and `trust`) goes
   into a small package both use, or behind an interface. Checked by `depguard` in lint.
 - **Side effects behind interfaces** (Docker, ssh, the clock, the filesystem root), so a
