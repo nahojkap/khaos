@@ -39,7 +39,9 @@ minutes.
 5. **`khaos-setup.sh` later:** a separate decision after the rest is ported.
 6. **Messages and options may be cleaned up and simplified** during the port. Each change
    updates the tests, docs and help in the same PR, and is listed in its description.
-7. **Registry:** `ghcr.io/nahojkap/…` for now.
+7. **Registry:** `ghcr.io/nahojkap/…` for now. The infrastructure images (`khaos-base`,
+   controller, node manager, proxy, wg) are pinned by digest in each `khaos` release.
+   `khaos-node` is released on its own and chosen by tag (see Versions, releases, images).
 8. **Signing:** checksums and signatures — cosign (keyless, from the release workflow)
    for the images and the binaries, and minisign for `SHA256SUMS`, which the install
    script checks.
@@ -220,23 +222,56 @@ remote gate: the client shows the gate's reason and fix, not a bare "denied".
 
 ### Versions, releases, images
 
-- **One version for everything:** semver tags `vX.Y.Z` on `main`. The binary knows its
-  version (link-time), and each image is labelled `org.opencontainers.image.version`
-  with the same one.
-- **A release** (GitHub Actions, on a tag, from one commit, in one workflow):
-  - the images (`khaos-base`, `khaos-node`, `khaos-controller`, `khaos-nodemgr`,
-    `khaos-proxy`, `khaos-wg`) for amd64 and arm64, pushed to `ghcr.io/nahojkap/` as
+- **Two kinds of images, two release lines:**
+  - **Infrastructure** (`khaos-base`, `khaos-controller`, `khaos-nodemgr`, `khaos-proxy`,
+    `khaos-wg`) is part of khaos itself: the same version as the binary, and pinned by it.
+  - **`khaos-node`** is the workload. It's mostly third-party tools (claude, copilot,
+    codex, gemini, gh, aws) that update every week or two, it's about 2.3 GB, and
+    people build `FROM` it or pass their own `--image` (ADR 0001). Tying it to the
+    khaos version would force a khaos release for every CLI update and a 2.3 GB pull per
+    host per release, and would fight custom images. So it has its own release line and
+    is chosen by tag.
+- **khaos versions:** semver tags `vX.Y.Z` on `main`. The binary knows its version
+  (link-time), and each infrastructure image is labelled
+  `org.opencontainers.image.version` with the same one.
+- **A khaos release** (GitHub Actions, on a `v*` tag, from one commit, in one workflow):
+  - the infrastructure images for amd64 and arm64, pushed to `ghcr.io/nahojkap/` as
     `:X.Y.Z`, and signed with cosign (keyless: the workflow's GitHub identity);
   - then static `khaos` for linux and darwin, amd64 and arm64, with **the images'
     digests built in**;
   - `SHA256SUMS` for the binaries and `install.sh`, signed with minisign
     (`SHA256SUMS.minisig`). The binaries are also signed with cosign
     (`*.sigstore.json`).
-- **`khaos` uses the images of its own version, by digest** (`ghcr.io/nahojkap/khaos-node@sha256:…`)
-  and pulls them if missing. A verified binary therefore only ever runs the images it was
-  released with: no tag can be moved under it, and no image signature check is needed at
-  run time. `NODE_IMAGE` and the others in `khaos.conf` can still override, and `status`
-  then says so.
+- **`khaos` runs the infrastructure images of its own version, by digest**
+  (`ghcr.io/nahojkap/khaos-nodemgr@sha256:…`), and pulls them if missing. A verified
+  binary therefore only ever runs the infrastructure it was released with: no tag can be
+  moved under it, and no image signature check is needed at run time. The overrides in
+  `khaos.conf` (`NODE_MGR_IMAGE`, `CONTROLLER_IMAGE`, …) still work, for development, and
+  `status` then says so.
+- **A `khaos-node` release** (a `node-YYYY.MM.DD` tag, also on a schedule when a pinned
+  CLI has a new version):
+  - It's built `FROM` a released `khaos-base:X.Y.Z` (the entrypoint, sshd and hc live
+    there), for amd64 and arm64, pushed as `khaos-node:YYYY.MM.DD` and `:latest`, and
+    signed with cosign.
+  - Its labels say which `khaos-base` it was built from and the version of each tool in
+    it.
+- **Which node image a node uses:**
+  - `NODE_IMAGE` in `khaos.conf` (default `ghcr.io/nahojkap/khaos-node:latest`), or
+    `node add --image`.
+  - khaos never changes a running node's image. A new image takes effect on `node add`,
+    or on `--replace` (which keeps the node's home and workspace, as today).
+  - `khaos node list` shows each node's image and its date, and `status` says when a
+    newer `khaos-node` is available. Upgrading is `node add NAME --replace`.
+- **A compatibility contract instead of a pinned node image:**
+  - What khaos relies on inside a node — the entrypoint's environment and labels, sshd
+    and `/etc/ssh/trust/%u`, `~/.config/khaos/creds.env` and its `profile.d` hook, hc,
+    and `/workspace` — is the **node interface**, versioned as a label on `khaos-base`:
+    `khaos.node-interface=N`. Derived images inherit it.
+  - Each khaos release states the interfaces it supports. `node add` refuses an image
+    without the label or outside that range, saying why and what to rebuild or pull. N
+    changes only on an incompatible change, which the changelog spells out.
+  - The check compares image IDs, not names, so it also closes ADR 0001's gap: an image
+    that is the controller's or the node manager's, by any name, is refused.
 - **Signing keys:**
   - The minisign public key is in the repository (`release/minisign.pub`), in the
     install script, and in the README.
@@ -260,6 +295,8 @@ remote gate: the client shows the gate's reason and fix, not a bare "denied".
     `khaos manager start`.
   - Its tests run in CI against a locally signed fake release: a good one, a bad
     signature, a bad checksum and a missing `minisign`.
+  - It doesn't pull images: infrastructure images are pulled by `khaos` at their pinned
+    digests, and `khaos-node` when a node first needs it.
 - **Matching is checked by version, not by file hashes.**
   - `manager start` and every `manager_run` compare the node manager's `khaos version`
     with their own and refuse a mismatch, with what to run.
@@ -337,7 +374,9 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
    - the release workflow: images to `ghcr.io/nahojkap/`, binaries with the image
      digests built in, cosign and minisign signatures;
    - `install.sh` and its tests;
-   - pulling images by digest.
+   - pulling infrastructure images by digest;
+   - the `khaos-node` release line (tags, schedule, labels) and the
+     `khaos.node-interface` check on `node add`.
 
    This can move earlier, since it doesn't depend on the port.
 10. **Later, a separate decision:** `khaos-setup.sh`.
@@ -364,8 +403,11 @@ Rough size: 6,000–8,000 lines of Go including unit tests, at roughly one step 
   - The manager drops the `docker` CLI once nothing execs it. That's a smaller image and
     less attack surface on the component that holds the Docker socket.
   - `make images`, `docker-bake.hcl` and CI build the binary once, in its own stage.
-- **Hosts and remote clients** install `khaos` with the install script. The images come
-  from `ghcr.io/nahojkap/`, pinned by digest in the binary.
+- **Hosts and remote clients** install `khaos` with the install script. Infrastructure
+  images come from `ghcr.io/nahojkap/`, pinned by digest in the binary. `khaos-node`
+  comes from its own release line, by tag, checked against the node interface.
+- **A new invariant:** a node's image declares a supported `khaos.node-interface`, and is
+  never the controller's or the node manager's image (by image ID).
 - **New commands:** `khaos host add|import|list` (pinned node manager keys) and
   `khaos version`.
 - **Fast tests:** most logic gets unit tests; the sandbox suites stay as the integration
