@@ -47,7 +47,8 @@ minutes.
    script checks.
 9. **Recording a host's key:** both `khaos host add ID` (fingerprint shown to confirm)
    and an import from that host's `khaos status --machine`.
-10. **Install:** an install script that verifies before it installs.
+10. **Install:** one `curl … | sh` line to copy and paste; the script verifies the
+    binary before it installs it.
 
 ## Design
 
@@ -186,7 +187,8 @@ short entry point, and the rest moves to pages, one topic each.
 - **The README** (aim: under ~200 lines):
   - what khaos is, in one paragraph;
   - the high-level diagram (one host, and how hosts connect);
-  - installation (`install.sh`, verifying it, requirements);
+  - installation: the one `curl … | sh` line, requirements, and a link to the manual,
+    verified way;
   - a quick start for one host;
   - links to everything else.
 - **`docs/architecture/`** — how it works:
@@ -339,10 +341,21 @@ short entry point, and the rest moves to pages, one topic each.
   - cosign needs no key: anyone can check an image or binary against the workflow's
     identity (`cosign verify --certificate-identity …`), as the README will show.
 - **The install script** (`install.sh`, a release asset and in the repository):
-  - It is POSIX sh, and is meant to be downloaded and read, then run; `curl | sh` is not
-    the documented way.
-  - It takes `--version vX.Y.Z` (default: the latest release) and `--prefix DIR`
-    (default `/usr/local`).
+  - **Installing is one line to copy and paste**, the documented way, in the README:
+
+    ```sh
+    curl -fsSL https://github.com/nahojkap/khaos/releases/latest/download/install.sh | sh
+    ```
+
+    Options go after `sh -s --`: `--version vX.Y.Z` (default: the latest release) and
+    `--prefix DIR` (default `/usr/local`). The URL is GitHub's stable
+    `releases/latest` link, so the README never needs a version bump.
+  - The script itself isn't verified by that line; the binary it installs is. The
+    README says so in one sentence and links to the manual way (download `install.sh`,
+    check it against the signed `SHA256SUMS`, read it, run it).
+  - It is POSIX sh, wrapped in a function called on its last line, so a download cut
+    short runs nothing. It asks for `sudo` only for the copy into a root-owned
+    prefix, and says so first.
   - It downloads the binary for this OS and architecture, `SHA256SUMS` and
     `SHA256SUMS.minisig`, and checks the signature with the public key it carries.
     Without `minisign` it refuses and says how to get it (`apt install minisign`,
