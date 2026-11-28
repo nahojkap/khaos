@@ -1,6 +1,6 @@
 # ADR 0002: Port khaos-nodes (and the node manager's gate) to Go
 
-- **Status:** Proposed — decisions 1–6 taken (2026-11-28); the questions at the end are open
+- **Status:** Proposed — decisions 1–6 and the standards taken (2026-11-28); the questions at the end are open
 - **Date:** 2026-11-28
 
 ## Context
@@ -61,22 +61,147 @@ minutes.
 - **The gate (`nodemgr-run`) becomes `khaos gate`** (the sshd `ForceCommand` and the
   host's `docker exec` entry). It decides what a caller may run and hands the arguments
   to the same binary's command code in-process: no exec, no shell.
-- **Layout:**
+- **Layout** (see Code structure below for the rules):
 
   ```
-  cmd/khaos/        main: global options, dispatch
-  internal/cli/     argument parsing per command group (no third-party flag library:
-                    the grammar is ours and is tested)
-  internal/gate/    caller, trust, allow/deny rules, secret extraction, audit line
-  internal/conf/    khaos.conf (read-only, the same keys)
-  internal/docker/  a small interface over the Docker client (faked in unit tests)
-  internal/store/   state files and locks: creds, trust, proxy domains, node records
-  internal/{node,volume,cred,trust,proxy,controller,manager,status,remote,sshconfig}/
-  internal/version/ the build's version, set at link time
+  cmd/khaos/          main only: build the command table, run it, map errors to exit codes
+  internal/
+    cli/              the command table, argument parsing, help rendering
+    errs/             the error type (what failed, why, how to fix it), exit codes
+    ui/               all output: log, warn, tables, prompts (hidden input), --json
+    model/            shared types, validated when parsed: HostID, NodeName, Tag,
+                      Provider, Scope, NodeGlob, Labels, …
+    conf/             khaos.conf (read-only, the same keys)
+    store/            state files: atomic writes, flock, permission checks
+    docker/           a small interface over the Engine client; dockertest/ fakes it
+    ssh/              runs the system ssh, classifies its failures (Error messages)
+    gate/             the node manager's gate: caller, trust, allow/deny, secrets, audit
+    node/ volume/ cred/ trust/ proxy/ controller/ manager/ status/ remote/ sshconfig/
+                      one package per command group
+    version/          the build's version, set at link time
   ```
 
 - **Dependencies:** the Docker client and `golang.org/x/sys` (for `flock`). All pinned in
   `go.sum`, updated on purpose, nothing else without a reason in the PR.
+
+## Standards
+
+### Error messages
+
+Every error the user sees says **what failed**, **why** (in their terms, not the
+library's), and **what to do**. The raw cause is kept for `--debug`, not shown first.
+
+```
+khaos: can't reach the node manager of host 2 (nodemgr@10.21.2.4)
+  why: it refused your SSH key (Permission denied, publickey)
+  fix: you're running under sudo, which drops your SSH agent — run without sudo
+       (-H needs no root), or give the key: khaos -H 2 -i ~/.ssh/id_ed25519 …
+```
+
+- **One error type** (`errs.Error`: `What`, `Why`, `Fix []string`, `Cause error`,
+  `Exit int`). Lower-level code returns wrapped causes. The command layer turns them into
+  an `errs.Error` where it knows the context: which host, node or file. Nothing calls
+  `os.Exit` but `main`.
+- **Exit codes:** 0 ok, 1 failed, 2 usage error (bad option or argument), 3 partly
+  done (e.g. `cred push` with a stopped node: the store changed, a node didn't).
+- **Style:** lower case, no trailing period, names the object (`node 'web'`, `host 2`,
+  `$STATE_DIR/creds`). A fix is a command to run whenever there is one. No stack traces,
+  no Go type names, no "error: error: …" chains.
+- **Secrets are never in an error** (or its cause): values are redacted before wrapping,
+  and a unit test feeds each secret-carrying path a marker value and checks no message
+  contains it.
+- **`--debug` (or `KHAOS_DEBUG=1`)** adds the cause chain and the external command's own
+  output (ssh, docker), still redacted.
+
+**ssh failures are classified, not passed through.** `internal/ssh` runs `ssh` with its
+stderr captured, tells ssh's own failures (exit 255) from the remote command's exit
+status, and maps them:
+
+| ssh says | why, for the user | fix suggested |
+|---|---|---|
+| `Permission denied (publickey…)` | the node manager doesn't accept the key offered (none offered, wrong `-i`, or sudo dropped the agent) | which keys were tried (`ssh -v` summary); run without sudo, `-i KEY`, or add the key on that host: `khaos manager start --key-file …` |
+| `Host key verification failed`, `REMOTE HOST IDENTIFICATION HAS CHANGED` | the node manager's host key isn't the pinned one: a new manager, a new host, or someone in between | compare fingerprints (shown); if the host was set up again: `khaos host add ID --replace` |
+| no pinned key for that host | khaos doesn't know this node manager yet | `khaos host add ID` |
+| `Could not resolve hostname` | the name doesn't resolve here (not through a controller, not on the tailnet) | run from a host or its `ctl`, or `--via ADDR` |
+| `Connection timed out`, `No route to host` | the host is unreachable: the tunnel, the tailnet or the host is down | `khaos status` on this host (WireGuard, Tailscale) |
+| `Connection refused` | nothing listens there: the node manager isn't running | on that host: `khaos manager start` |
+| `channel 0: open failed`, `stdio forwarding failed` (`-J`) | the jump host can't reach the node manager | the jump host and its route (`-J` / `KHAOS_JUMP`) |
+| anything else | the last ssh line, as is | `--debug` for the whole output |
+
+The same goes for Docker (socket permission → root or the docker group; daemon down;
+image missing → the version to pull or `make images`). It also goes for refusals from a
+remote gate: the client shows the gate's reason and fix, not a bare "denied".
+
+### Command-line help
+
+- **One source:** each command is declared once in the command table (`internal/cli`):
+  name, arguments, a one-line summary, options with a one-line description each, and at
+  most three examples. Usage lines, `khaos CMD --help`, the README's command reference
+  (generated, checked in CI) and shell completion all come from it, so they can't drift.
+- **The same layout for every command:**
+
+  ```
+  Usage: khaos cred set PROVIDER [--value-file FILE|-] [--tag T] [--nodes LIST]
+
+  Store a credential on this host and give it to the nodes in its scope.
+
+  Options:
+    --value-file FILE|-   read the value from FILE or stdin (default: asked, hidden)
+    --tag T               only nodes with tag T
+    --nodes LIST          only these nodes: names or globs, comma-separated (web,dev-*)
+
+  Examples:
+    khaos cred set github --nodes 'web*'
+    khaos -H 2,3 cred set claude
+
+  More: khaos help creds
+  ```
+
+- **Less text:** a command's help says what it does and how to call it. Concepts (scopes,
+  trust groups, mounts, the proxy) go into short topics, `khaos help TOPIC`, and the
+  README, not into every command. Lines ≤ 80 columns. The same option means the same
+  thing and has the same description everywhere (`--tag`, `--nodes`, `-H`).
+- **Usage errors** show the one usage line and the problem, not the whole help:
+  `khaos: cred set: unknown option '--applies-to'` plus `usage: khaos cred set PROVIDER …`.
+- **Tests:** every command has a summary, every option a description; no line over 80;
+  option descriptions are identical across commands; the README reference is current.
+
+### Code documentation
+
+- **Every package has a `doc.go`:** what it's for, what it must never do (its
+  invariants), and how it relates to the others.
+- **Every exported identifier has a doc comment** (lint-enforced), and so does any
+  unexported function whose purpose isn't obvious from its name and signature.
+- **Comments say why** (constraints, invariants, the attack they prevent), not what the
+  next line does. Where code enforces a CLAUDE.md invariant, a comment names it (e.g.
+  `// Invariant: secrets never in an argv.`), so a reviewer can find every enforcement
+  point with grep.
+- **`go doc ./internal/…`** reads as the developer reference. `docs/specs` stays the
+  user-facing behaviour.
+
+### Code structure
+
+- **A package per command group** (`cred`, `trust`, `node`, …), and inside it **a file
+  per concern**. For example, `cred/`: `providers.go` (the provider table, value rules),
+  `scope.go`, `store.go`, `push.go`, `list.go`, `login.go`, `share.go`, each with its
+  `_test.go`. Aim for files under ~400 lines and functions that fit on a screen.
+- **Shared code has a home by what it is, never a `util`/`common` package:**
+  - types → `model`
+  - files and locks → `store`
+  - output → `ui`
+  - errors → `errs`
+  - external processes → `docker`, `ssh`
+- **Parse, don't re-validate:** input becomes a `model` type at the edge (`cli`, `gate`),
+  and a `model.NodeName` is valid by construction. Validation rules live with their type,
+  once.
+- **Dependencies point one way:** `cmd` → `cli` → command groups → (`model`, `store`,
+  `docker`, `ssh`, `ui`, `errs`, `conf`). A command group doesn't import another; what
+  they share (e.g. "which credentials a node gets", needed by `cred` and `trust`) goes
+  into a small package both use, or behind an interface. Checked by `depguard` in lint.
+- **Side effects behind interfaces** (Docker, ssh, the clock, the filesystem root), so a
+  command's logic is unit-tested with fakes and no sandbox.
+- **Lint:** a pinned `golangci-lint` with `gofumpt`, `govet`, `staticcheck`, `errcheck`,
+  `revive` (`exported`: doc comments), `gosec` and `depguard`, all in `make lint`.
 - **Node-side snippets** (`CRED_WRITE`, `CODEX_LOGIN`, …) stay as constant `sh -c`
   strings run inside nodes. Values only on stdin, never interpolated, as today.
 
@@ -134,12 +259,15 @@ minutes.
 
 Each step is its own PR and passes `make lint`, `make test` and `make demo`:
 
-0. **Skeleton.**
-   - Go module, `make bin` (a docker build), `go vet` and a pinned `staticcheck` in
-     `make lint`, and `go test ./...` in CI.
+0. **Skeleton and foundations.**
+   - Go module, `make bin` (a docker build), the pinned `golangci-lint` in `make lint`,
+     and `go test ./...` in CI.
+   - The foundations every later step uses: `errs`, `ui`, `model`, the command table
+     and help renderer in `cli`, `store`, `docker`, `ssh` (with the failure
+     classification), and `version`.
    - The binary goes into the node manager and controller images, falling back to the
      script for everything.
-   - `khaos version`, and image labels.
+   - `khaos version`, `khaos help`, and image labels.
 1. **The gate:** `nodemgr-run` (216 lines) → `khaos gate`, with table-driven unit tests
    for every allow/deny rule and the secret handling. It's the smallest piece and the
    most security-critical, so it proves the approach.
@@ -173,6 +301,8 @@ Rough size: 6,000–8,000 lines of Go including unit tests, at roughly one step 
   by a shell" becomes: `exec` with an argv only, no `sh -c` except the constant node-side
   snippets. "Scripts are `set -euo pipefail`" becomes: no ignored errors (lint-enforced).
   A new one: a client and a node manager match by version. The rest are unchanged.
+  "Working here" gains the Standards above in short form: errors with a fix, help from
+  the command table, doc comments, a package per group and a file per concern.
 - **Images:**
   - Node manager and controller images get the static binary.
   - The manager drops the `docker` CLI once nothing execs it. That's a smaller image and
