@@ -59,6 +59,15 @@ the script. `/etc` is meant for configuration, not state.
   - The `MOUNT_ROOTS` check and the image checks use the Docker API (no file access).
 - **`khaos-setup.sh` still needs root** (iptables, WireGuard, systemd), with `sudo`, until
   it's ported. It reads the same config.
+  - So `khaos`, without root, can't run `khaos-setup.sh apply` itself. Today it does
+    that from `proxy start` and `controller start` when the firewall rules need to
+    change (ADR 0002, step 8).
+  - Instead, `khaos` updates `khaos.conf` through the node manager (the conf becomes
+    writable there, or the host side writes only the user's own config), and then tells
+    you to run `sudo khaos-setup.sh apply`, with the reason.
+  - Alternatively it runs that one command through `sudo` itself, if allowed by a
+    sudoers rule that names only `khaos-setup.sh apply`. Which of the two is an open
+    question.
 
 ### The state directory and the config file
 
@@ -121,3 +130,5 @@ the script. `/etc` is meant for configuration, not state.
    caller (proposed, the one exception), or `cred share` stays the single command that
    needs `sudo` and reads the store itself?
 2. **Default state location:** `/var/lib/khaos` (proposed), or something else?
+3. **Firewall changes without root:** `khaos` asks you to run `sudo khaos-setup.sh apply`
+   (proposed), or runs it through a narrow sudoers rule?

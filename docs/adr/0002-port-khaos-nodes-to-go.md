@@ -362,6 +362,12 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
 5. **`proxy`** (domains, state merge and sync; `nodemgr-sync` → `khaos sync`).
 6. **`node add|remove|keys|info|list|status`** (the biggest piece: mounts, labels, keys,
    the `--replace` rules).
+   - **DNS:** after a node change, the node manager runs `khaos-setup.sh hosts` to
+     rewrite CoreDNS's records (`local.hosts`) from the running containers
+     (`refresh_dns`). The Go code keeps calling it until step 10, rather than porting
+     the generator: `up` and `dns-watch` in `khaos-setup.sh` also write that file, and
+     two writers would have to stay byte-identical. So the node manager image keeps
+     `khaos-setup.sh`.
 7. **`controller`, `manager`, `status`** (host side). The version checks replace
    `mgr_script_current`.
    - Bigger than it looks: `controller start` covers Tailscale gateway mode, published
@@ -375,10 +381,27 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
    `khaos-nodes.sh` are then deleted, and the docs say `khaos`.
    - `khaos-setup.sh` stays bash (step 10), so the handoffs between it and `khaos` must
      keep working:
-     - `khaos` runs `khaos-setup.sh apply` when the controller's settings need new
-       rules;
-     - both read the same `khaos.conf`, with the same keys and meanings;
-     - the node manager image still carries `khaos-setup.sh` if anything in it runs it.
+     - **`khaos-setup.sh apply`, on the host** (`conf_apply`), only when the firewall
+       rules need to change:
+       - `proxy start`, when `khaos.conf` doesn't yet let khaos and the controllers
+         reach the proxy: `khaos` appends `KHAOS_TO_EDGE` / `CTRL_TO_EDGE +=
+         tcp:IP:3128`, sets `NODE_PROXY`, then applies;
+       - `controller start`, when `CONTROLLER_INTERNET` or `CONTROLLER_TS_PORT` changed
+         since the last apply (`$STATE_DIR/controller.rules`).
+
+       `apply` writes the sync keys, brings WireGuard up or down, reloads iptables, and
+       starts DNS. It runs on the host because the node manager can't: `khaos.conf` is
+       read-only there, and iptables would only touch the container's own network
+       namespace.
+     - **`khaos-setup.sh hosts`, in the node manager,** after node changes (step 6).
+     - **`khaos` edits `khaos.conf`, which `khaos-setup.sh` sources as root.** The rules
+       are the same as today: only checked values; written in place, since the node
+       manager has the file bind-mounted and a new file would leave it reading the old
+       one; and a unit test that the result still parses in bash (`bash -n`, then
+       sourcing it in a clean shell).
+     - **Both read the same `khaos.conf`,** with the same keys and meanings. `internal/conf`
+       has a test that runs bash to source a sample conf and compares the values with
+       what Go parsed.
 
      These are listed in the step's PR and covered by `make test` and `make demo`.
 9. **Releases,** in two parts with different prerequisites:
