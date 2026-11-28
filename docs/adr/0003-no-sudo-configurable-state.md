@@ -1,6 +1,6 @@
 # ADR 0003: No sudo for `khaos`; a user-chosen state directory and config
 
-- **Status:** Proposed — for discussion
+- **Status:** Proposed — after the Go port (decided 2026-11-28); questions 1–2 open
 - **Date:** 2026-11-28
 - **Depends on:** [ADR 0002](0002-port-khaos-nodes-to-go.md) (the Go port), steps 7 and 8;
   this is step 10 of its plan
@@ -28,6 +28,8 @@ the Docker socket. The few things it does do on the host itself:
 the script. `/etc` is meant for configuration, not state.
 
 ## Decision (proposed)
+
+**When:** after the Go port (ADR 0002, steps 0–8), not earlier in bash.
 
 ### No sudo
 
@@ -119,5 +121,3 @@ the script. `/etc` is meant for configuration, not state.
    caller (proposed, the one exception), or `cred share` stays the single command that
    needs `sudo` and reads the store itself?
 2. **Default state location:** `/var/lib/khaos` (proposed), or something else?
-3. **When:** after the Go port as planned (needs the manager and client steps), or the
-   sudo drop earlier, in bash?
