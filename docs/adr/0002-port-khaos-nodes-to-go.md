@@ -196,6 +196,8 @@ short entry point, and the rest moves to pages, one topic each.
   - the edge proxy;
   - the node manager and its gate;
   - the controller;
+  - state on the host: what lives in `$STATE_DIR` (nodes, volumes, credentials, trust,
+    proxy) and who writes it;
   - the security model (the invariants, for users).
 - **`docs/guides/`** — advanced setups, task first:
   - several hosts (WireGuard, adding a host, pinning host keys);
@@ -203,7 +205,9 @@ short entry point, and the rest moves to pages, one topic each.
   - coding agents and credentials;
   - GitHub CLI and AWS CLI;
   - trust groups;
-  - shared data (volumes, tmpfs, host folders);
+  - volumes: managed volumes (create, owner and mode, list, remove), a workspace
+    several nodes share, and what `--purge` and `--replace` do to them;
+  - other mounts: tmpfs and host folders (`MOUNT_ROOTS`);
   - allowing domains, and how the list is synced;
   - custom node images (ADR 0001).
 - **`docs/reference/`:**
