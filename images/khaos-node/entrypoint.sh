@@ -67,7 +67,7 @@ if [[ -d /workspace && -d $home && ! -e $home/workspace && ! -L $home/workspace 
 fi
 
 # herdr-core (hc): its new terminals are login shells, like an SSH session (/workspace,
-# the proxy, the agent credentials), wherever its server was started ('ssh node hc
+# the proxy, the credentials), wherever its server was started ('ssh node hc
 # connect' runs in ~, in a non-login shell). Without KHAOS_IN_WORKSPACE, which the
 # server inherits from an SSH session that started it. Written once, as the login user
 # (the home is theirs, links included): a config.toml already there is left alone.
@@ -116,7 +116,7 @@ fi
 } >/etc/profile.d/container-env.sh || true
 
 # herdr-core (hc): its server runs from the start, as the login user, in /workspace, with
-# a login shell's environment (the proxy, the agent credentials the node has now), so
+# a login shell's environment (the proxy, the credentials the node has now), so
 # 'hc connect' over SSH (herdr-app, another machine's 'hc machine add') attaches to it
 # instead of starting one that ends with that connection (no systemd here). It detaches;
 # tini adopts it. A failure doesn't stop the node: 'hc' then starts one as before.

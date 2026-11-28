@@ -4,7 +4,7 @@
 #
 # Usage:  khaos-nodes.sh [-H ID[,ID...]] [-i FILE] [-J JUMP] [--via ADDR] <command> NAME [options]
 #         khaos-nodes.sh COMMAND           (alone, or COMMAND --help) the help for COMMAND:
-#                                          node, volume, agent, trust-group, controller,
+#                                          node, volume, cred, trust-group, controller,
 #                                          manager, proxy
 #
 # Which host handles it — always through a node manager, never directly:
@@ -60,39 +60,40 @@
 #   volume remove V                  delete it and its data; refused while any node,
 #                                    running or stopped, uses it
 #
-# Agent credentials — long-lived tokens and API keys for the coding agents, stored per
-# host (root-only, $STATE_DIR/agents) and copied into khaos nodes as
-# ~/.config/khaos/agents.env, read by login shells. PROVIDER: claude
+# Credentials — long-lived tokens and API keys for the coding agents and gh, stored
+# per host (root-only, $STATE_DIR/creds) and copied into khaos nodes as
+# ~/.config/khaos/creds.env, read by login shells. PROVIDER: claude
 # ('claude setup-token' token or API key), copilot (fine-grained GitHub token), codex
-# (OpenAI API key), gemini (Gemini API key). -H ID[,ID...] works for all of these:
-#   agent set PROVIDER [--value-file FILE|-] [--tag T] [--applies-to REGEX]
+# (OpenAI API key), gemini (Gemini API key), github (GitHub token for gh and git). -H ID[,ID...] works for all of these:
+#   cred set PROVIDER [--value-file FILE|-] [--tag T] [--nodes LIST]
 #                                    store it (asked for, hidden, unless --value-file; -:
-#                                    stdin) and give it to the nodes. --tag / --applies-to
-#                                    (a full match of the node name; both: both must match)
-#                                    limit which nodes get it, until it's set again
-#   agent remove PROVIDER            delete it, from the store and from every node
-#   agent list                       what's stored (fingerprints, never values), for which
+#                                    stdin) and give it to the nodes. --tag / --nodes
+#                                    (node names or globs, comma-separated: web,dev-*;
+#                                    both: both must match) limit which nodes get it,
+#                                    until it's set again
+#   cred remove PROVIDER             delete it, from the store and from every node
+#   cred list                        what's stored (fingerprints, never values), for which
 #                                    nodes, and what each node has
-#   agent push [--tag T] [--applies-to REGEX]
+#   cred push [--tag T] [--nodes LIST]
 #                                    give the nodes what they should have now
-#   agent clear [--tag T] [--applies-to REGEX]
-#                                    delete the file from those nodes ('agent push' brings
-#                                    it back; --agents none keeps it away)
+#   cred clear [--tag T] [--nodes LIST]
+#                                    delete the file from those nodes ('cred push' brings
+#                                    it back; --creds none keeps it away)
 # On the host itself only (sending to other hosts takes your SSH access to their node
 # managers, as -H does):
-#   agent login claude [--to ID[,ID]] [--tag T] [--applies-to REGEX]
+#   cred login claude [--to ID[,ID]] [--tag T] [--nodes LIST]
 #                                    sign in with 'claude setup-token' in a throwaway
 #                                    container (khaos-node, through the proxy: allow
 #                                    claude.ai platform.claude.com api.anthropic.com), paste
-#                                    the token it shows; stored as 'agent set claude', also
+#                                    the token it shows; stored as 'cred set claude', also
 #                                    on the --to hosts
-#   agent share PROVIDER --to ID[,ID] [--tag T] [--applies-to REGEX]
+#   cred share PROVIDER --to ID[,ID] [--tag T] [--nodes LIST]
 #                                    send this host's stored value to other hosts
 #
 # Trust groups — khaos nodes that may drive each other's hc terminals (hc machine add,
 # hc run --on) over SSH. Off by default; 'node add --trust-group G'
 # joins. Members reach every other member, a lead (G:lead) reaches the members and is
-# reached by nobody. A group is one trust domain: its members must get the same agent
+# reached by nobody. A group is one trust domain: its members must get the same
 # credentials (a lead at least theirs) — refused otherwise. -H ID works:
 #   trust-group list [G]             members (also from other hosts), trust-key
 #                                    fingerprints, and whether their files are current
@@ -177,9 +178,9 @@
 #   --replace          recreate an existing node, e.g. after an image update; keeps its
 #                      host key, home and /workspace, and its keys unless new ones are given
 #   --tag a,b          tags for the node (repeatable; at most 16; lowercase letters, digits,
-#                      '-'), for picking nodes: 'agent push --tag a'. Kept on --replace
+#                      '-'), for picking nodes: 'cred push --tag a'. Kept on --replace
 #                      unless given, or cleared with --no-tags (only with --replace)
-#   --agents LIST      the agent credentials it gets: all (default), none, or providers,
+#   --creds LIST       the credentials it gets: all (default), none, or providers,
 #                      e.g. claude,codex. Kept on --replace unless given
 #   --trust-group G    join trust group G (G:lead: as its lead); kept on --replace unless
 #                      given, or left with --no-trust-group (only with --replace)
@@ -278,7 +279,7 @@ PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generate
 STATE_FILE=$PROXY_DIR/domains.state       # global list, synced between hosts
 LOCAL_FILE=$PROXY_DIR/local-domains       # this host only
 VOL_DIR=$STATE_DIR/volumes                # managed volumes: VOL_DIR/<V>/data
-AGENT_DIR=$STATE_DIR/agents               # agent credentials
+CRED_DIR=$STATE_DIR/creds               # credentials
 [[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
 
 # Who called the node manager: 'host' (the host's own khaos-nodes.sh, via docker exec) or
@@ -740,25 +741,25 @@ mount_plan() {
   return 0
 }
 
-# ----------------------------------------------------------- agent credentials --
-# docs/specs/agent-credentials.md. A store per host, in the manager:
-# $AGENT_DIR/<provider> ("VAR=value"), <provider>.meta (set=, by=, and its scope: tag=,
-# re= — which nodes get it), and what each node was given, $AGENT_DIR/nodes/<node>
+# ----------------------------------------------------------- credentials --
+# docs/specs/credentials.md. A store per host, in the manager:
+# $CRED_DIR/<provider> ("VAR=value"), <provider>.meta (set=, by=, and its scope: tag=,
+# nodes= — which nodes get it), and what each node was given, $CRED_DIR/nodes/<node>
 # ("provider fingerprint" lines). A node gets a provider when it's stored, the node's
-# khaos.agents label wants it, and the node is in its scope.
+# khaos.creds label wants it, and the node is in its scope.
 # Long-lived credentials only (tokens, API keys): nothing in a node refreshes them, so
 # copies on many nodes and hosts can't invalidate each other. A node gets them as
-# ~/.config/khaos/agents.env (export lines, sourced by login shells), written with
+# ~/.config/khaos/creds.env (export lines, sourced by login shells), written with
 # 'docker exec' as its login user from stdin: a secret is never in any argv or a
-# container's environment. In the manager the value comes in KHAOS_AGENT_VALUE, which
+# container's environment. In the manager the value comes in KHAOS_CRED_VALUE, which
 # nodemgr-run sets (it takes '--value V' off the command line).
 
-AGENT_PROVIDERS=(claude copilot codex gemini)
-AGENT_VALUE_RE='^[A-Za-z0-9._~+/=-]{8,4096}$'
+CRED_PROVIDERS=(claude copilot codex gemini github)
+CRED_VALUE_RE='^[A-Za-z0-9._~+/=-]{8,4096}$'
 # in the node, as its login user: the file from stdin, replaced in one step; or removed
 # shellcheck disable=SC2016 # expanded by the node's sh
-AGENT_WRITE='set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); d=$h/.config/khaos
-mkdir -p "$d"; cat >"$d/.agents.env.new"; mv -f "$d/.agents.env.new" "$d/agents.env"'
+CRED_WRITE='set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); d=$h/.config/khaos
+mkdir -p "$d"; cat >"$d/.creds.env.new"; mv -f "$d/.creds.env.new" "$d/creds.env"'
 # Codex takes an API key only from its own login (~/.codex/auth.json), not from the
 # environment: 'codex login --with-api-key' (the key on stdin) when a node gets it,
 # 'codex logout' when it no longer does (only a login khaos made: the node's record says
@@ -766,13 +767,13 @@ mkdir -p "$d"; cat >"$d/.agents.env.new"; mv -f "$d/.agents.env.new" "$d/agents.
 CODEX_LOGIN='command -v codex >/dev/null 2>&1 || exit 0; umask 077; codex login --with-api-key >/dev/null 2>&1'
 CODEX_LOGOUT='command -v codex >/dev/null 2>&1 || exit 0; codex logout >/dev/null 2>&1 || true'
 # shellcheck disable=SC2016 # expanded by the node's sh
-AGENT_CLEAR='h=$(getent passwd "$(id -u)" | cut -d: -f6); rm -f "$h/.config/khaos/agents.env"'
+CRED_CLEAR='h=$(getent passwd "$(id -u)" | cut -d: -f6); rm -f "$h/.config/khaos/creds.env"'
 
 valid_provider() {
-  [[ " ${AGENT_PROVIDERS[*]} " == *" ${1:-} "* && -n ${1:-} ]] \
-    || die "unknown provider '${1:-}' — one of: ${AGENT_PROVIDERS[*]}"
+  [[ " ${CRED_PROVIDERS[*]} " == *" ${1:-} "* && -n ${1:-} ]] \
+    || die "unknown provider '${1:-}' — one of: ${CRED_PROVIDERS[*]}"
 }
-agent_var() {   # agent_var PROVIDER VALUE -> the environment variable it goes into
+cred_var() {   # cred_var PROVIDER VALUE -> the environment variable it goes into
   case $1 in
     claude)
       case $2 in
@@ -787,28 +788,34 @@ agent_var() {   # agent_var PROVIDER VALUE -> the environment variable it goes i
       [[ $2 =~ ^[A-Za-z0-9_-]+$ ]] || die "codex: an OpenAI API key has only letters, digits, - and _"
       echo OPENAI_API_KEY ;;
     gemini) echo GEMINI_API_KEY ;;
+    github)
+      # long-lived only: ghu_/ghs_ (apps' tokens) expire within hours, ghr_ refreshes them
+      case $2 in
+        github_pat_*|ghp_*|gho_*) echo GH_TOKEN ;;
+        *) die "github: not a personal access token (github_pat_... or ghp_...) or a 'gh auth token' (gho_...)" ;;
+      esac ;;
   esac
 }
-agent_stored() {   # is anything in the store?
+cred_stored() {   # is anything in the store?
   local p
-  for p in "${AGENT_PROVIDERS[@]}"; do [[ -f $AGENT_DIR/$p ]] && return 0; done
+  for p in "${CRED_PROVIDERS[@]}"; do [[ -f $CRED_DIR/$p ]] && return 0; done
   return 1
 }
 fingerprint() { printf '%s' "$1" | sha256sum | cut -c1-12; }
 
-norm_agents() {   # norm_agents all|none|P[,P...] -> all, none, or the providers sorted
+norm_creds() {   # norm_creds all|none|P[,P...] -> all, none, or the providers sorted
   local p parts pl=()
   case $1 in all|none) echo "$1"; return ;; esac
   IFS=, read -ra parts <<<"$1,"
   for p in "${parts[@]}"; do
-    [[ -n $p && " ${AGENT_PROVIDERS[*]} " == *" $p "* ]] \
-      || die "--agents: all, none, or providers from: $(IFS=,; echo "${AGENT_PROVIDERS[*]}") (got '$1')"
+    [[ -n $p && " ${CRED_PROVIDERS[*]} " == *" $p "* ]] \
+      || die "--creds: all, none, or providers from: $(IFS=,; echo "${CRED_PROVIDERS[*]}") (got '$1')"
     pl+=("$p")
   done
   mapfile -t pl < <(printf '%s\n' "${pl[@]}" | sort -u)
   (IFS=,; echo "${pl[*]}")
 }
-agent_wants() {   # agent_wants LABEL PROVIDER — does a node with khaos.agents=LABEL get it?
+cred_wants() {   # cred_wants LABEL PROVIDER — does a node with khaos.creds=LABEL get it?
   case ${1:-all} in
     all)  return 0 ;;
     none) return 1 ;;
@@ -816,71 +823,88 @@ agent_wants() {   # agent_wants LABEL PROVIDER — does a node with khaos.agents
   esac
 }
 
-agent_lock() {
-  mkdir -p "$AGENT_DIR/nodes"; chmod 700 "$AGENT_DIR"
-  [[ ! -L $AGENT_DIR && ! -L $AGENT_DIR/nodes ]] || die "$AGENT_DIR: a symlink — not using it"
-  exec 7>"$AGENT_DIR/.lock"; flock 7
+cred_lock() {
+  mkdir -p "$CRED_DIR/nodes"; chmod 700 "$CRED_DIR"
+  [[ ! -L $CRED_DIR && ! -L $CRED_DIR/nodes ]] || die "$CRED_DIR: a symlink — not using it"
+  exec 7>"$CRED_DIR/.lock"; flock 7
 }
 
-# Which nodes: --tag T (nodes with that tag) and --applies-to REGEX (a full match of the
-# node name); both given: both must match. On 'agent set' it's the provider's scope,
-# kept in the store; on push/clear, the nodes acted on now. Sets SEL_TAG and SEL_RE.
-SEL_TAG="" SEL_RE=""
+# Which nodes: --tag T (nodes with that tag) and --nodes LIST (node names or globs —
+# '*' any characters, '?' one — comma-separated; a node matching any of them); both
+# given: both must match. On 'cred set' it's the provider's scope, kept in the store;
+# on push/clear, the nodes acted on now. Sets SEL_TAG and SEL_NODES.
+SEL_TAG="" SEL_NODES=""
+NODES_MAX=32
 sel_opt() {   # sel_opt OPTION VALUE
   case $1 in
     --tag)
-      [[ -z $SEL_TAG ]] || die "--tag: once (nodes with all of several tags: --applies-to)"
+      [[ -z $SEL_TAG ]] || die "--tag: once"
       valid_tag "$2"; SEL_TAG=$2 ;;
-    --applies-to)
-      [[ -z $SEL_RE ]] || die "--applies-to: once (use | inside the expression)"
-      [[ -n $2 && ${#2} -le 256 && $2 != *$'\n'* ]] || die "--applies-to: a regular expression of 1-256 characters, one line"
-      # [[ =~ ]] returns 2 for a regex that doesn't compile
-      local rc=0
-      # shellcheck disable=SC2319 # that status is the one wanted
-      [[ "" =~ ^($2)$ ]] || rc=$?
-      (( rc != 2 )) || die "--applies-to: not a valid regular expression: '$2'"
-      SEL_RE=$2 ;;
+    --nodes)
+      [[ -z $SEL_NODES ]] || die "--nodes: once (several: --nodes a,b,web-*)"
+      SEL_NODES=$(norm_nodes "$2") || exit 1 ;;
   esac
 }
-in_scope() {   # in_scope NAME TAGS TAG RE — is the node (with TAGS) picked by TAG and RE?
-  if [[ -n $3 && ,$2, != *,"$3",* ]]; then return 1; fi
-  if [[ -n $4 ]] && ! [[ $1 =~ ^($4)$ ]]; then return 1; fi
-  return 0
+norm_nodes() {   # norm_nodes LIST -> its names/globs, checked, duplicates dropped (order kept)
+  local p parts out=() seen=,
+  IFS=, read -ra parts <<<"$1,"
+  (( ${#parts[@]} )) || die "--nodes: node names or globs, comma-separated (got '$1')"
+  for p in "${parts[@]}"; do
+    [[ $p =~ ^[a-z0-9*?-]{1,63}$ ]] \
+      || die "--nodes: node names or globs (lowercase letters, digits, '-', and '*' or '?'), comma-separated (got '$1')"
+    [[ $seen == *,"$p",* ]] || { out+=("$p"); seen+="$p,"; }
+  done
+  (( ${#out[@]} <= NODES_MAX )) || die "--nodes: at most $NODES_MAX names or globs"
+  (IFS=,; echo "${out[*]}")
 }
-agent_nodes() {   # khaos nodes (running or stopped) that the selection picks, one per line
+in_scope() {   # in_scope NAME TAGS TAG NODES — is the node (with TAGS) picked by TAG and NODES?
+  if [[ -n $3 && ,$2, != *,"$3",* ]]; then return 1; fi
+  [[ -n $4 ]] || return 0
+  local g gs; IFS=, read -ra gs <<<"$4"
+  # shellcheck disable=SC2053 # a glob, on purpose
+  for g in "${gs[@]}"; do [[ $1 == $g ]] && return 0; done
+  return 1
+}
+# scope_nodes P -> P's stored --nodes. A scope stored by the --applies-to of before
+# (re=) matches no node — never every node — until P is set again
+SCOPE_STALE='!applies-to'
+scope_nodes() {
+  if [[ -n $(meta_get "$1" re) ]]; then echo "$SCOPE_STALE"; else meta_get "$1" nodes; fi
+}
+cred_nodes() {   # khaos nodes (running or stopped) that the selection picks, one per line
   local n tags
   while IFS='|' read -r n tags; do
     [[ -n $n ]] || continue
-    if in_scope "$n" "$tags" "$SEL_TAG" "$SEL_RE"; then echo "$n"; fi
+    if in_scope "$n" "$tags" "$SEL_TAG" "$SEL_NODES"; then echo "$n"; fi
   done < <(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}|{{.Label "khaos.tags"}}' | sort)
 }
-meta_get() { sed -n "s/^$2=//p" "$AGENT_DIR/$1.meta" 2>/dev/null || true; }   # meta_get PROVIDER KEY
+meta_get() { sed -n "s/^$2=//p" "$CRED_DIR/$1.meta" 2>/dev/null || true; }   # meta_get PROVIDER KEY
 
-# agent_push_node NAME — give a running khaos node the stored credentials it gets (its
-# khaos.agents label, each provider's scope); with none, its file is removed. Prints one
+# cred_push_node NAME — give a running khaos node the stored credentials it gets (its
+# khaos.creds label, each provider's scope); with none, its file is removed. Prints one
 # line; fails if the node is stopped or 'docker exec' fails. The caller holds the lock.
-had_codex() { awk '$1 == "codex" {f=1} END {exit !f}' "$AGENT_DIR/nodes/$1" 2>/dev/null; }
-agent_push_node() {
+had_codex() { awk '$1 == "codex" {f=1} END {exit !f}' "$CRED_DIR/nodes/$1" 2>/dev/null; }
+cred_push_node() {
   local name=$1 user want tags p var val fp content="" got=() rec="" codex=""
   if [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) != true ]]; then
     echo "  $name: not running — skipped"; return 1
   fi
-  user=$(label "$name" khaos.ssh-user); want=$(label "$name" khaos.agents); tags=$(label "$name" khaos.tags)
-  for p in "${AGENT_PROVIDERS[@]}"; do
-    agent_wants "$want" "$p" && [[ -f $AGENT_DIR/$p ]] || continue
-    in_scope "$name" "$tags" "$(meta_get "$p" tag)" "$(meta_get "$p" re)" || continue
-    IFS='=' read -r var val <"$AGENT_DIR/$p"
+  user=$(label "$name" khaos.ssh-user); want=$(label "$name" khaos.creds); tags=$(label "$name" khaos.tags)
+  for p in "${CRED_PROVIDERS[@]}"; do
+    cred_wants "$want" "$p" && [[ -f $CRED_DIR/$p ]] || continue
+    in_scope "$name" "$tags" "$(meta_get "$p" tag)" "$(scope_nodes "$p")" || continue
+    IFS='=' read -r var val <"$CRED_DIR/$p"
     content+="export $var='$val'"$'\n'
     fp=$(fingerprint "$val"); got+=("$p"); rec+="$p $fp"$'\n'
     [[ $p != codex ]] || codex=$val
   done
   if (( ${#got[@]} )); then
-    printf '# khaos: agent credentials, written by the node manager (agent push) — changes here are overwritten\n%s' "$content" \
-      | docker exec -i -u "$user" -w / "$name" sh -c "$AGENT_WRITE" \
-      || { echo "  $name: failed to write ~/.config/khaos/agents.env"; return 1; }
+    printf '# khaos: credentials, written by the node manager (cred push) — changes here are overwritten\n%s' "$content" \
+      | docker exec -i -u "$user" -w / "$name" sh -c "$CRED_WRITE" \
+      || { echo "  $name: failed to write ~/.config/khaos/creds.env"; return 1; }
   else
-    docker exec -u "$user" -w / "$name" sh -c "$AGENT_CLEAR" \
-      || { echo "  $name: failed to remove ~/.config/khaos/agents.env"; return 1; }
+    docker exec -u "$user" -w / "$name" sh -c "$CRED_CLEAR" \
+      || { echo "  $name: failed to remove ~/.config/khaos/creds.env"; return 1; }
   fi
   if [[ -n $codex ]]; then
     printf '%s\n' "$codex" | docker exec -i -u "$user" -w / "$name" sh -c "$CODEX_LOGIN" \
@@ -889,98 +913,99 @@ agent_push_node() {
     docker exec -u "$user" -w / "$name" sh -c "$CODEX_LOGOUT" || true
   fi
   if (( ${#got[@]} )); then
-    printf '%s' "$rec" >"$AGENT_DIR/nodes/$name"
+    printf '%s' "$rec" >"$CRED_DIR/nodes/$name"
     echo "  $name: ${got[*]}"
   else
-    rm -f "$AGENT_DIR/nodes/$name"
-    if [[ $want == none ]]; then echo "  $name: none (--agents none)"; else echo "  $name: none"; fi
+    rm -f "$CRED_DIR/nodes/$name"
+    if [[ $want == none ]]; then echo "  $name: none (--creds none)"; else echo "  $name: none"; fi
   fi
 }
-agent_push() {   # agent_push — every node the selection picks; fails if any failed
+cred_push() {   # cred_push — every node the selection picks; fails if any failed
   local n rc=0 any=0
   while IFS= read -r n; do
     [[ -n $n ]] || continue
     any=1
-    agent_push_node "$n" || rc=1
-  done < <(agent_nodes)
-  (( any )) || echo "  (no khaos nodes${SEL_TAG:+ tagged $SEL_TAG}${SEL_RE:+ matching \"$SEL_RE\"})"
+    cred_push_node "$n" || rc=1
+  done < <(cred_nodes)
+  (( any )) || echo "  (no khaos nodes${SEL_TAG:+ tagged $SEL_TAG}${SEL_NODES:+ named $SEL_NODES})"
   return "$rc"
 }
 
-agent_set() {
-  local p=${1:-} value=${KHAOS_AGENT_VALUE:-} var; valid_provider "$p"; shift
+cred_set() {
+  local p=${1:-} value=${KHAOS_CRED_VALUE:-} var; valid_provider "$p"; shift
   while (( $# )); do
     case $1 in
-      --tag|--applies-to) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
+      --tag|--nodes) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
       --value) die "--value is read by the node manager's gate (nodemgr-run) — run this through khaos-nodes.sh" ;;
       *) die "unknown option '$1'" ;;
     esac
   done
   [[ -n $value ]] || die "no value — give it at the prompt, or with --value-file FILE (- for stdin)"
-  [[ $value =~ $AGENT_VALUE_RE ]] || die "$p: that doesn't look like a token or key (8-4096 of A-Z a-z 0-9 . _ ~ + / = -)"
-  var=$(agent_var "$p" "$value") || exit 1
-  trust_lock; agent_lock   # this order everywhere: node add holds the first, then takes the second
-  printf '%s=%s\n' "$var" "$value" >"$AGENT_DIR/.$p.new"; chmod 600 "$AGENT_DIR/.$p.new"
-  printf 'set=%s\nby=%s\ntag=%s\nre=%s\n' "$(date -Is)" "${KHAOS_CLIENT:-?}" "$SEL_TAG" "$SEL_RE" >"$AGENT_DIR/.$p.meta.new"
+  [[ $value =~ $CRED_VALUE_RE ]] || die "$p: that doesn't look like a token or key (8-4096 of A-Z a-z 0-9 . _ ~ + / = -)"
+  var=$(cred_var "$p" "$value") || exit 1
+  trust_lock; cred_lock   # this order everywhere: node add holds the first, then takes the second
+  printf '%s=%s\n' "$var" "$value" >"$CRED_DIR/.$p.new"; chmod 600 "$CRED_DIR/.$p.new"
+  printf 'set=%s\nby=%s\ntag=%s\nnodes=%s\n' "$(date -Is)" "${KHAOS_CLIENT:-?}" "$SEL_TAG" "$SEL_NODES" >"$CRED_DIR/.$p.meta.new"
   # kept until the trust groups are checked with the new value and scope
   local f; for f in "$p" "$p.meta"; do
-    if [[ -f $AGENT_DIR/$f ]]; then cp -p "$AGENT_DIR/$f" "$AGENT_DIR/.$f.old"; else rm -f "$AGENT_DIR/.$f.old"; fi
+    if [[ -f $CRED_DIR/$f ]]; then cp -p "$CRED_DIR/$f" "$CRED_DIR/.$f.old"; else rm -f "$CRED_DIR/.$f.old"; fi
   done
-  mv -f "$AGENT_DIR/.$p.new" "$AGENT_DIR/$p"
-  mv -f "$AGENT_DIR/.$p.meta.new" "$AGENT_DIR/$p.meta"
+  mv -f "$CRED_DIR/.$p.new" "$CRED_DIR/$p"
+  mv -f "$CRED_DIR/.$p.meta.new" "$CRED_DIR/$p.meta"
   if ! trust_check_all; then
     for f in "$p" "$p.meta"; do
-      if [[ -f $AGENT_DIR/.$f.old ]]; then mv -f "$AGENT_DIR/.$f.old" "$AGENT_DIR/$f"; else rm -f "$AGENT_DIR/$f"; fi
+      if [[ -f $CRED_DIR/.$f.old ]]; then mv -f "$CRED_DIR/.$f.old" "$CRED_DIR/$f"; else rm -f "$CRED_DIR/$f"; fi
     done
-    die "$p not stored: with $(scope_text "$SEL_TAG" "$SEL_RE") it would give members of a trust group different agent credentials"
+    die "$p not stored: with $(scope_text "$SEL_TAG" "$SEL_NODES") it would give members of a trust group different credentials"
   fi
-  rm -f "$AGENT_DIR/.$p.old" "$AGENT_DIR/.$p.meta.old"
-  log "$p stored on host $HOST_ID ($var, fingerprint $(fingerprint "$value"), for $(scope_text "$SEL_TAG" "$SEL_RE")); the nodes now have:"
-  SEL_TAG="" SEL_RE=""   # every node: the new scope may also take it away from some
-  agent_push
+  rm -f "$CRED_DIR/.$p.old" "$CRED_DIR/.$p.meta.old"
+  log "$p stored on host $HOST_ID ($var, fingerprint $(fingerprint "$value"), for $(scope_text "$SEL_TAG" "$SEL_NODES")); the nodes now have:"
+  SEL_TAG="" SEL_NODES=""   # every node: the new scope may also take it away from some
+  cred_push
 }
-scope_text() {   # scope_text TAG RE -> "every node", "nodes tagged T", ...
+scope_text() {   # scope_text TAG NODES -> "every node", "nodes tagged T", ...
   local t=""
+  [[ $2 != "$SCOPE_STALE" ]] || { echo "no node (its scope was set with --applies-to: set it again)"; return; }
   [[ -z $1 ]] || t="tagged $1"
-  [[ -z $2 ]] || t="${t:+$t and }matching \"$2\""
+  [[ -z $2 ]] || t="${t:+$t and }named ${2//,/ or }"
   if [[ -n $t ]]; then echo "nodes $t"; else echo "every node"; fi
 }
 
-agent_remove() {
+cred_remove() {
   local p=${1:-}; valid_provider "$p"; shift
-  (( $# == 0 )) || die "unknown option '$1' (agent remove takes every node: the store is the host's)"
-  agent_lock
-  [[ -f $AGENT_DIR/$p ]] || die "no $p credentials stored on host $HOST_ID"
-  rm -f "$AGENT_DIR/$p" "$AGENT_DIR/$p.meta"
+  (( $# == 0 )) || die "unknown option '$1' (cred remove takes every node: the store is the host's)"
+  cred_lock
+  [[ -f $CRED_DIR/$p ]] || die "no $p credentials stored on host $HOST_ID"
+  rm -f "$CRED_DIR/$p" "$CRED_DIR/$p.meta"
   log "$p removed from host $HOST_ID; the nodes now have:"
-  agent_push
+  cred_push
 }
 
-agent_list() {
+cred_list() {
   (( $# == 0 )) || die "unknown option '$1'"
   local p var val when by n got held
   printf '%-8s %-24s %-12s %-25s %-24s %s\n' PROVIDER VARIABLE FINGERPRINT SET BY FOR
-  for p in "${AGENT_PROVIDERS[@]}"; do
-    [[ -f $AGENT_DIR/$p ]] || continue
-    IFS='=' read -r var val <"$AGENT_DIR/$p"
+  for p in "${CRED_PROVIDERS[@]}"; do
+    [[ -f $CRED_DIR/$p ]] || continue
+    IFS='=' read -r var val <"$CRED_DIR/$p"
     when=$(meta_get "$p" set); by=$(meta_get "$p" by)
     printf '%-8s %-24s %-12s %-25s %-24s %s\n' "$p" "$var" "$(fingerprint "$val")" "${when:-?}" "${by:-?}" \
-      "$(scope_text "$(meta_get "$p" tag)" "$(meta_get "$p" re)")"
+      "$(scope_text "$(meta_get "$p" tag)" "$(scope_nodes "$p")")"
   done
   echo
   # HAS: what the node was given — p(old): an older value, p(missing): not yet (stopped,
   # or added before it was stored), p(removed): no longer meant for it
-  printf '%-24s %-24s %s\n' NODE AGENTS HAS
+  printf '%-24s %-24s %s\n' NODE CREDS HAS
   local want tags should had
   while IFS= read -r n; do
     [[ -n $n ]] || continue
-    want=$(label "$n" khaos.agents); tags=$(label "$n" khaos.tags); held=()
-    for p in "${AGENT_PROVIDERS[@]}"; do
+    want=$(label "$n" khaos.creds); tags=$(label "$n" khaos.tags); held=()
+    for p in "${CRED_PROVIDERS[@]}"; do
       should=0 val=""
-      if [[ -f $AGENT_DIR/$p ]]; then IFS='=' read -r var val <"$AGENT_DIR/$p"; fi
-      if [[ -n $val ]] && agent_wants "$want" "$p" \
-         && in_scope "$n" "$tags" "$(meta_get "$p" tag)" "$(meta_get "$p" re)"; then should=1; fi
-      had=$(awk -v p="$p" '$1 == p {print $2}' "$AGENT_DIR/nodes/$n" 2>/dev/null || true)
+      if [[ -f $CRED_DIR/$p ]]; then IFS='=' read -r var val <"$CRED_DIR/$p"; fi
+      if [[ -n $val ]] && cred_wants "$want" "$p" \
+         && in_scope "$n" "$tags" "$(meta_get "$p" tag)" "$(scope_nodes "$p")"; then should=1; fi
+      had=$(awk -v p="$p" '$1 == p {print $2}' "$CRED_DIR/nodes/$n" 2>/dev/null || true)
       if (( should )) && [[ -n $had ]]; then
         if [[ $had == "$(fingerprint "$val")" ]]; then held+=("$p"); else held+=("$p(old)"); fi
       elif (( should )); then held+=("$p(missing)")
@@ -988,37 +1013,37 @@ agent_list() {
     done
     got=${held[*]}
     printf '%-24s %-24s %s\n' "$n" "${want:-all}" "${got:--}"
-  done < <(agent_nodes)
+  done < <(cred_nodes)
 }
 
-agent_clear() {
+cred_clear() {
   local n rc=0
-  agent_lock
+  cred_lock
   while IFS= read -r n; do
     [[ -n $n ]] || continue
     if [[ $(docker inspect -f '{{.State.Running}}' "$n") != true ]]; then
       echo "  $n: not running — skipped"; rc=1; continue
     fi
-    if docker exec -u "$(label "$n" khaos.ssh-user)" -w / "$n" sh -c "$AGENT_CLEAR"; then
+    if docker exec -u "$(label "$n" khaos.ssh-user)" -w / "$n" sh -c "$CRED_CLEAR"; then
       if had_codex "$n"; then docker exec -u "$(label "$n" khaos.ssh-user)" -w / "$n" sh -c "$CODEX_LOGOUT" || true; fi
-      rm -f "$AGENT_DIR/nodes/$n"; echo "  $n: cleared"
+      rm -f "$CRED_DIR/nodes/$n"; echo "  $n: cleared"
     else
-      echo "  $n: failed to remove ~/.config/khaos/agents.env"; rc=1
+      echo "  $n: failed to remove ~/.config/khaos/creds.env"; rc=1
     fi
-  done < <(agent_nodes)
+  done < <(cred_nodes)
   return "$rc"
 }
 
-# The login container (agent login, host only): khaos-node's claude, nothing else — no
+# The login container (cred login, host only): khaos-node's claude, nothing else — no
 # mounts, read-only, no capabilities, an unprivileged user, on khaos with the proxy like
 # a node. The manager creates it; the host's khaos-nodes.sh attaches your terminal
 # ('docker start -ai') and asks for the token it shows; then the manager removes it.
-LOGIN=khaos-agent-login
+LOGIN=khaos-cred-login
 LOGIN_DOMAINS=(claude.ai platform.claude.com api.anthropic.com)
 login_create() {
   local p=${1:-}; shift || true
-  [[ $TRUST == host ]] || die "agent login: only on the host itself"
-  [[ $p == claude ]] || die "agent login: only claude — for the others: agent set PROVIDER (a key or token you paste)"
+  [[ $TRUST == host ]] || die "cred login: only on the host itself"
+  [[ $p == claude ]] || die "cred login: only claude — for the others: cred set PROVIDER (a key or token you paste)"
   (( $# == 0 )) || die "unknown option '$1'"
   [[ -n $NODE_PROXY ]] || die "no proxy for khaos nodes (NODE_PROXY): the login needs it — run 'proxy start' first"
   if [[ $NODE_IMAGE == "$CONTROLLER_IMAGE" || $NODE_IMAGE == "$NODE_MGR_IMAGE" ]]; then
@@ -1055,30 +1080,30 @@ login_remove() {   # the login container, if there is one (and it's really ours)
   docker rm -fv "$LOGIN" >/dev/null   # -v: its anonymous volume (the image's /etc/ssh/keys)
 }
 
-cmd_agent() {
+cmd_cred() {
   local sub=${1:-}; (( $# )) && shift
   case $sub in
-    set)    agent_set "$@" ;;
+    set)    cred_set "$@" ;;
     login-create) login_create "$@" ;;
     login-done)
-      [[ $TRUST == host ]] || die "agent login: only on the host itself"
+      [[ $TRUST == host ]] || die "cred login: only on the host itself"
       (( $# == 0 )) || die "unknown option '$1'"
       login_remove ;;
-    remove) agent_remove "$@" ;;
-    list)   agent_list "$@" ;;
+    remove) cred_remove "$@" ;;
+    list)   cred_list "$@" ;;
     push|clear)
       while (( $# )); do
         case $1 in
-          --tag|--applies-to) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
+          --tag|--nodes) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
           *) die "unknown option '$1'" ;;
         esac
       done
       if [[ $sub == push ]]; then
-        agent_lock; log "giving the stored agent credentials to the nodes:"; agent_push
+        cred_lock; log "giving the stored credentials to the nodes:"; cred_push
       else
-        log "removing agent credentials from the nodes:"; agent_clear
+        log "removing credentials from the nodes:"; cred_clear
       fi ;;
-    *) die "usage: $0 agent set PROVIDER [--value-file F] [--tag T] [--applies-to RE] | remove PROVIDER | list | push|clear [--tag T] [--applies-to RE]" ;;
+    *) die "usage: $0 cred set PROVIDER [--value-file F] [--tag T] [--nodes LIST] | remove PROVIDER | list | push|clear [--tag T] [--nodes LIST]" ;;
   esac
 }
 
@@ -1097,7 +1122,7 @@ cmd_agent() {
 # reaches a lead. khaos.trust-group=G[:lead] on the node is the only record of its
 # membership. Members on other hosts come from snapshots, $TRUST_DIR/<G>/h<ID>, that a
 # caller with access to both node managers made ('trust-group link', on the client).
-# No node may gain agent credentials through trust: a node must get every credential the
+# No node may gain credentials through trust: a node must get every credential the
 # nodes it reaches get (members: the same ones; a lead: at least theirs) — refused
 # otherwise, here on every change, across hosts when linking.
 TRUST_DIR=$STATE_DIR/trust
@@ -1132,14 +1157,14 @@ trust_lock() {
   exec 5>"$TRUST_DIR/.lock"; flock 5
 }
 
-# node_creds NAME TAGS AGENTS -> "p:fp,..." — the stored credentials a node with these
-# labels gets (as agent_push_node gives them), or "-"
+# node_creds NAME TAGS CREDS -> "p:fp,..." — the stored credentials a node with these
+# labels gets (as cred_push_node gives them), or "-"
 node_creds() {
   local p var val out=()
-  for p in "${AGENT_PROVIDERS[@]}"; do
-    [[ -f $AGENT_DIR/$p ]] && agent_wants "$3" "$p" || continue
-    in_scope "$1" "$2" "$(meta_get "$p" tag)" "$(meta_get "$p" re)" || continue
-    IFS='=' read -r var val <"$AGENT_DIR/$p"
+  for p in "${CRED_PROVIDERS[@]}"; do
+    [[ -f $CRED_DIR/$p ]] && cred_wants "$3" "$p" || continue
+    in_scope "$1" "$2" "$(meta_get "$p" tag)" "$(scope_nodes "$p")" || continue
+    IFS='=' read -r var val <"$CRED_DIR/$p"
     out+=("$p:$(fingerprint "$val")")
   done
   if (( ${#out[@]} )); then (IFS=,; echo "${out[*]}"); else echo -; fi
@@ -1148,8 +1173,8 @@ node_creds() {
 # A group's members, one per line: NAME|HOST|ROLE|USER|KEY|HOSTKEY|CREDS|ORIGIN
 # (KEY, HOSTKEY "type base64" or empty; ORIGIN local or linked)
 trust_local() {   # trust_local G [EXCEPT] — this host's members (running or stopped)
-  local n lv user tags agents key hk pub
-  while IFS='|' read -r n lv user tags agents; do
+  local n lv user tags creds key hk pub
+  while IFS='|' read -r n lv user tags creds; do
     [[ -n $n && ${lv%%:*} == "$1" && $n != "${2:-}" ]] || continue
     key=""; [[ ! -f $NODES_DIR/$n/trust-key.pub ]] || key=$(<"$NODES_DIR/$n/trust-key.pub")
     [[ $key =~ $TRUST_KEY_RE ]] || key=""
@@ -1157,9 +1182,9 @@ trust_local() {   # trust_local G [EXCEPT] — this host's members (running or s
     [[ ! -f $pub ]] || hk=$(cut -d' ' -f1,2 "$pub")
     [[ $hk =~ $TRUST_KEY_RE ]] || hk=""
     printf '%s|%s|%s|%s|%s|%s|%s|local\n' "$n" "$HOST_ID" "$([[ $lv == *:lead ]] && echo lead || echo member)" \
-      "$user" "$key" "$hk" "$(node_creds "$n" "$tags" "${agents:-all}")"
+      "$user" "$key" "$hk" "$(node_creds "$n" "$tags" "${creds:-all}")"
   done < <(docker ps -a --filter label=khaos.node=khaos --filter label=khaos.trust-group \
-             --format '{{.Names}}|{{.Label "khaos.trust-group"}}|{{.Label "khaos.ssh-user"}}|{{.Label "khaos.tags"}}|{{.Label "khaos.agents"}}' | sort)
+             --format '{{.Names}}|{{.Label "khaos.trust-group"}}|{{.Label "khaos.ssh-user"}}|{{.Label "khaos.tags"}}|{{.Label "khaos.creds"}}' | sort)
 }
 trust_linked() {   # trust_linked G [EXCEPT-HOST] — members on other hosts, from the snapshots
   local f id n r u kt kb ht hb c
@@ -1194,11 +1219,11 @@ trust_creds_ok() {
       done
       (( ${#miss[@]} )) || continue
       x="$xn.h$xh"; y="$yn.h$yh"; bad=1
-      printf '\e[1;31mxx\e[0m trust group %s: %s (%s) reaches %s, which gets agent credentials it does not: %s\n' \
+      printf '\e[1;31mxx\e[0m trust group %s: %s (%s) reaches %s, which gets credentials it does not: %s\n' \
         "$g" "$x" "$xr" "$y" "${miss[*]}" >&2
     done <<<"$2"
   done <<<"$2"
-  (( ! bad )) || { printf '   members of a group must get the same agent credentials, a lead at least theirs\n' >&2; return 1; }
+  (( ! bad )) || { printf '   members of a group must get the same credentials, a lead at least theirs\n' >&2; return 1; }
 }
 trust_check_all() {   # every local group, as the store and the labels are now
   local g rc=0
@@ -1311,9 +1336,9 @@ trust_list() {
     members=$(trust_members "$g"); count=$(grep -c . <<<"$members" || true)
     local why
     if why=$(trust_creds_ok "$g" "$(trust_local "$g")" 2>&1); then
-      echo "trust group $g: $count member(s); agent credentials: ok"
+      echo "trust group $g: $count member(s); credentials: ok"
     else
-      echo "trust group $g: $count member(s); agent credentials: DIFFER"; printf '%s\n' "$why" | sed 's/^/  /'
+      echo "trust group $g: $count member(s); credentials: DIFFER"; printf '%s\n' "$why" | sed 's/^/  /'
     fi
     printf '  %-24s %-5s %-7s %-10s %-52s %s\n' NAME HOST ROLE USER TRUST-KEY STATE
     while IFS='|' read -r n h r u k hk c o; do
@@ -1335,7 +1360,7 @@ trust_list() {
 }
 
 # trust_export G — this host's members as 'member' lines, for 'trust-group link' (public
-# keys, host keys and credential fingerprints only; 'agent list' shows those too)
+# keys, host keys and credential fingerprints only; 'cred list' shows those too)
 trust_export() {
   local g=${1:-} n h r u k hk c o; valid_group "$g"
   echo "host $HOST_ID"
@@ -1386,7 +1411,7 @@ trust_import() {
   total=$(( $(grep -c . <<<"$here" || true) + $(trust_linked "$g" "$id" | grep -c . || true) + ${#lines[@]} ))
   (( total <= TRUST_MAX )) || die "trust group $g would have $total members — at most $TRUST_MAX"
   if [[ -n $new ]]; then
-    trust_creds_ok "$g" "$here${here:+$'\n'}$new" || die "not linked: host $id's members of $g get other agent credentials"
+    trust_creds_ok "$g" "$here${here:+$'\n'}$new" || die "not linked: host $id's members of $g get other credentials"
   fi
   if (( dry )); then echo "host $HOST_ID: ok"; return; fi
   if [[ -n $new ]]; then
@@ -1401,7 +1426,7 @@ trust_import() {
   trust_apply "$g"
 }
 
-# trust_join_check NAME LABEL TAGS AGENTS — may NAME (with these labels) be in the group?
+# trust_join_check NAME LABEL TAGS CREDS — may NAME (with these labels) be in the group?
 # Before 'node add' changes anything; the caller holds the lock
 trust_join_check() {
   local g=${2%%:*} role=member others total
@@ -1410,7 +1435,7 @@ trust_join_check() {
   total=$(( $(grep -c . <<<"$others" || true) + 1 ))
   (( total <= TRUST_MAX )) || die "trust group $g would have $total members — at most $TRUST_MAX"
   trust_creds_ok "$g" "$(grep '|local$' <<<"$others" || true)"$'\n'"$1|$HOST_ID|$role||||$(node_creds "$1" "$3" "$4")|local" \
-    || die "$1 can't be in trust group $g with these agent credentials (--agents, --tag, or the scopes in 'agent list')"
+    || die "$1 can't be in trust group $g with these credentials (--creds, --tag, or the scopes in 'cred list')"
 }
 
 trust_rekey() {
@@ -1453,7 +1478,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   local user=admin sudo=1 ip="" aliases="" proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
   local replace=0 from="" envs=() app=() data=$NODES_DIR/$name/data
   local tags="" tag_args=() set_tags=0   # 1 = --tag given, 2 = --no-tags
-  local agents=""                        # --agents: kept on --replace unless given
+  local creds=""                         # --creds: kept on --replace unless given
   local trust="" set_trust=0             # --trust-group: 1 = given, 2 = --no-trust-group
   while (( $# )); do
     case $1 in
@@ -1474,7 +1499,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
                     set_tags=1; tag_args+=("${2?--tag needs NAME[,NAME...]}"); shift 2 ;;
       --no-tags)    [[ $set_tags != 1 ]] || die "--tag and --no-tags can't be used together"
                     set_tags=2; shift ;;
-      --agents)     agents=$(norm_agents "${2?--agents needs all, none or PROVIDER[,PROVIDER...]}") || exit 1
+      --creds)     creds=$(norm_creds "${2?--creds needs all, none or PROVIDER[,PROVIDER...]}") || exit 1
                     shift 2 ;;
       --trust-group) [[ $set_trust != 2 ]] || die "--trust-group and --no-trust-group can't be used together"
                     [[ $set_trust != 1 ]] || die "--trust-group: once (a node is in at most one trust group)"
@@ -1535,19 +1560,19 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   mount_plan "$name" "$exists" "$replace"
   # tags: kept on --replace unless given or cleared
   if [[ $exists == 1 && $set_tags == 0 ]]; then tags=$(label "$name" khaos.tags); fi
-  if [[ -z $agents ]]; then
-    agents=all
-    if [[ $exists == 1 ]]; then agents=$(label "$name" khaos.agents); agents=${agents:-all}; fi
+  if [[ -z $creds ]]; then
+    creds=all
+    if [[ $exists == 1 ]]; then creds=$(label "$name" khaos.creds); creds=${creds:-all}; fi
   fi
   # trust group: kept on --replace unless given or cleared; checked
-  # (image, size, agent credentials) before the old container goes
+  # (image, size, credentials) before the old container goes
   local old_trust=""
   [[ $exists == 0 ]] || old_trust=$(label "$name" khaos.trust-group)
   [[ $set_trust != 0 || $exists == 0 ]] || trust=$old_trust
   if [[ -n $trust || -n $old_trust ]]; then trust_lock; fi
   if [[ -n $trust ]]; then
     trust_image_check "$image"
-    trust_join_check "$name" "$trust" "$tags" "$agents"
+    trust_join_check "$name" "$trust" "$tags" "$creds"
   fi
   [[ -z $MOUNT_WS ]] || ws_guard "$data" die
   if [[ $exists == 1 ]]; then
@@ -1571,7 +1596,7 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   [[ -n $ip ]]      && RUN_ARGS+=(--ip "$ip")
   [[ -n $aliases ]] && RUN_ARGS+=(--label "khaos.dns=$aliases")
   [[ -n $tags ]]    && RUN_ARGS+=(--label "khaos.tags=$tags")
-  RUN_ARGS+=(--label "khaos.agents=$agents")
+  RUN_ARGS+=(--label "khaos.creds=$creds")
   if [[ -n $trust ]]; then
     mkdir -p "$NODES_DIR/$name/trust"; chmod 755 "$NODES_DIR/$name" "$NODES_DIR/$name/trust"
     RUN_ARGS+=(--label "khaos.trust-group=$trust" -v "$NODES_DIR/$name/trust:/etc/ssh/trust:ro")
@@ -1599,11 +1624,11 @@ cmd_add() {   # khaos nodes only: the controller is 'controller start', the mana
   if [[ -n $old_trust && ${old_trust%%:*} != "${trust%%:*}" ]]; then
     trust_apply "${old_trust%%:*}"; log "$name left trust group ${old_trust%%:*}"
   fi
-  # the stored agent credentials it asks for, or none any more
-  agent_lock
-  if agent_stored || [[ -f $AGENT_DIR/nodes/$name ]]; then
-    echo; log "agent credentials:"
-    agent_push_node "$name" || warn "$name: agent credentials not updated — 'agent push --applies-to $name'"
+  # the stored credentials it asks for, or none any more
+  cred_lock
+  if cred_stored || [[ -f $CRED_DIR/nodes/$name ]]; then
+    echo; log "credentials:"
+    cred_push_node "$name" || warn "$name: credentials not updated — 'cred push --nodes $name'"
   fi
 }
 
@@ -1852,7 +1877,7 @@ cmd_remove() {
   if [[ $purge == 1 && -d $NODES_DIR/$name ]]; then
     log "deleting $NODES_DIR/$name (keys, host key, home and /workspace)"
     rm -rf -- "${NODES_DIR:?}/$name"
-    rm -f -- "$AGENT_DIR/nodes/$name"
+    rm -f -- "$CRED_DIR/nodes/$name"
   elif [[ $purge == 0 && -d $NODES_DIR/$name/data ]]; then
     log "kept $NODES_DIR/$name/data (home and /workspace; --purge deletes it)"
   fi
@@ -1982,17 +2007,17 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
 
-  local ws vols mnts tmps tags agents trust
-  IFS='|' read -r ws vols mnts tmps tags agents trust < <(docker inspect -f \
-    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}|{{index .Config.Labels "khaos.agents"}}|{{index .Config.Labels "khaos.trust-group"}}' "$name")
-  [[ $role != khaos || -n $agents ]] || agents=all
+  local ws vols mnts tmps tags creds trust
+  IFS='|' read -r ws vols mnts tmps tags creds trust < <(docker inspect -f \
+    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}|{{index .Config.Labels "khaos.creds"}}|{{index .Config.Labels "khaos.trust-group"}}' "$name")
+  [[ $role != khaos || -n $creds ]] || creds=all
 
   # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
   local hostname=$fqdn; [[ $role != controller ]] || hostname=$ip
   if [[ $machine == 1 ]]; then
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
       "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status" \
-      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps" "tags=$tags" "agents=$agents" \
+      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps" "tags=$tags" "creds=$creds" \
       "trust_group=$trust"
     return
   fi
@@ -2005,7 +2030,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
     echo "data:      $NODES_DIR/$name/data  (home and /workspace, kept on --replace)"
   fi
   [[ -z $tags ]] || echo "tags:      ${tags//,/, }"
-  [[ -z $agents ]] || echo "agents:    ${agents//,/, }  (agent credentials it gets: 'agent list')"
+  [[ -z $creds ]] || echo "creds:     ${creds//,/, }  (credentials it gets: 'cred list')"
   if [[ -n $trust ]]; then
     local peers; peers=$(trust_members "${trust%%:*}" 2>/dev/null \
       | awk -F'|' -v me="$name|$HOST_ID|" 'index($0, me) != 1 {printf "%s%s.h%s%s", s, $1, $2, ($3 == "lead" ? " (lead)" : ""); s=", "}')
@@ -2448,7 +2473,7 @@ cmd_help() {
   case $1 in
     node)        re="^(Commands:|Key options |Other node add options:|Mounts [(]node add)" ;;
     volume)      re="^Managed volumes " ;;
-    agent)       re="^Agent credentials " ;;
+    cred)        re="^Credentials " ;;
     trust-group) re="^Trust groups " ;;
     controller)  re="^(The controller |The controller's settings |Key options )" ;;
     manager)     re="^(  manager start |Key options |Mount settings )" ;;
@@ -2790,7 +2815,7 @@ client_args() {   # resolve files and downloads on this side: the manager can't 
       --ts-authkey-file)
                   [[ -r ${2:-} ]] || die "can't read ${2:-<missing>}"
                   CLIENT_ARGS+=(--ts-authkey "$(<"$2")"); shift 2 ;;
-      --value-file)   # agent set: FILE, or - for stdin; trailing newlines and CRs dropped
+      --value-file)   # cred set: FILE, or - for stdin; trailing newlines and CRs dropped
                   if [[ ${2:-} == - ]]; then CLIENT_ARGS+=(--value "$(tr -d '\r')")
                   else [[ -r ${2:-} ]] || die "can't read ${2:-<missing>}"
                        CLIENT_ARGS+=(--value "$(tr -d '\r' <"$2")"); fi
@@ -2878,23 +2903,23 @@ remote_send() {
 }
 remote_run() { local rc=0; remote_send "$@" || rc=$?; exit "$rc"; }
 
-# agent_login [--to ID[,ID]] [--tag T] [--applies-to RE] — on the host: the login
+# cred_login [--to ID[,ID]] [--tag T] [--nodes LIST] — on the host: the login
 # container (created by the manager) on your terminal, then the token it showed, asked
 # for here; stored and pushed here, then sent to the --to hosts' node managers.
-agent_login() {
+cred_login() {
   local p=${1:-} to="" rest=() v rc=0; shift || true
-  [[ $p == claude ]] || die "agent login: only claude — for the others: agent set PROVIDER (a key or token you paste)"
+  [[ $p == claude ]] || die "cred login: only claude — for the others: cred set PROVIDER (a key or token you paste)"
   while (( $# )); do
     case $1 in
       --to) to=${2:?--to needs ID[,ID...]}; shift 2 ;;
-      --tag|--applies-to) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
+      --tag|--nodes) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
       *) die "unknown option '$1'" ;;
     esac
   done
   [[ -z $to ]] || valid_to "$to"
-  [[ -t 0 && -t 1 ]] || die "agent login needs a terminal (or: claude setup-token elsewhere, then agent set claude)"
-  manager_run agent login-create claude >/dev/null || exit 1
-  trap 'manager_run agent login-done >/dev/null 2>&1 || true' EXIT
+  [[ -t 0 && -t 1 ]] || die "cred login needs a terminal (or: claude setup-token elsewhere, then cred set claude)"
+  manager_run cred login-create claude >/dev/null || exit 1
+  trap 'manager_run cred login-done >/dev/null 2>&1 || true' EXIT
   [[ $(label "$LOGIN" khaos.node) == login ]] || die "$LOGIN isn't the login container"
   log "Claude Code: sign in with the URL it shows (in a browser anywhere), then copy the token it prints"
   docker start -ai "$LOGIN" || true
@@ -2904,11 +2929,11 @@ agent_login() {
   printf '\n' >&3; exec 3>&-
   v=$(tr -d '\r\n\t ' <<<"$v")
   [[ -n $v ]] || die "no token — nothing stored"
-  manager_run agent set claude --value "$v" "${rest[@]}" || rc=1
-  manager_run agent login-done >/dev/null; trap - EXIT
+  manager_run cred set claude --value "$v" "${rest[@]}" || rc=1
+  manager_run cred login-done >/dev/null; trap - EXIT
   if [[ -n $to ]]; then
     log "sending it to host(s) $to"
-    remote_send "$to" agent set claude --value "$v" "${rest[@]}" || rc=1
+    remote_send "$to" cred set claude --value "$v" "${rest[@]}" || rc=1
   fi
   return "$rc"
 }
@@ -2918,24 +2943,24 @@ valid_to() {   # valid_to ID[,ID...] — other hosts only
   IFS=, read -ra ids <<<"$1"
   for id in "${ids[@]}"; do [[ $id != "$HOST_ID" ]] || die "--to: $id is this host"; done
 }
-# agent_share PROVIDER --to ID[,ID] [--tag T] [--applies-to RE] — this host's stored
-# value to other hosts' node managers (as 'agent set' there: their scope from these options)
-agent_share() {
+# cred_share PROVIDER --to ID[,ID] [--tag T] [--nodes LIST] — this host's stored
+# value to other hosts' node managers (as 'cred set' there: their scope from these options)
+cred_share() {
   local p=${1:-} to="" rest=() var val; shift || true
   valid_provider "$p"
   while (( $# )); do
     case $1 in
       --to) to=${2:?--to needs ID[,ID...]}; shift 2 ;;
-      --tag|--applies-to) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
+      --tag|--nodes) rest+=("$1" "${2?$1 needs a value}"); shift 2 ;;
       *) die "unknown option '$1'" ;;
     esac
   done
-  [[ -n $to ]] || die "agent share: --to ID[,ID...] — the hosts to send it to"
+  [[ -n $to ]] || die "cred share: --to ID[,ID...] — the hosts to send it to"
   valid_to "$to"
-  [[ -f $AGENT_DIR/$p && ! -L $AGENT_DIR/$p ]] || die "no $p credentials stored on this host"
-  IFS='=' read -r var val <"$AGENT_DIR/$p"
+  [[ -f $CRED_DIR/$p && ! -L $CRED_DIR/$p ]] || die "no $p credentials stored on this host"
+  IFS='=' read -r var val <"$CRED_DIR/$p"
   log "sending $p ($var, fingerprint $(fingerprint "$val")) to host(s) $to"
-  remote_send "$to" agent set "$p" --value "$val" "${rest[@]}"
+  remote_send "$to" cred set "$p" --value "$val" "${rest[@]}"
 }
 
 # host_send ID ARGS... — to host ID's node manager: this host's with docker exec, others
@@ -2947,7 +2972,7 @@ host_send() {
 # trust_link link|unlink G — on the client, with -H A,B[,...]: every pair of those hosts
 # trusts (or no longer trusts) each other's members of G. Through each node manager with
 # the caller's own access; the managers never talk to each other. Each
-# side checks the other's members (and their agent credentials) before anything changes.
+# side checks the other's members (and their credentials) before anything changes.
 trust_link() {
   local op=$1 g=${2:-} ids id other out
   [[ $# == 2 ]] || die "usage: $0 -H A,B trust-group $op G"
@@ -2988,9 +3013,9 @@ trust_link() {
   done
 }
 
-# agent_value_prompt ARGS... — 'agent set' without --value-file: ask for the value here
+# cred_value_prompt ARGS... — 'cred set' without --value-file: ask for the value here
 # (hidden), once, also for several hosts. Sets ARGS.
-agent_value_prompt() {
+cred_value_prompt() {
   ARGS=("$@")
   if has_flag --value "$@"; then
     warn "--value on the command line ends up in your shell history and in 'ps' — use the prompt or --value-file"
@@ -2998,7 +3023,7 @@ agent_value_prompt() {
   fi
   if has_flag --value-file "$@"; then return 0; fi
   local v
-  { : <>/dev/tty; } 2>/dev/null || die "agent set: no terminal for the prompt — use --value-file FILE (- for stdin)"
+  { : <>/dev/tty; } 2>/dev/null || die "cred set: no terminal for the prompt — use --value-file FILE (- for stdin)"
   exec 3<>/dev/tty
   printf '%s token or key (not shown): ' "${2:-?}" >&3
   IFS= read -rs v <&3 || true
@@ -3318,7 +3343,7 @@ cmd=${1:-}; (( $# )) && shift
 [[ -n $cmd ]] || usage
 # a command on its own (e.g. 'node'): its help, exit 1; CMD -h|--help|help: exit 0.
 # On this side only — never inside the node manager.
-if [[ -z ${NODEMGR:-} && $cmd =~ ^(node|volume|agent|trust-group|controller|manager|proxy)$ ]]; then
+if [[ -z ${NODEMGR:-} && $cmd =~ ^(node|volume|cred|trust-group|controller|manager|proxy)$ ]]; then
   if (( $# == 0 )); then cmd_help "$cmd"; exit 1; fi
   if (( $# == 1 )) && [[ $1 =~ ^(-h|--help|help)$ ]]; then cmd_help "$cmd"; exit 0; fi
 fi
@@ -3344,8 +3369,8 @@ if [[ -z ${NODEMGR:-} ]]; then
       if [[ ${1:-} =~ ^(start|stop)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
     controller)
       if [[ ${1:-} =~ ^(start|stop)$ ]] && take_flag --ssh-config "$@"; then SSH_CFG=1; set -- "${ARGS[@]}"; fi ;;
-    agent)
-      if [[ ${1:-} == set ]]; then agent_value_prompt "$@"; set -- "${ARGS[@]}"; fi ;;
+    cred)
+      if [[ ${1:-} == set ]]; then cred_value_prompt "$@"; set -- "${ARGS[@]}"; fi ;;
   esac
   ARGS=("$@")
   if [[ $SSH_CFG == 1 && $TARGET_HOSTS == *,* ]]; then die "--ssh-config needs a single host (-H <id>)"; fi
@@ -3382,10 +3407,10 @@ if [[ $remote == 1 ]]; then
       [[ ${1:-} =~ ^(domains|logs|sync)$ ]] \
         || die "'proxy ${1:-}' runs on the host itself (without -H); remotely: proxy domains ... / sync / logs"
       remote_run "$TARGET_HOSTS" "$cmd" "$@" ;;
-    agent)
+    cred)
       [[ ${1:-} =~ ^(set|remove|list|push|clear)$ ]] \
-        || die "'agent ${1:-}' runs on the host itself (without -H); remotely: agent set, remove, list, push, clear"
-      remote_run "$TARGET_HOSTS" agent "$@" ;;
+        || die "'cred ${1:-}' runs on the host itself (without -H); remotely: cred set, remove, list, push, clear"
+      remote_run "$TARGET_HOSTS" cred "$@" ;;
     trust-group)
       [[ ${1:-} =~ ^(list|apply|rekey|export|import)$ ]] \
         || die "usage: $0 [-H ID] trust-group list [G] | apply [G] | rekey NODE  |  $0 -H A,B trust-group link|unlink G"
@@ -3422,13 +3447,13 @@ if [[ -z ${NODEMGR:-} ]]; then
       manager_run node "$cmd" "$@" || exit; after_cmd "$cmd"; exit 0 ;;
     volume) need_docker; manager_run volume "$@"; exit ;;
     trust-group) need_docker; manager_run trust-group "$@"; exit ;;
-    agent)
+    cred)
       need_docker
       case ${1:-} in
-        login) need_root; agent_login "${@:2}"; exit ;;
-        share) need_root; agent_share "${@:2}"; exit ;;
+        login) need_root; cred_login "${@:2}"; exit ;;
+        share) need_root; cred_share "${@:2}"; exit ;;
       esac
-      manager_run agent "$@"; exit ;;
+      manager_run cred "$@"; exit ;;
     *) usage ;;
   esac
 fi
@@ -3444,7 +3469,7 @@ case "$cmd" in
   controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;
   volume)  need_root; need_docker; cmd_volume "$@" ;;
-  agent)   need_root; need_docker; cmd_agent "$@" ;;
+  cred)    need_root; need_docker; cmd_cred "$@" ;;
   trust-group) need_root; need_docker; cmd_trust "$@" ;;
   *)      usage ;;
 esac

@@ -20,8 +20,8 @@ hasnt() { ! grep -qE -- "$2" <<<"$1" || { printf '%s\n' "$1"; fail "a line match
 cases=(
   "node|^  node add NAME|^  volume create"
   "volume|^  volume create V|^  node add "
-  "agent|^  agent set PROVIDER|^  trust-group list"
-  "trust-group|^  trust-group list|^  agent set"
+  "cred|^  cred set PROVIDER|^  trust-group list"
+  "trust-group|^  trust-group list|^  cred set"
   "controller|^  controller start|^  manager start"
   "manager|^  manager start|^  controller start"
   "proxy|^  proxy domains add|^  node add "
@@ -53,7 +53,7 @@ checks() {   # the checks below, with whichever awk is first in PATH
   done
 
   step "COMMAND --help, -h, help: the same, exit 0; also with -H (still on this side)"
-  for cmd in node volume agent trust-group controller manager proxy; do
+  for cmd in node volume cred trust-group controller manager proxy; do
     bare=$(./khaos-nodes.sh "$cmd" 2>&1) || true
     for h in --help -h help; do
       hc_run out rc "$cmd" "$h"

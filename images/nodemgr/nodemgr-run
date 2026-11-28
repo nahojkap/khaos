@@ -10,9 +10,9 @@ export NODEMGR=1     # khaos-nodes.sh: we are the node manager (sudo dropped the
 # unconditionally — never passed on from this process's environment.
 export KHAOS_TRUST=remote
 # Secrets reach khaos-nodes.sh only in these, never in its argv (/proc/*/cmdline is
-# readable by everyone on the host): an agent credential ('agent set ... --value V') and
+# readable by everyone on the host): a credential ('cred set ... --value V') and
 # a Tailscale auth key ('controller start ... --ts-authkey K'); see take_secret below.
-unset KHAOS_AGENT_VALUE KHAOS_TS_AUTHKEY
+unset KHAOS_CRED_VALUE KHAOS_TS_AUTHKEY
 
 # Audit log in the host's state dir (mounted at the same path), which comes from the
 # host's khaos.conf (mounted read-only; khaos-nodes.sh reads the same file). Never from
@@ -61,7 +61,7 @@ mapfile -d '' -t args || true
 (( ${#args[@]} <= 200 )) || deny "too many arguments"
 
 cmd=${args[0]}
-# who called, for khaos-nodes.sh's records (agent credentials: who set them)
+# who called, for khaos-nodes.sh's records (credentials: who set them)
 KHAOS_CLIENT=$(client); export KHAOS_CLIENT
 
 # take_secret OPTION VAR — 'OPTION V' (before any --) goes out of the arguments into the
@@ -105,7 +105,7 @@ fi
 if [[ -n $local_caller ]]; then
   export KHAOS_TRUST=host
   case $cmd in
-    node|proxy|controller|volume|agent|trust-group) ;;
+    node|proxy|controller|volume|cred|trust-group) ;;
     *) deny "'$cmd' is not a node-manager command" ;;
   esac
   [[ $sub != add || ${args[2]:-} != nodemgr ]] || deny "the node manager is started with 'khaos-nodes.sh manager start'"
@@ -113,7 +113,7 @@ if [[ -n $local_caller ]]; then
   [[ ! $sub =~ ^(add|remove)$ || ${args[2]:-} != ctl ]] || deny "the controller is changed with 'khaos-nodes.sh controller start/stop'"
   audit_cmd
   case $cmd in
-    agent)      take_secret --value KHAOS_AGENT_VALUE ;;
+    cred)       take_secret --value KHAOS_CRED_VALUE ;;
     controller) take_secret --ts-authkey KHAOS_TS_AUTHKEY ;;
   esac
   exec /opt/khaos/khaos-nodes.sh "${args[@]}"
@@ -143,20 +143,20 @@ case $cmd in
     esac
     audit_cmd
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
-  agent)
-    # agent credentials: set|remove PROVIDER [options], list, push|clear
+  cred)
+    # credentials: set|remove PROVIDER [options], list, push|clear
     # [options]. The login container and sharing with other hosts are host-only.
     case ${args[1]:-} in
-      set|remove) [[ -n ${args[2]:-} && ${args[2]} != -* ]] || deny "agent ${args[1]}: missing provider" ;;
-      list)       [[ ${#args[@]} == 2 ]] || deny "agent list takes no arguments" ;;
+      set|remove) [[ -n ${args[2]:-} && ${args[2]} != -* ]] || deny "cred ${args[1]}: missing provider" ;;
+      list)       [[ ${#args[@]} == 2 ]] || deny "cred list takes no arguments" ;;
       push|clear) ;;
-      *)          deny "agent: set, remove, list, push or clear" ;;
+      *)          deny "cred: set, remove, list, push or clear" ;;
     esac
     for a in "${args[@]:2}"; do
       [[ $a != --value-file ]] || deny "--value-file must be resolved on the client — use khaos-nodes.sh -H <id>"
     done
     audit_cmd
-    take_secret --value KHAOS_AGENT_VALUE
+    take_secret --value KHAOS_CRED_VALUE
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
   trust-group)
     # trust groups: list|apply [G], rekey NODE (khaos nodes only), export G,
@@ -175,7 +175,7 @@ case $cmd in
     esac
     audit_cmd
     exec /opt/khaos/khaos-nodes.sh "${args[@]}" ;;
-  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, node status, volume, agent, trust-group, proxy domains, proxy logs)" ;;
+  *) deny "'$cmd' is not allowed (node add, node remove, node keys, node info, node list, node status, volume, cred, trust-group, proxy domains, proxy logs)" ;;
 esac
 
 for a in "${args[@]:2}"; do
