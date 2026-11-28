@@ -1,6 +1,6 @@
 # ADR 0002: Port khaos-nodes (and the node manager's gate) to Go
 
-- **Status:** Proposed — decisions 1–6 and the standards taken (2026-11-28); the questions at the end are open
+- **Status:** Proposed — all decisions taken (2026-11-28), for review
 - **Date:** 2026-11-28
 
 ## Context
@@ -39,6 +39,13 @@ minutes.
 5. **`khaos-setup.sh` later:** a separate decision after the rest is ported.
 6. **Messages and options may be cleaned up and simplified** during the port. Each change
    updates the tests, docs and help in the same PR, and is listed in its description.
+7. **Registry:** `ghcr.io/nahojkap/…` for now.
+8. **Signing:** checksums and signatures — cosign (keyless, from the release workflow)
+   for the images and the binaries, and minisign for `SHA256SUMS`, which the install
+   script checks.
+9. **Recording a host's key:** both `khaos host add ID` (fingerprint shown to confirm)
+   and an import from that host's `khaos status --machine`.
+10. **Install:** an install script that verifies before it installs.
 
 ## Design
 
@@ -84,6 +91,8 @@ minutes.
 
 - **Dependencies:** the Docker client and `golang.org/x/sys` (for `flock`). All pinned in
   `go.sum`, updated on purpose, nothing else without a reason in the PR.
+- **Node-side snippets** (`CRED_WRITE`, `CODEX_LOGIN`, …) stay as constant `sh -c`
+  strings run inside nodes. Values only on stdin, never interpolated, as today.
 
 ## Standards
 
@@ -208,21 +217,49 @@ remote gate: the client shows the gate's reason and fix, not a bare "denied".
   command's logic is unit-tested with fakes and no sandbox.
 - **Lint:** a pinned `golangci-lint` with `gofumpt`, `govet`, `staticcheck`, `errcheck`,
   `revive` (`exported`: doc comments), `gosec` and `depguard`, all in `make lint`.
-- **Node-side snippets** (`CRED_WRITE`, `CODEX_LOGIN`, …) stay as constant `sh -c`
-  strings run inside nodes. Values only on stdin, never interpolated, as today.
 
 ### Versions, releases, images
 
 - **One version for everything:** semver tags `vX.Y.Z` on `main`. The binary knows its
   version (link-time), and each image is labelled `org.opencontainers.image.version`
   with the same one.
-- **A release** (GitHub Actions, on a tag):
-  - static `khaos` for linux and darwin, amd64 and arm64, with `SHA256SUMS`;
+- **A release** (GitHub Actions, on a tag, from one commit, in one workflow):
   - the images (`khaos-base`, `khaos-node`, `khaos-controller`, `khaos-nodemgr`,
-    `khaos-proxy`, `khaos-wg`) for amd64 and arm64, tagged `:X.Y.Z`;
-  - both built by the same workflow from the same commit.
-- **`khaos` uses the images of its own version** by default (`NODE_IMAGE` and the others
-  in `khaos.conf` can still override). It pulls them if missing.
+    `khaos-proxy`, `khaos-wg`) for amd64 and arm64, pushed to `ghcr.io/nahojkap/` as
+    `:X.Y.Z`, and signed with cosign (keyless: the workflow's GitHub identity);
+  - then static `khaos` for linux and darwin, amd64 and arm64, with **the images'
+    digests built in**;
+  - `SHA256SUMS` for the binaries and `install.sh`, signed with minisign
+    (`SHA256SUMS.minisig`). The binaries are also signed with cosign
+    (`*.sigstore.json`).
+- **`khaos` uses the images of its own version, by digest** (`ghcr.io/nahojkap/khaos-node@sha256:…`)
+  and pulls them if missing. A verified binary therefore only ever runs the images it was
+  released with: no tag can be moved under it, and no image signature check is needed at
+  run time. `NODE_IMAGE` and the others in `khaos.conf` can still override, and `status`
+  then says so.
+- **Signing keys:**
+  - The minisign public key is in the repository (`release/minisign.pub`), in the
+    install script, and in the README.
+  - The secret key is a GitHub Actions secret, used only by the release job, which runs
+    only on protected `v*` tags.
+  - cosign needs no key: anyone can check an image or binary against the workflow's
+    identity (`cosign verify --certificate-identity …`), as the README will show.
+- **The install script** (`install.sh`, a release asset and in the repository):
+  - It is POSIX sh, and is meant to be downloaded and read, then run; `curl | sh` is not
+    the documented way.
+  - It takes `--version vX.Y.Z` (default: the latest release) and `--prefix DIR`
+    (default `/usr/local`).
+  - It downloads the binary for this OS and architecture, `SHA256SUMS` and
+    `SHA256SUMS.minisig`, and checks the signature with the public key it carries.
+    Without `minisign` it refuses and says how to get it (`apt install minisign`,
+    `brew install minisign`); there is no unverified install. It then checks the
+    binary's sha256.
+  - It installs `khaos` (0755, root-owned under `/usr/local`), runs `khaos version`, and
+    prints the next step (`khaos manager start …`, or `khaos host add ID` on a client).
+  - It never touches `$STATE_DIR` or a running node manager. Upgrading those is
+    `khaos manager start`.
+  - Its tests run in CI against a locally signed fake release: a good one, a bad
+    signature, a bad checksum and a missing `minisign`.
 - **Matching is checked by version, not by file hashes.**
   - `manager start` and every `manager_run` compare the node manager's `khaos version`
     with their own and refuse a mismatch, with what to run.
@@ -241,10 +278,18 @@ remote gate: the client shows the gate's reason and fix, not a bare "denied".
 - **Pinned node manager host keys:**
   - `khaos` keeps its own `known_hosts` (`~/.config/khaos/known_hosts`) and runs
     `ssh -o UserKnownHostsFile=… -o StrictHostKeyChecking=yes`.
-  - A host's key is recorded by an explicit step (`khaos host add ID`, shown with its
-    fingerprint to confirm; or imported from that host's `khaos status --machine`), never
-    on first use.
-  - This replaces `accept-new`.
+  - A host's key is recorded by an explicit step, never on first use. This replaces
+    `accept-new`. There are two ways:
+    - `khaos host add ID [--via ADDR]` fetches the key over the same route ssh will
+      use, shows its SHA256 fingerprint, and records it only after you confirm.
+      `--fingerprint SHA256:…` records it without asking, if the fingerprint matches.
+    - `khaos host import FILE|-` reads another host's `khaos status --machine` (its
+      node manager's host key and address) — e.g. copied over a channel you already
+      trust — and shows what it records.
+  - `khaos host list` shows the pinned hosts and their fingerprints. `host add --replace`
+    is for a host set up again; it shows the old and new fingerprints.
+  - The node manager's host key is printed by `khaos manager start` and in `khaos
+    status`, so you can compare it out of band.
 - **No root for `-H`:** remote commands only talk to a node manager over SSH, so `khaos`
   doesn't require sudo for them. The user's own `SSH_AUTH_SOCK` works, and the "sudo
   drops your agent" warning goes.
@@ -285,10 +330,15 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
    the `--replace` rules).
 7. **`controller`, `manager`, `status`** (host side). The version checks replace
    `mgr_script_current`.
-8. **The client:** `-H`, `--via`, `-J`, `--ssh-config`, the host-side add-ons, the managed
-   `known_hosts`, and no root for `-H`. The fallback and `khaos-nodes.sh` are then
+8. **The client:** `-H`, `--via`, `-J`, `--ssh-config`, the host-side add-ons, `khaos
+   host add|import|list` with the managed `known_hosts`, and no root for `-H`. The fallback and `khaos-nodes.sh` are then
    deleted, and the docs say `khaos`.
-9. **Releases:** the release workflow, registry images, and pulling images by version.
+9. **Releases:**
+   - the release workflow: images to `ghcr.io/nahojkap/`, binaries with the image
+     digests built in, cosign and minisign signatures;
+   - `install.sh` and its tests;
+   - pulling images by digest.
+
    This can move earlier, since it doesn't depend on the port.
 10. **Later, a separate decision:** `khaos-setup.sh`.
 
@@ -314,20 +364,12 @@ Rough size: 6,000–8,000 lines of Go including unit tests, at roughly one step 
   - The manager drops the `docker` CLI once nothing execs it. That's a smaller image and
     less attack surface on the component that holds the Docker socket.
   - `make images`, `docker-bake.hcl` and CI build the binary once, in its own stage.
-- **Hosts and remote clients** install `khaos` from a release. The images come from the
-  registry at the same version.
+- **Hosts and remote clients** install `khaos` with the install script. The images come
+  from `ghcr.io/nahojkap/`, pinned by digest in the binary.
+- **New commands:** `khaos host add|import|list` (pinned node manager keys) and
+  `khaos version`.
 - **Fast tests:** most logic gets unit tests; the sandbox suites stay as the integration
   check.
 - **Risk:** behaviour drift in untested corners, especially multi-host WireGuard and
   `-H` through several hops. Mitigation: port one group at a time behind the suites, and
   say per PR what the sandbox can't test.
-
-## Open questions
-
-1. **Registry for the images:** `ghcr.io/nahojkap/…` (public?), or another?
-2. **Signing:** checksums only, or also signatures? Options: cosign for images and
-   binaries, or minisign for the binaries.
-3. **Recording a host's key** for the managed `known_hosts`: `khaos host add ID` showing
-   the fingerprint to confirm, an import from that host's `status --machine`, or both?
-4. **Install path on hosts:** `/usr/local/bin/khaos` by hand, or an install script that
-   checks `SHA256SUMS` (and a signature, if 2 says so)?
