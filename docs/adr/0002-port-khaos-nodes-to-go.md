@@ -35,7 +35,7 @@ minutes.
    `docker` CLI.
 3. **Releases:** versioned release downloads, and images with the same version.
 4. **Remote access through the system `ssh`** (no in-process SSH), but with pinned node
-   manager host keys (see Remote access). Running without root is ADR 0003.
+   manager host keys (see Remote access). Running without root is ADR 0003, after the port.
 5. **`khaos-setup.sh` later:** a separate decision after the rest is ported.
 6. **Messages and options may be cleaned up and simplified** during the port. Each change
    updates the tests, docs and help in the same PR, and is listed in its description.
@@ -364,21 +364,40 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
    the `--replace` rules).
 7. **`controller`, `manager`, `status`** (host side). The version checks replace
    `mgr_script_current`.
+   - Bigger than it looks: `controller start` covers Tailscale gateway mode, published
+     SSH and the LAN port. Several suites exist only for it (`gateway`, `ts-authkey`,
+     `ts-lan`, `wg-relay`).
+   - Their multi-host parts (the WireGuard relay through `ctl`, a peer's gateway) can't
+     be fully tested in one container, so each PR says what wasn't tested.
+   - Possibly two PRs: `manager` and `status` first, then `controller`.
 8. **The client:** `-H`, `--via`, `-J`, `--ssh-config`, the host-side add-ons, and
    `khaos host add|import|list` with the managed `known_hosts`. The fallback and
    `khaos-nodes.sh` are then deleted, and the docs say `khaos`.
-9. **Releases:**
-   - the release workflow: images to `ghcr.io/nahojkap/`, binaries with the image
-     digests built in, cosign and minisign signatures;
-   - `install.sh` and its tests;
-   - pulling infrastructure images by digest;
-   - the `khaos-node` release line (tags, schedule, labels) and the
-     `khaos.node-interface` check on `node add`.
+   - `khaos-setup.sh` stays bash (step 10), so the handoffs between it and `khaos` must
+     keep working:
+     - `khaos` runs `khaos-setup.sh apply` when the controller's settings need new
+       rules;
+     - both read the same `khaos.conf`, with the same keys and meanings;
+     - the node manager image still carries `khaos-setup.sh` if anything in it runs it.
 
-   This can move earlier, since it doesn't depend on the port.
-10. **No sudo for `khaos`; the state directory and config chosen by the user:**
-    [ADR 0003](0003-no-sudo-configurable-state.md). Needs steps 7 and 8.
-11. **Later, a separate decision:** `khaos-setup.sh`.
+     These are listed in the step's PR and covered by `make test` and `make demo`.
+9. **Releases,** in two parts with different prerequisites:
+   - **9a. The `khaos-node` release line — any time, even before step 0:**
+     - its workflow (`node-YYYY.MM.DD` tags, the schedule, the tool-version labels,
+       cosign);
+     - the `khaos.node-interface` label on `khaos-base`.
+   - **9b. khaos releases — after step 0 at the earliest:** they need the binary.
+     - the release workflow: infrastructure images to `ghcr.io/nahojkap/`, binaries
+       with their digests built in, cosign and minisign signatures;
+     - `install.sh` and its tests;
+     - pulling infrastructure images by digest;
+     - the `khaos.node-interface` check on `node add`, which needs step 6 (or is added
+       to the bash script first).
+10. **Later, a separate decision:** `khaos-setup.sh`.
+
+After the port, and not part of this plan:
+[ADR 0003](0003-no-sudo-configurable-state.md) (no sudo, a user-chosen state directory
+and config).
 
 Rough size: 6,000–8,000 lines of Go including unit tests, at roughly one step per PR.
 

@@ -2,8 +2,8 @@
 
 - **Status:** Proposed — after the Go port (decided 2026-11-28); questions 1–2 open
 - **Date:** 2026-11-28
-- **Depends on:** [ADR 0002](0002-port-khaos-nodes-to-go.md) (the Go port), steps 7 and 8;
-  this is step 10 of its plan
+- **Depends on:** [ADR 0002](0002-port-khaos-nodes-to-go.md) — after the whole Go port
+  (it builds on its `manager` and client steps, 7 and 8); not one of its steps
 
 ## Context
 
