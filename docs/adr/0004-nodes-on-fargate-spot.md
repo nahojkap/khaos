@@ -1,4 +1,4 @@
-# ADR 0004: khaos nodes on AWS Fargate Spot
+# ADR 0004: khaos nodes on AWS Fargate Spot, reached over SSM
 
 - **Status:** Proposed — after the Go port (ADR 0002); open questions below
 - **Date:** 2026-11-28
@@ -13,121 +13,159 @@ capacity at a large discount. AWS can stop a task at any time, with two minutes'
 warning. That's a good fit for coding agents and other work that can be restarted, if
 a node's home and workspace survive the restart.
 
-Fargate is not Docker on a host, so several things khaos relies on aren't there:
+**Only the nodes run in AWS.** The controller, node manager, proxy and CoreDNS stay on
+the user's host, which remains the only khaos host. Fargate tasks get:
 
-- No Docker socket and no `docker exec`. Credentials are pushed into nodes with
-  `docker exec -u`.
-- No bridge networks of our own and no iptables. Each task gets its own network
-  interface in a VPC subnet (`awsvpc`), with security groups as its firewall.
-- No `NET_ADMIN` and no `/dev/net/tun`, so no WireGuard in the task.
-- No host folders. Volumes are EFS (or the task's ephemeral disk).
-- A task's address changes when it is replaced.
+- no Docker socket and no `docker exec`;
+- no `NET_ADMIN` and no `/dev/net/tun`, so no WireGuard;
+- a new address each time a task is replaced.
+
+AWS Systems Manager (SSM) Session Manager can forward a port into a Fargate task
+(through ECS Exec). The task only connects out to SSM, so it needs no inbound port, no
+public address and no VPN.
 
 ## Decision (proposed)
 
-### An AWS host, with nodes on Fargate
+### A stand-in on the host for each Fargate node
 
-- **Everything except the nodes stays on an ordinary khaos host:** controller, node
-  manager, proxy, CoreDNS and WireGuard run on a small EC2 instance (on-demand, not
-  Spot) in the same VPC.
-  - To other hosts it is just another khaos host: WireGuard over the tailnet, `ctl` as
-    its gateway, the same invariants.
-  - Only where its nodes run is different.
-- **A node backend in the node manager:** `docker` (today) or `fargate`, chosen per
-  node (`node add --on fargate`) with a default in `khaos.conf`.
-  - The Go `docker` interface becomes a `backend` interface: create, start, stop,
-    remove, inspect, list, run a command as a user.
-  - `node`, `cred`, `trust-group` and `volume` call it and don't know which backend
-    a node is on.
+```
+your host                                         AWS (private subnet: no internet, no NAT)
+ khaos network
+ ├─ proxy, CoreDNS, ctl
+ └─ stand-in for "web"  ──── SSM session ───────── Fargate task "web" (SSM agent, sshd)
+    at web's khaos address    (the task connects     no inbound at all
+    :22, hc → web             out to SSM endpoints)
+    proxy ← web (ssh -R)
+```
 
-### The network tiers as subnets and security groups
+- **The stand-in is a small container (`khaos-standin`)** on the host's khaos network,
+  at the node's khaos address and with its name. It holds the node's SSM session:
+  - **In:** SSH and hc to the stand-in are forwarded to the node's sshd and hc,
+    unchanged. SSH runs end to end, so the node's host key is checked as today.
+  - **Out:** one SSH connection from the stand-in to the node, as a `khaos-tunnel` user
+    that has no shell and may only listen on `localhost:3128` (`restrict`,
+    `permitlisten`). Its `-R` gives the node the proxy at `localhost:3128`, and nothing
+    else.
+- **The host's firewall applies unchanged.** To the rest of khaos, the stand-in is the
+  node: `CTRL_TO_KHAOS`, trust group rules and the proxy's checks all see its address.
+- **TCP only.** The node has no DNS: the proxy resolves outside names. The khaos names
+  it needs (`ctl`, its trust group members) go into its `/etc/hosts`, written by the
+  node manager over SSH.
+- **Source addresses are lost in the node:** everything arrives from `127.0.0.1`. So
+  the trust keys' `from=` checks are dropped on Fargate nodes. The host firewall
+  enforces who reaches a stand-in, and `command=` and `restrict` still apply.
 
-| khaos | on AWS |
-|---|---|
-| the khaos network | a private subnet with **no internet gateway and no NAT route** |
-| khaos → the internet only through the proxy | the nodes' security group allows out only the proxy (its port) and CoreDNS (53), on the EC2 host |
-| `CTRL_TO_KHAOS` from `ctl` only | the nodes' security group allows in only SSH (and the hc port) from the host's security group |
-| node ↔ node (trust groups) | off by default; a trust group adds an SSH rule between its members, by security group |
+### SSM sessions
 
-- **Image pulls:** Fargate pulls images through the task's own network interface. So
-  the subnet needs VPC endpoints for ECR (`ecr.api`, `ecr.dkr`) and an S3 gateway
-  endpoint, and these are the one other thing a node can reach.
-  - Endpoint policies allow only the khaos repositories and ECR's layer bucket.
-  - This is a gap compared with a Docker host, and the docs say so plainly.
-- **Logs:** go to the EC2 host (the node manager collects them), not to CloudWatch, so
-  no logs endpoint is needed.
+- **The node manager starts each session** (`ssm:StartSession` on the task) and gives
+  the stand-in only the session's stream URL and token, on stdin. The stand-in runs
+  `session-manager-plugin` with them and never holds AWS credentials.
+- **Sessions end:** after an idle timeout (up to 60 minutes), after the maximum
+  duration (up to 24 hours), and when the task is replaced. The stand-in sends
+  keepalives. When the session drops, it asks the node manager for a new one and
+  reconnects. While it does, the node has no proxy, and `node list` says so.
+- **The stand-in reaches AWS only through the edge proxy** (HTTPS `CONNECT`). The SSM
+  endpoints for the region go on the stand-ins' own allow list, never the nodes'. That
+  keeps "khaos reaches the internet only through the proxy" true.
 
-### What changes for a Fargate node
+### The Fargate backend
 
-- **Credentials:** pushed over SSH as the node's user, from the node manager, with a
-  key used only for that (`command=` restricted to the `creds.env` writer). The value
-  still goes on stdin, never in an argv.
-  - Not ECS Exec: it needs the SSM endpoints, and an AWS API in the path.
-- **The record:** ECS task tags replace container labels. The node manager is still
-  the only one writing them.
+- **`node add --on fargate`** (default in `khaos.conf`). The Go `docker` interface
+  becomes a `backend` interface (create, start, stop, remove, inspect, list, run a
+  command as a user). `node`, `cred`, `trust-group` and `volume` don't know which
+  backend a node is on.
+- **A node is an ECS service with one task**, on the `FARGATE_SPOT` capacity provider,
+  with ECS Exec enabled. The image is `khaos-node`, mirrored into the account's ECR; the
+  node interface check (ADR 0002) is the same.
+- **The record:** ECS service and task tags on the AWS side, and the stand-in's labels
+  on the host, both written only by the node manager.
+- **Credentials:** pushed over SSH through the stand-in, as the node's user, with the
+  value on stdin, like `docker exec -u` today.
 - **Volumes:** a node's home and workspace are EFS access points, one per node, owned
-  by the node's user. Managed volumes are EFS access points too, so they can be shared
-  between Fargate nodes on the same host.
-  - Host folders (`MOUNT_ROOTS`) aren't available. `node add --on fargate` refuses
+  by its user. Managed volumes are EFS access points too, so Fargate nodes can share
+  them.
+  - Host folders (`MOUNT_ROOTS`) aren't available, and `node add --on fargate` refuses
     them.
-  - Same as on a Docker host: no concurrency control, so one worktree per node.
-- **Addresses:** the node manager watches the task's state (ECS events, or polling)
-  and updates CoreDNS when a node's address changes. Names stay stable; addresses
-  don't.
-- **Trust groups:** `from=` uses the nodes' subnet, not a /24 on a bridge.
-- **The image:** `khaos-node`, from the khaos node manager's registry or mirrored
-  into the account's ECR. The node interface check (ADR 0002) is the same.
+  - As on the host: no concurrency control, so one worktree per node.
 
 ### Spot interruptions
 
-- **A node is an ECS service with one task**, on the `FARGATE_SPOT` capacity provider.
-  When AWS takes the capacity back, ECS starts a new task. The node comes back with the
-  same name, home and workspace, but the running processes are lost.
-- **On the two-minute warning** (SIGTERM), the entrypoint tells hc and logged-in users,
-  then waits for processes to exit. The guide tells agents to commit and push often.
-- **Fallback:** `--spot-fallback` adds the on-demand `FARGATE` provider as a fallback,
-  at full price. It's off by default.
-- `khaos node list` shows each Fargate node's backend, its state (running, being
-  replaced, waiting for capacity) and its number of interruptions.
+- When AWS takes the capacity back, ECS starts a new task. The node comes back with the
+  same name, home and workspace, but its running processes are lost. The stand-in
+  reconnects to the new task.
+- **On the two-minute warning** (SIGTERM), the entrypoint tells hc and the logged-in
+  users, then waits for processes to exit. The guide tells agents to commit and push
+  often.
+- **`--spot-fallback`** adds on-demand `FARGATE` as a fallback, at full price. It's off
+  by default.
+- `node list` shows each Fargate node's state (running, reconnecting, being replaced,
+  waiting for capacity) and its number of interruptions.
 
-### AWS access
+### AWS: network and access
 
-- **Only the node manager talks to AWS**, using the EC2 instance's role. No AWS keys
-  are in `khaos.conf`, and the role is not in the nodes.
-- **The instance role** allows only the following, all scoped to the khaos cluster,
-  services and tags:
-  - ECS run, stop, describe and tag;
-  - `iam:PassRole` for the one task execution role;
+- **The subnet** is private, with no internet gateway and no NAT. The task's security
+  group allows **no inbound at all**. Outbound is 443 to VPC endpoints only:
+  - `ssmmessages` (the sessions);
+  - `ecr.api`, `ecr.dkr` and an S3 gateway endpoint (image pulls);
+  - NFS (2049) to EFS.
+
+  Endpoint policies restrict ECR and S3 to the khaos repositories and ECR's layer
+  bucket.
+- **The task role** allows only `ssmmessages` (ECS Exec needs it). No other AWS access
+  in a node, unless the user gives it some with `cred set aws`, as on any host.
+- **AWS credentials on the host:** an IAM user only the node manager uses. Its key is
+  stored root-only in `$STATE_DIR` (like the credential store). It's allowed only:
+  - ECS run, update, stop, describe and tag, on the khaos cluster;
+  - `ssm:StartSession` on khaos-tagged tasks;
+  - `iam:PassRole` for the khaos task and execution roles;
   - EFS access points.
-- **The task has no task role:** a node has no AWS credentials unless the user gives
-  it some with `cred set aws`, as on any host.
-- **Setting up the AWS side** (VPC, subnet, endpoints, security groups, cluster, EFS,
-  roles) is a Terraform module in `deploy/aws/`, not something `khaos` creates. Then
-  `khaos-setup.sh` runs on the EC2 instance as on any host.
+- **Setting up the AWS side** (VPC, subnet, endpoints, security group, cluster, EFS,
+  roles, ECR) is a Terraform module in `deploy/aws/`, not something `khaos` creates.
+
+## Rejected alternatives
+
+- **A WireGuard gateway in AWS** (a small EC2 instance as a peer of the host). It gives
+  full IP and keeps source addresses. But it adds an always-on instance and a tailnet
+  member, and puts khaos's firewall in two places.
+- **Tailscale in each node** (userspace mode, no tun needed). It breaks "khaos is
+  never on Tailscale", and puts every node on the tailnet.
+- **ECS Exec for everything,** with no SSH. It has no stdin-only way to pass a value,
+  no `-R` for the proxy, and doesn't let `ctl` and trust groups reach the node as
+  they do today.
 
 ## Consequences
 
-- **CLAUDE.md invariants:** the network invariants are stated for both backends (bridge
-  and iptables; subnet and security groups). The ECR/S3 endpoint exception is written
-  down.
-- **The credentials invariant** gains SSH as the user as a second way in, for Fargate
-  only.
-- **Testing:** the backend interface gets a fake. The Fargate backend gets a CI job
-  that runs only against a real AWS account, on demand, and uses Spot. The dev
-  container can't test it.
-- **Cost and limits:** Fargate tasks are slower to start than containers (about 30–60
-  seconds, longer for a large image), and EFS is slower than local disk for builds. The
-  guide says when a plain EC2 host is the better choice.
+- **CLAUDE.md invariants:**
+  - Fargate nodes are reached only through their stand-ins, which are on the host's
+    khaos network and under its firewall.
+  - A node in AWS has no inbound path, and outbound only to the SSM, ECR, S3 and EFS
+    endpoints.
+  - Stand-ins reach AWS only through the proxy, and never hold AWS credentials.
+  - The AWS key is root-only, and used only by the node manager.
+  - `from=` doesn't apply on Fargate nodes; the host firewall at the stand-in does
+    that job.
+- **Known gaps, stated in the docs:**
+  - The task role's credentials can be read from inside the node (Fargate can't
+    block the metadata endpoint). They allow only `ssmmessages`.
+  - Throughput through SSM is a few MB/s at most.
+  - When the host is down, Fargate nodes keep running but can reach nothing.
+  - The node's internet traffic crosses AWS → the user's host → the internet, so AWS
+    egress is paid on it.
+- **Testing:**
+  - Locally: the backend interface gets a fake. The stand-in is tested against a plain
+    container that plays the node, with the SSM hop replaced by a direct connection.
+  - The real Fargate path: a CI job against an AWS account, run on demand. The dev
+    container can't test it.
 - **Docs:** a guide, "Nodes on Fargate Spot", and the AWS module's README.
 
 ## Open questions
 
-1. **The proxy and CoreDNS:** on the EC2 host (proposed, so it's a normal host), or as
-   Fargate tasks themselves, so the always-on part is smaller?
-2. **Credentials:** SSH as the user (proposed), or ECS Exec with the SSM endpoints?
-3. **Images:** pull from `ghcr.io` through the proxy (needs a pull-through cache in
-   ECR), or mirror releases into the account's ECR (proposed)?
-4. **The home directory on EFS:** fast enough for agents, or keep home on the
+1. **The SSM session through the proxy:** does `session-manager-plugin`'s WebSocket
+   work through an HTTPS `CONNECT` proxy as is, or does the stand-in need its own way
+   out?
+2. **`from=` on Fargate nodes:** drop it (proposed), or have the stand-in pass the
+   source address on (e.g. a separate forwarded port per trust group member)?
+3. **The home directory on EFS:** fast enough for agents, or keep home on the
    ephemeral disk and only the workspace on EFS?
-5. **Scope:** Fargate only, or also an EC2 Spot instance as a whole khaos host?
-   That needs no backend at all, only interruption handling in `khaos-setup.sh`.
+4. **AWS credentials on the host:** an IAM user key (proposed), or IAM Roles Anywhere
+   (no long-lived key, more setup)?
