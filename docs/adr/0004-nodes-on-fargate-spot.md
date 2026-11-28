@@ -13,8 +13,9 @@ capacity at a large discount. AWS can stop a task at any time, with two minutes'
 warning. That's a good fit for coding agents and other work that can be restarted, if
 a node's home and workspace survive the restart.
 
-**Only the nodes run in AWS.** The controller, node manager, proxy and CoreDNS stay on
-the user's host, which remains the only khaos host. Fargate tasks get:
+**Only the nodes run in AWS**, plus an optional edge proxy next to them. The
+controller, node manager and CoreDNS stay on the user's host, which remains the only
+khaos host. Fargate tasks get:
 
 - no Docker socket and no `docker exec`;
 - no `NET_ADMIN` and no `/dev/net/tun`, so no WireGuard;
@@ -42,10 +43,11 @@ your host                                         AWS (private subnet: no intern
   at the node's khaos address and with its name. It holds the node's SSM session:
   - **In:** SSH and hc to the stand-in are forwarded to the node's sshd and hc,
     unchanged. SSH runs end to end, so the node's host key is checked as today.
-  - **Out:** one SSH connection from the stand-in to the node, as a `khaos-tunnel` user
-    that has no shell and may only listen on `localhost:3128` (`restrict`,
-    `permitlisten`). Its `-R` gives the node the proxy at `localhost:3128`, and nothing
-    else.
+  - **Out (fallback):** one SSH connection from the stand-in to the node, as a
+    `khaos-tunnel` user that has no shell and may only listen on `localhost:3128`
+    (`restrict`, `permitlisten`). Its `-R` gives the node the host's proxy at
+    `localhost:3128`, and nothing else. It's used only when there's no VPC proxy (see
+    below), or while that proxy is down.
 - **The host's firewall applies unchanged.** To the rest of khaos, the stand-in is the
   node: `CTRL_TO_KHAOS`, trust group rules and the proxy's checks all see its address.
 - **TCP only.** The node has no DNS: the proxy resolves outside names. The khaos names
@@ -67,6 +69,36 @@ your host                                         AWS (private subnet: no intern
 - **The stand-in reaches AWS only through the edge proxy** (HTTPS `CONNECT`). The SSM
   endpoints for the region go on the stand-ins' own allow list, never the nodes'. That
   keeps "khaos reaches the internet only through the proxy" true.
+
+### A proxy in the VPC
+
+Without it, everything a node downloads goes AWS → the host → the internet, through
+SSM. That's slow, AWS egress is paid on it, and it stops when the host is down. So
+`deploy/aws` creates an edge proxy in the VPC by default (`proxy = true`).
+
+- **The proxy is a small ECS service** running the khaos edge proxy image, on
+  on-demand Fargate (0.25 vCPU).
+  - It runs in its own public subnet, with a public IP and no NAT gateway.
+  - Its security group allows in only 3128, only from the nodes' security group.
+    Outbound, it allows only 80 and 443.
+- **Nodes use it directly:** their security group allows out to it, and their
+  `HTTP(S)_PROXY` points at it. When it's down, the stand-in's `-R` to the host's
+  proxy takes over.
+- **The same rules as the host's proxy:**
+  - It never connects to private, link-local or CGNAT addresses, which covers the VPC's
+    own range and the metadata endpoints.
+  - It resolves names itself, through the VPC resolver.
+- **The domain list is pushed over SSM** by the host's node manager, the same way it
+  reaches a node:
+  - on every change to the global or local list, and on every (re)connect;
+  - as the whole effective list (global and local merged), on stdin to the proxy's
+    reload command, so the AWS proxy never holds a partial list.
+  - The AWS proxy has no sync key and never writes the global list. It's an extension
+    of the host's proxy, not a second host, so the merge and tombstones are
+    unchanged.
+- **Logs:** the node manager pulls the access logs over SSM, so `khaos proxy logs` shows
+  both proxies.
+- **`khaos status`** shows the VPC proxy's state, and when its list was last pushed.
 
 ### The Fargate backend
 
@@ -103,20 +135,23 @@ your host                                         AWS (private subnet: no intern
 
 ### AWS: network and access
 
-- **The subnet** is private, with no internet gateway and no NAT. The task's security
-  group allows **no inbound at all**. Outbound is 443 to VPC endpoints only:
+- **The nodes' subnet** is private, with no internet gateway and no NAT. The task's
+  security group allows **no inbound at all**. Outbound is 3128 to the VPC proxy, and
+  443 to VPC endpoints only:
   - `ssmmessages` (the sessions);
   - `ecr.api`, `ecr.dkr` and an S3 gateway endpoint (image pulls);
   - NFS (2049) to EFS.
 
   Endpoint policies restrict ECR and S3 to the khaos repositories and ECR's layer
   bucket.
-- **The task role** allows only `ssmmessages` (ECS Exec needs it). No other AWS access
+- **The proxy's subnet** is public, and holds only the proxy.
+- **The task role** allows only `ssmmessages` (ECS Exec needs it). The proxy's is the
+  same. No other AWS access
   in a node, unless the user gives it some with `cred set aws`, as on any host.
 - **AWS credentials on the host:** an IAM user only the node manager uses. Its key is
   stored root-only in `$STATE_DIR` (like the credential store). It's allowed only:
   - ECS run, update, stop, describe and tag, on the khaos cluster;
-  - `ssm:StartSession` on khaos-tagged tasks;
+  - `ssm:StartSession` on khaos-tagged tasks (the nodes and the proxy);
   - `iam:PassRole` for the khaos task and execution roles;
   - EFS access points.
 - **Setting up the AWS side** (VPC, subnet, endpoints, security group, cluster, EFS,
@@ -138,8 +173,11 @@ your host                                         AWS (private subnet: no intern
 - **CLAUDE.md invariants:**
   - Fargate nodes are reached only through their stand-ins, which are on the host's
     khaos network and under its firewall.
-  - A node in AWS has no inbound path, and outbound only to the SSM, ECR, S3 and EFS
-    endpoints.
+  - A node in AWS has no inbound path, and outbound only to the VPC proxy and the SSM,
+    ECR, S3 and EFS endpoints.
+  - "Khaos reaches the internet only through the proxy" becomes "through a khaos
+    proxy": the host's, or the VPC proxy. The VPC proxy's list is only ever pushed by
+    the host's node manager, over SSM.
   - Stand-ins reach AWS only through the proxy, and never hold AWS credentials.
   - The AWS key is root-only, and used only by the node manager.
   - `from=` doesn't apply on Fargate nodes; the host firewall at the stand-in does
@@ -147,15 +185,21 @@ your host                                         AWS (private subnet: no intern
 - **Known gaps, stated in the docs:**
   - The task role's credentials can be read from inside the node (Fargate can't
     block the metadata endpoint). They allow only `ssmmessages`.
-  - Throughput through SSM is a few MB/s at most.
-  - When the host is down, Fargate nodes keep running but can reach nothing.
-  - The node's internet traffic crosses AWS → the user's host → the internet, so AWS
-    egress is paid on it.
+  - Throughput through SSM is a few MB/s at most. With the VPC proxy, that applies
+    only to SSH and hc, not to downloads.
+  - When the host is down, Fargate nodes keep their VPC proxy (with the last pushed
+    list), but can't be reached and don't get list changes.
+  - Without the VPC proxy, the node's internet traffic crosses AWS → the user's host →
+    the internet, so AWS egress is paid on it.
+  - The VPC proxy is the one thing in AWS with internet access, so its security group
+    and image matter as much as the host's proxy.
 - **Testing:**
   - Locally: the backend interface gets a fake. The stand-in is tested against a plain
     container that plays the node, with the SSM hop replaced by a direct connection.
   - The real Fargate path: a CI job against an AWS account, run on demand. The dev
     container can't test it.
+- **Cost, always on:** the VPC proxy, about $9/month (0.25 vCPU on-demand Fargate),
+  plus the interface endpoints (about $7/month each per availability zone).
 - **Docs:** a guide, "Nodes on Fargate Spot", and the AWS module's README.
 
 ## Open questions
