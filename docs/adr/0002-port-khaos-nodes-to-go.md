@@ -207,6 +207,15 @@ short entry point, and the rest moves to pages, one topic each.
   - trust groups;
   - volumes: managed volumes (create, owner and mode, list, remove), a workspace
     several nodes share, and what `--purge` and `--replace` do to them;
+    - **no concurrency control:** khaos doesn't lock or merge anything in a shared
+      volume. Nodes that work on the same repository there must each use their own
+      git worktree (or branch); two agents in one checkout will overwrite each other.
+    - **sharing data, best practices:** volumes are per host. To share data across
+      hosts, or with machines outside khaos, mount a network drive (NFS, SMB) on each
+      host under `MOUNT_ROOTS` and give it to nodes as a host folder; nodes can't reach
+      the drive themselves, since khaos never reaches the LAN. The same rules apply:
+      a worktree per node, and no two hosts writing the same files. For code, a git
+      remote is often simpler than a shared drive.
   - other mounts: tmpfs and host folders (`MOUNT_ROOTS`);
   - allowing domains, and how the list is synced;
   - custom node images (ADR 0001).
