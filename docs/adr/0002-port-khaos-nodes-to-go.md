@@ -178,6 +178,52 @@ remote gate: the client shows the gate's reason and fix, not a bare "denied".
 - **Tests:** every command has a summary, every option a description; no line over 80;
   option descriptions are identical across commands; the README reference is current.
 
+### User documentation
+
+The README is 1,126 lines: architecture, guides and reference in one page. It becomes a
+short entry point, and the rest moves to pages, one topic each.
+
+- **The README** (aim: under ~200 lines):
+  - what khaos is, in one paragraph;
+  - the high-level diagram (one host, and how hosts connect);
+  - installation (`install.sh`, verifying it, requirements);
+  - a quick start for one host;
+  - links to everything else.
+- **`docs/architecture/`** — how it works:
+  - overview (the three tiers, networks, addresses);
+  - traffic policy and firewall;
+  - DNS;
+  - the edge proxy;
+  - the node manager and its gate;
+  - the controller;
+  - the security model (the invariants, for users).
+- **`docs/guides/`** — advanced setups, task first:
+  - several hosts (WireGuard, adding a host, pinning host keys);
+  - Tailscale and remote clients;
+  - coding agents and credentials;
+  - GitHub CLI and AWS CLI;
+  - trust groups;
+  - shared data (volumes, tmpfs, host folders);
+  - allowing domains, and how the list is synced;
+  - custom node images (ADR 0001).
+- **`docs/reference/`:**
+  - configuration (every `khaos.conf` key);
+  - commands (generated from the command table, like `khaos --help`);
+  - errors and exit codes.
+- **`docs/development.md`:** the dev container, tests, CI, releases. `docs/specs` and
+  `docs/adr` stay as they are.
+- **Style:**
+  - Clean, and no rambling. Each page starts with one line on what it covers and for
+    whom.
+  - Short sentences, and examples that run as written.
+  - No history ("previously…"), no repetition across pages: link instead.
+  - A page stays under ~300 lines; longer means it's two topics.
+  - Diagrams in Mermaid, as now.
+- **Checked in `make lint`:**
+  - links between pages resolve;
+  - the generated command reference is current;
+  - every page is reachable from the README.
+
 ### Code documentation
 
 - **Every package has a `doc.go`:** what it's for, what it must never do (its
@@ -364,7 +410,7 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
    the `--replace` rules).
    - **DNS:** after a node change, the node manager runs `khaos-setup.sh hosts` to
      rewrite CoreDNS's records (`local.hosts`) from the running containers
-     (`refresh_dns`). The Go code keeps calling it until step 10, rather than porting
+     (`refresh_dns`). The Go code keeps calling it until step 11, rather than porting
      the generator: `up` and `dns-watch` in `khaos-setup.sh` also write that file, and
      two writers would have to stay byte-identical. So the node manager image keeps
      `khaos-setup.sh`.
@@ -379,7 +425,7 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
 8. **The client:** `-H`, `--via`, `-J`, `--ssh-config`, the host-side add-ons, and
    `khaos host add|import|list` with the managed `known_hosts`. The fallback and
    `khaos-nodes.sh` are then deleted, and the docs say `khaos`.
-   - `khaos-setup.sh` stays bash (step 10), so the handoffs between it and `khaos` must
+   - `khaos-setup.sh` stays bash (step 11), so the handoffs between it and `khaos` must
      keep working:
      - **`khaos-setup.sh apply`, on the host** (`conf_apply`), only when the firewall
        rules need to change:
@@ -416,7 +462,14 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
      - pulling infrastructure images by digest;
      - the `khaos.node-interface` check on `node add`, which needs step 6 (or is added
        to the bash script first).
-10. **Later, a separate decision:** `khaos-setup.sh`.
+10. **Documentation:** the README cut down to the entry point, and the pages above
+    (`docs/architecture/`, `docs/guides/`, `docs/reference/`, `docs/development.md`).
+    - **Every earlier step already updates the docs it affects.** This step is the
+      restructure: moving sections out of the README, cutting repetition, and
+      everything saying `khaos`.
+    - It needs step 9b for the installation section. The move itself can start any
+      time, as its own PR.
+11. **Later, a separate decision:** `khaos-setup.sh`.
 
 After the port, and not part of this plan:
 [ADR 0003](0003-no-sudo-configurable-state.md) (no sudo, a user-chosen state directory
