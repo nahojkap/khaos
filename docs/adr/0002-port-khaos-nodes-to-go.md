@@ -35,7 +35,7 @@ minutes.
    `docker` CLI.
 3. **Releases:** versioned release downloads, and images with the same version.
 4. **Remote access through the system `ssh`** (no in-process SSH), but with pinned node
-   manager host keys and no root needed for `-H` (see Remote access).
+   manager host keys (see Remote access). Running without root is ADR 0003.
 5. **`khaos-setup.sh` later:** a separate decision after the rest is ported.
 6. **Messages and options may be cleaned up and simplified** during the port. Each change
    updates the tests, docs and help in the same PR, and is listed in its description.
@@ -48,7 +48,6 @@ minutes.
 9. **Recording a host's key:** both `khaos host add ID` (fingerprint shown to confirm)
    and an import from that host's `khaos status --machine`.
 10. **Install:** an install script that verifies before it installs.
-11. **No sudo for `khaos`, and a configurable state directory** (step 10, below).
 
 ## Design
 
@@ -107,8 +106,8 @@ library's), and **what to do**. The raw cause is kept for `--debug`, not shown f
 ```
 khaos: can't reach the node manager of host 2 (nodemgr@10.21.2.4)
   why: it refused your SSH key (Permission denied, publickey)
-  fix: you're running under sudo, which drops your SSH agent — run without sudo
-       (-H needs no root), or give the key: khaos -H 2 -i ~/.ssh/id_ed25519 …
+  fix: you're running under sudo, which drops your SSH agent — keep it with
+       sudo --preserve-env=SSH_AUTH_SOCK …, or give the key: khaos -H 2 -i KEY …
 ```
 
 - **One error type** (`errs.Error`: `What`, `Why`, `Fix []string`, `Cause error`,
@@ -132,7 +131,7 @@ status, and maps them:
 
 | ssh says | why, for the user | fix suggested |
 |---|---|---|
-| `Permission denied (publickey…)` | the node manager doesn't accept the key offered (none offered, wrong `-i`, or sudo dropped the agent) | which keys were tried (`ssh -v` summary); run without sudo, `-i KEY`, or add the key on that host: `khaos manager start --key-file …` |
+| `Permission denied (publickey…)` | the node manager doesn't accept the key offered (none offered, wrong `-i`, or sudo dropped the agent) | which keys were tried (`ssh -v` summary); keep the agent under sudo (`--preserve-env=SSH_AUTH_SOCK`), `-i KEY`, or add the key on that host: `khaos manager start --key-file …` |
 | `Host key verification failed`, `REMOTE HOST IDENTIFICATION HAS CHANGED` | the node manager's host key isn't the pinned one: a new manager, a new host, or someone in between | compare fingerprints (shown); if the host was set up again: `khaos host add ID --replace` |
 | no pinned key for that host | khaos doesn't know this node manager yet | `khaos host add ID` |
 | `Could not resolve hostname` | the name doesn't resolve here (not through a controller, not on the tailnet) | run from a host or its `ctl`, or `--via ADDR` |
@@ -328,85 +327,6 @@ remote gate: the client shows the gate's reason and fix, not a bare "denied".
     is for a host set up again; it shows the old and new fingerprints.
   - The node manager's host key is printed by `khaos manager start` and in `khaos
     status`, so you can compare it out of band.
-- **No root for `-H`:** remote commands only talk to a node manager over SSH, so `khaos`
-  doesn't require sudo for them. The user's own `SSH_AUTH_SOCK` works, and the "sudo
-  drops your agent" warning goes.
-
-### No sudo, configurable state (step 10)
-
-**Why sudo goes.** On the host, `khaos-nodes.sh` requires root for almost every command,
-yet it does almost nothing as root itself: node, credential, trust, volume and proxy
-changes already run in the node manager, as root in its container. What the host side
-needs is the Docker socket. Running under sudo also causes real trouble: it drops
-`SSH_AUTH_SOCK` (so `-H` can't use your agent) and `CONF` (the "stale CONF" problem),
-and it makes `--ssh-config` and `~/.config/khaos` ambiguous between root and you.
-
-**Who may manage a host.**
-- **On the host:** anyone who can use the Docker socket: root, or a member of the
-  `docker` group.
-- **This is no new power:** Docker access is root-equivalent, and such a user can
-  already `docker exec` into the node manager today. The ADR says it plainly, and so
-  will the README.
-- **The caller recorded** (`KHAOS_CALLER=host:<user>`) is the invoking user's name, from
-  the uid, not `SUDO_USER`.
-
-**What changes:**
-- **`khaos` never needs root** for `node`, `volume`, `cred`, `trust-group`, `proxy`,
-  `controller`, `manager`, `status`, `host`, or `-H`. It refuses to run as root via sudo
-  only where that would write to root's home by mistake (`--ssh-config`,
-  `~/.config/khaos`), and says so.
-- **The host side never touches the state directory itself.** What it does there today
-  moves into the node manager:
-  - `manager start` creates and checks the state directory with a one-shot container of
-    the node manager image (`khaos manager init`, run by Docker as root, the directory
-    mounted at the same path). The files stay root-owned and the user never writes them.
-  - `controller start` creates its host keys and Tailscale state through the node manager.
-  - `cred share` (and `login --to`): the node manager hands this host's stored value to
-    its own host caller in the reply's NUL frame (`KHAOS_TRUST=host` only, never
-    printed). The client sends it on to the other host's manager. This is the one place
-    a node manager returns a secret, and it is stated as an exception in the credentials
-    invariant.
-  - The `MOUNT_ROOTS` check and the image checks use the Docker API (no file access).
-- **`khaos-setup.sh` still needs root** (iptables, WireGuard, systemd), with `sudo`, until
-  its own port. It reads the same config.
-
-**The state directory and the config file:**
-- **Chosen by the user**, in this order:
-  1. `--state-dir DIR` or `--config FILE` on the command line;
-  2. `KHAOS_STATE_DIR` or `KHAOS_CONFIG` in the environment;
-  3. `state_dir` in the config file;
-  4. the defaults.
-- **The defaults:** config `~/.config/khaos/khaos.conf`, then `/etc/khaos/khaos.conf`;
-  state `/var/lib/khaos`. State is not configuration, so it doesn't belong in `/etc`.
-  There's no migration from `/etc/khaos` (no backwards compatibility); the README says
-  how to move it by hand or point `state_dir` at it.
-- **Checked before any use, by the node manager** (it writes there as root):
-  - an absolute path, not a symlink;
-  - every ancestor owned by root or the invoking user, and not group- or world-writable;
-  - the directory itself root-owned, 0755, with the root-only parts (`creds`, `trust`)
-    0700 as today.
-
-  A path such as `/tmp/khaos` is refused, with the reason and a fix. This keeps other
-  users from swapping a directory under the node manager's writes.
-- **One state directory per host.** The option chooses where it is, not how many:
-  networks, container names and addresses are per host. The running node manager carries
-  its state directory as a label (`khaos.state-dir`), and `khaos` refuses a
-  `--state-dir` or `KHAOS_STATE_DIR` that differs from it, showing both. `khaos-setup.sh`
-  takes the same `--config`, and `khaos status` shows the config file and the state
-  directory in use, and where each came from.
-- **The invariant is unchanged:** `$STATE_DIR` is mounted at the same path in the
-  manager, wherever it is.
-
-**Tests:**
-- The suites run as a non-root user in the docker group, no sudo.
-- The dev container keeps its own state directory, now through `--state-dir` or
-  `KHAOS_STATE_DIR` instead of a `STATE_DIR` line in the dev conf.
-- A suite covers:
-  - the precedence order;
-  - the ancestor checks (a user-writable parent, a symlink, `/tmp`);
-  - the mismatch with the running manager's state directory;
-  - `cred share` without root;
-  - refusals of root via sudo where they apply.
 
 ### During the port
 
@@ -444,9 +364,9 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
    the `--replace` rules).
 7. **`controller`, `manager`, `status`** (host side). The version checks replace
    `mgr_script_current`.
-8. **The client:** `-H`, `--via`, `-J`, `--ssh-config`, the host-side add-ons, `khaos
-   host add|import|list` with the managed `known_hosts`, and no root for `-H`. The fallback and `khaos-nodes.sh` are then
-   deleted, and the docs say `khaos`.
+8. **The client:** `-H`, `--via`, `-J`, `--ssh-config`, the host-side add-ons, and
+   `khaos host add|import|list` with the managed `known_hosts`. The fallback and
+   `khaos-nodes.sh` are then deleted, and the docs say `khaos`.
 9. **Releases:**
    - the release workflow: images to `ghcr.io/nahojkap/`, binaries with the image
      digests built in, cosign and minisign signatures;
@@ -456,8 +376,8 @@ Each step is its own PR and passes `make lint`, `make test` and `make demo`:
      `khaos.node-interface` check on `node add`.
 
    This can move earlier, since it doesn't depend on the port.
-10. **No sudo for `khaos`; the state directory and config chosen by the user** (see
-    No sudo, configurable state below). Needs steps 7 and 8.
+10. **No sudo for `khaos`; the state directory and config chosen by the user:**
+    [ADR 0003](0003-no-sudo-configurable-state.md). Needs steps 7 and 8.
 11. **Later, a separate decision:** `khaos-setup.sh`.
 
 Rough size: 6,000–8,000 lines of Go including unit tests, at roughly one step per PR.
@@ -487,11 +407,6 @@ Rough size: 6,000–8,000 lines of Go including unit tests, at roughly one step 
   comes from its own release line, by tag, checked against the node interface.
 - **A new invariant:** a node's image declares a supported `khaos.node-interface`, and is
   never the controller's or the node manager's image (by image ID).
-- **Invariants after step 10:**
-  - `khaos` runs without root: host access is Docker access.
-  - The host side never writes the state directory; only the node manager does.
-  - The state directory passes the ownership checks before any write.
-  - The one secret a node manager returns is `cred share`'s, to its host caller only.
 - **New commands:** `khaos host add|import|list` (pinned node manager keys) and
   `khaos version`.
 - **Fast tests:** most logic gets unit tests; the sandbox suites stay as the integration
