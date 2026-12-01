@@ -1,0 +1,178 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/nahojkap/khaos/internal/ui"
+	"github.com/nahojkap/khaos/internal/version"
+)
+
+// result is what a command line did.
+type result struct {
+	exit     int
+	out, err string
+	script   []string // the argv the script was exec'd with
+	env      []string
+}
+
+func run(t *testing.T, env []string, args ...string) result {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	var r result
+	a := &App{
+		Table: Table(), UI: &ui.UI{Out: &out, Err: &errOut}, Env: env, Script: "/s/khaos-nodes.sh",
+		Exec: func(path string, argv, env []string) error {
+			if path != argv[0] {
+				t.Errorf("exec %s as %s", path, argv[0])
+			}
+			r.script, r.env = argv, env
+			return errors.New("exec: no such file")
+		},
+	}
+	r.exit = a.Main(context.Background(), args)
+	r.out, r.err = out.String(), errOut.String()
+	return r
+}
+
+func TestVersion(t *testing.T) {
+	if r := run(t, nil, "version"); r.exit != 0 || r.out != "khaos "+version.Version+"\n" || r.script != nil {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestFallbackKeepsArgumentsAndEnvironment(t *testing.T) {
+	env := []string{"NODEMGR=1", "KHAOS_TRUST=host", "KHAOS_CRED_VALUE=v"}
+	for _, c := range []struct{ in, want []string }{
+		{[]string{"node", "list"}, []string{"node", "list"}},
+		{
+			[]string{"-H", "1,2", "-i", "k", "-J", "j", "--via", "v", "node", "add", "web", "--", "sh", "-c", "a; b $c"},
+			[]string{"-H", "1,2", "-i", "k", "-J", "j", "--via", "v", "node", "add", "web", "--", "sh", "-c", "a; b $c"},
+		},
+		{[]string{"cred", "set", "x", "--debug", ""}, []string{"cred", "set", "x", "--debug", ""}},
+		{[]string{"--debug", "volume", "list"}, []string{"volume", "list"}},
+		{[]string{"volume"}, []string{"volume"}},
+		{[]string{"proxy", "--help"}, []string{"proxy", "--help"}},
+		{[]string{"help", "node"}, []string{"node", "--help"}},
+	} {
+		r := run(t, env, c.in...)
+		if want := append([]string{"/s/khaos-nodes.sh"}, c.want...); !slices.Equal(r.script, want) || !slices.Equal(r.env, env) {
+			t.Errorf("%q: exec %q with %q", c.in, r.script, r.env)
+		}
+	}
+	for _, g := range []string{"node", "volume", "cred", "trust-group", "proxy", "controller", "manager"} {
+		if r := run(t, nil, g, "x"); r.script == nil {
+			t.Errorf("%s doesn't fall back", g)
+		}
+	}
+}
+
+func TestFallbackFails(t *testing.T) {
+	r := run(t, nil, "-H", "1", "cred", "set", "claude", "--value", "sk-MARKER")
+	if r.exit != 1 || !strings.Contains(r.err, "'cred' isn't in this khaos yet") || strings.Contains(r.err, "cause") {
+		t.Errorf("%+v", r)
+	}
+	for _, r := range []result{
+		run(t, nil, "--debug", "cred", "--value", "sk-MARKER"),
+		run(t, []string{"KHAOS_DEBUG=1"}, "cred", "--value", "sk-MARKER"),
+	} {
+		if !strings.Contains(r.err, "cause: exec: no such file") || strings.Contains(r.err, "MARKER") {
+			t.Errorf("%+v", r)
+		}
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "no command"},
+		{[]string{"bogus"}, "unknown command 'bogus'"},
+		{[]string{"help", "bogus"}, "unknown command 'bogus'"},
+		{[]string{"-x", "node"}, "unknown option '-x'"},
+		{[]string{"-H"}, "-H needs a value"},
+		{[]string{"-H", "", "node"}, "-H needs a value"},
+		{[]string{"version", "--value=sk-MARKER"}, "version: unknown option '--value'"},
+		{[]string{"version", "x"}, "version: too many arguments"},
+		{[]string{"-H", "2", "version"}, "version: runs here"},
+	} {
+		r := run(t, nil, c.args...)
+		if r.exit != 2 || !strings.Contains(r.err, c.want) || !strings.Contains(r.err, "\nusage: khaos") ||
+			strings.Contains(r.err, "MARKER") || r.script != nil || r.out != "" {
+			t.Errorf("%q: %+v", c.args, r)
+		}
+	}
+}
+
+func TestParse(t *testing.T) {
+	c := &Command{Path: "x", MaxArgs: 3, Options: []Option{{"--tag", "T", "a tag"}, {"--all", "", "all"}}}
+	in, err := parse(c, []string{"a", "--tag", "-v", "--all", "-", "--", "--tag"})
+	if err != nil || !slices.Equal(in.Args, []string{"a", "-", "--tag"}) || in.Options["--tag"] != "-v" || len(in.Options) != 2 {
+		t.Errorf("%+v %v", in, err)
+	}
+	for _, bad := range [][]string{{"--tag"}, {"--all", "--all"}, {"a", "b", "c", "d"}} {
+		if _, err := parse(c, bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if got := c.usage(); got != "khaos x [--tag T] [--all]" {
+		t.Error(got)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	want := run(t, nil, "help")
+	if want.exit != 0 || !strings.Contains(want.out, "trust-group") {
+		t.Errorf("%+v", want)
+	}
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"-H", "1", "--help"}} {
+		if r := run(t, nil, args...); r.exit != 0 || r.out != want.out {
+			t.Errorf("%q: %+v", args, r)
+		}
+	}
+	byHelp, byOption := run(t, nil, "help", "version"), run(t, nil, "version", "--help")
+	if byHelp.exit != 0 || byHelp.out != byOption.out || !strings.HasPrefix(byHelp.out, "Usage: khaos version\n\nThe version") {
+		t.Errorf("%+v", byHelp)
+	}
+	layout := commandHelp(&Command{
+		Path: "x y", Args: "Z", Summary: "Do it.", Topic: "xs", Examples: []string{"khaos x y 1"},
+		Options: []Option{{"--tag", "T", "only T"}, {"--all", "", "all of them"}},
+	})
+	if layout != "Usage: khaos x y Z [--tag T] [--all]\n\nDo it.\n\nOptions:\n  --tag T   only T\n  --all     all of them\n\n"+
+		"Examples:\n  khaos x y 1\n\nMore: khaos help xs\n" {
+		t.Error(layout)
+	}
+}
+
+// The rules every entry of the table keeps.
+func TestTable(t *testing.T) {
+	described := map[string]Option{}
+	seen := map[string]bool{}
+	help := overview(Table())
+	for _, c := range Table() {
+		if c.Summary == "" || seen[c.Path] || len(c.Examples) > 3 {
+			t.Errorf("%s: no summary, twice in the table, or over three examples", c.Path)
+		}
+		seen[c.Path] = true
+		if c.Run != nil {
+			help += commandHelp(c)
+		}
+		for _, o := range c.Options {
+			if d, ok := described[o.Name]; o.Summary == "" || ok && d != o {
+				t.Errorf("%s %s: no description, or not the same as elsewhere", c.Path, o.Name)
+			}
+			described[o.Name] = o
+		}
+	}
+	for _, l := range strings.Split(help, "\n") {
+		if utf8.RuneCountInString(l) > 80 {
+			t.Errorf("over 80 columns: %s", l)
+		}
+	}
+}

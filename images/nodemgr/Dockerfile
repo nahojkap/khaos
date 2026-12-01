@@ -13,14 +13,18 @@
 # reads the other hosts' lists (as nodemgr@10.21.<id>.4, with this host's sync key)
 # and merges them. A sync key can only read that list.
 #
-# Build from the folder holding khaos-setup.sh and khaos-nodes.sh (after khaos-base,
-# the khaos-node image without its agent CLIs: see images/khaos-node/Dockerfile):
+# Build from the folder holding khaos-setup.sh and khaos-nodes.sh (after khaos-base, the
+# khaos-node image without its agent CLIs: see images/khaos-node/Dockerfile, and
+# khaos-bin, the khaos binary: images/khaos-bin/Dockerfile):
 #   docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
 
 ARG BASE_IMAGE=khaos-base:latest
 ARG DOCKER_CLI_IMAGE=docker:28-cli
+ARG BIN_IMAGE=khaos-bin:latest
 
 FROM ${DOCKER_CLI_IMAGE} AS dockercli
+
+FROM ${BIN_IMAGE} AS khaosbin
 
 FROM ${BASE_IMAGE}
 
@@ -36,6 +40,7 @@ RUN apt-get update \
  && usermod -p '*' nodemgr
 
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=khaosbin /khaos /usr/local/bin/khaos
 COPY khaos-setup.sh khaos-nodes.sh /opt/khaos/
 COPY images/nodemgr/nodemgr-run images/nodemgr/nodemgr-sync /usr/local/bin/
 

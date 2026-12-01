@@ -43,6 +43,7 @@ jobs:
           sudo install -m 755 "$RUNNER_TEMP/shellcheck-v$SHELLCHECK_VERSION/shellcheck" /usr/local/bin/shellcheck
           shellcheck --version
       - run: make lint
+      - run: make unit
       - name: tests/help.sh (needs neither Docker nor root)
         run: tests/help.sh
 
