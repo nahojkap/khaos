@@ -1,6 +1,6 @@
 # ADR 0003: No sudo for `khaos`; a user-chosen state directory and config
 
-- **Status:** Proposed — after the Go port (decided 2026-11-28); questions 1–2 open
+- **Status:** Proposed — after the Go port (decided 2026-11-28); questions 1–3 open
 - **Date:** 2026-11-28
 - **Depends on:** [ADR 0002](0002-port-khaos-nodes-to-go.md) — after the whole Go port
   (it builds on its `manager` and client steps, 7 and 8); not one of its steps
