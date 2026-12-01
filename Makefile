@@ -10,7 +10,7 @@ KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id
 
 SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-creds.sh \
               images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh tests/lib.sh tests/volumes.sh tests/creds.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh tests/help.sh \
+              .devcontainer/post-create.sh .devcontainer/docker-nft.sh tests/docker-nft.sh tests/lib.sh tests/volumes.sh tests/creds.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh tests/help.sh \
               images/khaos-node/khaos-hc-peers.sh
 DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
@@ -33,13 +33,14 @@ endif
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
-lint: ## shellcheck, hadolint, actionlint; CI in step with the Makefile; no names from before one controller per host
+lint: ## shellcheck, hadolint, actionlint; the dev container's Docker setup (stubs); CI in step with the Makefile; no names from before one controller per host
 	@echo "no stale controller names"
 	! grep -nE 'node add [^`|]*--(controller|tailscale|publish)|remote[- ]controller' README.md khaos.conf.example \
 	  khaos-nodes.sh images/*/*.yaml images/*/Dockerfile images/*/*.sh
 	! grep -nE 'CTRL_INTERNET|PUBLISHED_TO_CTRL|NODE_CTRL_IMAGE' khaos-nodes.sh khaos-setup.sh khaos.conf.example \
 	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh images/nodemgr/nodemgr-run
 	shellcheck -x $(SCRIPTS)
+	tests/docker-nft.sh
 	@echo "docker-bake.hcl (CI) builds what make images builds"
 	[ "$$(grep -E '^ *tags *=' docker-bake.hcl | grep -o '"khaos-[a-z]*:latest"' | tr -d '"' | sort | tr '\n' ' ')" = \
 	  "$$(sed -n '/^images:/,/^$$/p' Makefile | grep -o -- '-t khaos-[a-z]*' | sed 's/^-t //; s/$$/:latest/' | sort | tr '\n' ' ')" ]
