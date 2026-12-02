@@ -25,12 +25,14 @@ step "set-up: the node manager and the controller"
 manager_and_ctl
 
 step "1. controller start --ts-authkey-file: stored root-only, redacted in the audit log"
+log0=$(log_lines)   # the audit log before this step: older lines can't pass it
 f=$(mktemp); printf '%s\n' "$TSKEY" >"$f"
 kn controller start --ts-authkey-file "$f" >/dev/null
 rm -f "$f"
 eq "$(sudo stat -c '%a %U' "$KEYFILE")" "600 root" "key file"
 eq "$(sudo cat "$KEYFILE")" "$TSKEY" "key file content"
-kn manager logs 99999 | matches -F -- '--ts-authkey \<redacted\>' || fail "audit log: not redacted"
+kn manager logs 99999 | tail -n +$((log0 + 1)) | matches -F -- '--ts-authkey <redacted>' \
+  || fail "audit log: not redacted"
 kn manager logs 99999 | matches -F "$TSKEY" && fail "the key is in the audit log"
 docker inspect ctl nodemgr | matches -F "$TSKEY" && fail "the key is in docker inspect"
 
