@@ -19,7 +19,7 @@ const Script = "/opt/khaos/khaos-nodes.sh"
 // App is khaos, with the outside world it needs.
 type App struct {
 	Table  []*Command
-	UI     *ui.UI
+	UI     ui.UI
 	Env    []string
 	Script string
 	// Exec replaces this process; it returns only if it fails.
@@ -27,7 +27,7 @@ type App struct {
 }
 
 // New is the real App.
-func New(u *ui.UI) *App {
+func New(u ui.UI) *App {
 	return &App{Table: Table(), UI: u, Env: os.Environ(), Script: Script, Exec: syscall.Exec}
 }
 

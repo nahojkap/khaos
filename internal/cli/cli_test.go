@@ -26,7 +26,7 @@ func run(t *testing.T, env []string, args ...string) result {
 	var out, errOut bytes.Buffer
 	var r result
 	a := &App{
-		Table: Table(), UI: &ui.UI{Out: &out, Err: &errOut}, Env: env, Script: "/s/khaos-nodes.sh",
+		Table: Table(), UI: &ui.Term{Out: &out, Err: &errOut}, Env: env, Script: "/s/khaos-nodes.sh",
 		Exec: func(path string, argv, env []string) error {
 			if path != argv[0] {
 				t.Errorf("exec %s as %s", path, argv[0])

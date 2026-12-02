@@ -8,7 +8,7 @@ import (
 
 func TestOutput(t *testing.T) {
 	var out, err bytes.Buffer
-	u := &UI{Out: &out, Err: &err}
+	u := &Term{Out: &out, Err: &err}
 	u.Logf("did %s", "it")
 	u.Warnf("but")
 	u.Printf("res %d\n", 1)
