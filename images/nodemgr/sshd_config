@@ -8,7 +8,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
 ExposeAuthInfo yes
-ForceCommand sudo -n /usr/local/bin/nodemgr-run
+ForceCommand sudo -n /usr/local/bin/khaos gate
 PermitTTY no
 AllowTcpForwarding no
 AllowStreamLocalForwarding no

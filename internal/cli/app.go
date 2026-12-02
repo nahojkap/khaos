@@ -3,11 +3,17 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"syscall"
+	"time"
 
+	"golang.org/x/sys/unix"
+
+	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/errs"
+	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/version"
 )
@@ -23,12 +29,23 @@ type App struct {
 	Env    []string
 	Script string
 	// Exec replaces this process; it returns only if it fails.
-	Exec func(path string, argv, env []string) error
+	Exec  func(path string, argv, env []string) error
+	Stdin io.Reader
+	// Gate is the node manager's gate ('khaos gate') on this App.
+	Gate func() *gate.Gate
 }
 
 // New is the real App.
 func New(u ui.UI) *App {
-	return &App{Table: Table(), UI: u, Env: os.Environ(), Script: Script, Exec: syscall.Exec}
+	a := &App{Table: Table(), UI: u, Env: os.Environ(), Script: Script, Exec: syscall.Exec, Stdin: os.Stdin}
+	a.Gate = func() *gate.Gate {
+		return &gate.Gate{
+			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Roles: gate.EngineRoles(docker.Connect),
+			Script: a.Script, Exec: a.Exec, Umask: unix.Umask, Now: time.Now,
+			Conf: gate.ConfPath, SyncKeys: gate.SyncKeysPath, Console: gate.ConsolePath,
+		}
+	}
+	return a
 }
 
 // Main runs a command line (without the program's name) and gives the exit code.
@@ -115,6 +132,8 @@ func (a *App) env(name string) string {
 func unknown(name string) error {
 	return errs.Usagef(overviewUsage, "unknown command '%s' (see khaos help)", name)
 }
+
+func runGate(ctx context.Context, in *Input) error { return in.App.Gate().Run(ctx) }
 
 func runVersion(_ context.Context, in *Input) error {
 	in.App.UI.Printf("khaos %s\n", version.Version)

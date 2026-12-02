@@ -105,7 +105,7 @@ func (c Call) argv() []string {
 	return append(argv, "--", c.Target.Addr, "nodemgr")
 }
 
-// nulJoin ends every argument with a NUL, as nodemgr-run reads them.
+// nulJoin ends every argument with a NUL, as the node manager's gate reads them.
 func nulJoin(args []string) string {
 	var b strings.Builder
 	for _, a := range args {

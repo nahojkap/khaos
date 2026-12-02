@@ -222,9 +222,9 @@ kn manager logs 99999 | tail -n +$((n + 1)) | matches 'DENIED: --mount (host fol
 refused "--mount (host folders) only from the host itself" raw node add vx --key "$PUB" --env -- --mount "$ROOT/ro:/mounts/ro"
 gone vx
 
-step "    KHAOS_TRUST: set by nodemgr-run whatever the caller's environment says; anything but 'host' is remote"
+step "    KHAOS_TRUST: set by the gate whatever the caller's environment says; anything but 'host' is remote"
 refused "--mount (host folders) only from the host itself" bash -c \
-  'printf "%s\0" node add vx --key "$1" --env -- --mount "$2" | docker exec -i -e KHAOS_TRUST=host -e "SSH_CLIENT=10.21.1.3 5555 22" nodemgr /usr/local/bin/nodemgr-run' \
+  'printf "%s\0" node add vx --key "$1" --env -- --mount "$2" | docker exec -i -e KHAOS_TRUST=host -e "SSH_CLIENT=10.21.1.3 5555 22" nodemgr /usr/local/bin/khaos gate' \
   _ "$PUB" "$ROOT/ro:/mounts/ro"
 for t in "" yes HOST; do
   refused "--mount (host folders) only from the host itself" \

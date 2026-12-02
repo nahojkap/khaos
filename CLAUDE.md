@@ -20,7 +20,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - Controller → khaos is governed by `CTRL_TO_KHAOS` only, and only from `ctl`'s address;
   remote access hops through a host's `ctl`.
 - Nothing remote may manage the controller or the node manager — only khaos nodes
-  (enforced in `nodemgr-run` and by `khaos-nodes.sh`).
+  (enforced in `khaos gate` and by `khaos-nodes.sh`).
 - CoreDNS never resolves outside names (answers SERVFAIL); only `ctl` as a Tailscale
   gateway with direct internet has public resolvers after it. Khaos reaches the
   internet only through the proxy.
@@ -28,16 +28,16 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - Proxy domains: global list = state file (domain, add|del, 20-digit ns time, host id);
   merge = newest per domain (ties: higher host id); tombstones are kept. Sync is
   pull-only from the node manager with the host's sync key; a sync key may ONLY run
-  `proxy state` (enforced in `nodemgr-run`). Local list is never synced.
+  `proxy state` (enforced in `khaos gate`). Local list is never synced.
 - All node and proxy changes go through the node manager, the host's own too (via
-  `docker exec` into `nodemgr-run`, caller `KHAOS_CALLER=host:<user>`); only
+  `docker exec` into `khaos gate`, caller `KHAOS_CALLER=host:<user>`); only
   `manager start/stop/logs` act directly. An SSH caller can never pass as the host.
 - Arguments to the node manager are never parsed by a shell (no eval, no
   SSH_ORIGINAL_COMMAND).
 - Bind-mount paths for node data must be identical on host and in the manager
   (`$STATE_DIR` mounted at the same path).
 - Mounts: host folders only from the host (`KHAOS_TRUST=host`, set only
-  by `nodemgr-run`), only under `MOUNT_ROOTS`, and mount options are always built by
+  by `khaos gate`), only under `MOUNT_ROOTS`, and mount options are always built by
   khaos-nodes.sh (never passed through). Targets only `/mounts/<name>` and the workspace
   volume's `/workspace/data`. Volume data lives only in `$STATE_DIR/volumes`; `--purge`
   never deletes volumes. Never mounts on `ctl` or the node manager (except the manager's
@@ -60,7 +60,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   environment); the pinned binary is never replaced in a node.
 - Secrets (credentials, Tailscale auth keys) are never in an argv (`/proc/*/cmdline`
   is world-readable on the host), a log or output: they travel in the NUL arguments,
-  `nodemgr-run` redacts them and moves them into env (`KHAOS_CRED_VALUE`,
+  `khaos gate` redacts them and moves them into env (`KHAOS_CRED_VALUE`,
   `KHAOS_TS_AUTHKEY`); `tailscale up` gets `--auth-key=file:PATH`.
 - Scripts are `set -euo pipefail`; keep them idempotent (`up`/`apply` re-runnable).
 
@@ -69,7 +69,9 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   inside the container only. Never run `khaos-setup.sh` against a real host from here.
 - `CONF` points at `.devcontainer/khaos.dev.conf` (STATE_DIR=/etc/khaos-dev).
 - Go port (docs/adr/0002, its Standards apply): `khaos` in `cmd/`, `internal/`; a group not
-  yet ported falls back to `khaos-nodes.sh` (the table in `internal/cli`). Go runs in
+  yet ported falls back to `khaos-nodes.sh` (the table in `internal/cli`). The node
+  manager's gate is `khaos gate` (`internal/gate`: a rule changes with its row in
+  `rules_test.go`); it reads khaos.conf with `internal/conf`, never a shell. Go runs in
   Docker only: `make unit`, `make bin`; versions are pinned in `images/khaos-bin/Dockerfile`
   (Go) and the Makefile (golangci-lint).
 - Before finishing a change: `make lint` (and `make unit` for Go), for networking changes `make test`

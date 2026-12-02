@@ -6,7 +6,7 @@
 #
 # It holds the Docker socket and /etc/khaos, so SSH is locked down: one user
 # (nodemgr), key-only, no shell, no tty, no forwarding, no sftp — every login runs
-# nodemgr-run, which only allows khaos-node operations and logs them to
+# 'khaos gate', which only allows khaos-node operations and logs them to
 # $STATE_DIR/khaos-nodemgr.log (/etc/khaos/khaos-nodemgr.log by default).
 #
 # It also keeps the proxy's allowed domains in sync: every SYNC_INTERVAL seconds it
@@ -42,15 +42,15 @@ RUN apt-get update \
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=khaosbin /khaos /usr/local/bin/khaos
 COPY khaos-setup.sh khaos-nodes.sh /opt/khaos/
-COPY images/nodemgr/nodemgr-run images/nodemgr/nodemgr-sync /usr/local/bin/
+COPY images/nodemgr/nodemgr-sync /usr/local/bin/
 
-# nodemgr may run exactly one thing as root: the restricted wrapper
+# nodemgr may run exactly one thing as root: the gate, 'khaos gate'
 COPY images/nodemgr/sudoers /etc/sudoers.d/khaos-nodes
 
 COPY images/nodemgr/sshd_config /etc/ssh/sshd_config
 # modes set here, not with COPY --chmod: that needs BuildKit (Docker 20's default builder lacks it)
 RUN chmod 755 /opt/khaos/khaos-setup.sh /opt/khaos/khaos-nodes.sh \
-      /usr/local/bin/nodemgr-run /usr/local/bin/nodemgr-sync \
+      /usr/local/bin/nodemgr-sync \
  && chown root:root /etc/sudoers.d/khaos-nodes && chmod 440 /etc/sudoers.d/khaos-nodes \
  && visudo -cf /etc/sudoers.d/khaos-nodes >/dev/null
 

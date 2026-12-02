@@ -63,6 +63,10 @@ func Table() []*Command {
 		{Path: "controller", Summary: "this host's controller, ctl"},
 		{Path: "manager", Summary: "this host's node manager"},
 		{
+			Path: "gate", Run: runGate,
+			Summary: "The node manager's gate: what an SSH login to it runs.",
+		},
+		{
 			Path: "version", Summary: "The version of this khaos.", Run: runVersion,
 			Examples: []string{"khaos version"},
 		},

@@ -278,13 +278,13 @@ sequenceDiagram
     participant A as Admin<br/>(any host's ctl)
     participant K as khaos-nodes.sh -H 2
     participant M as nodemgr on host 2<br/>sshd: one user, no shell
-    participant R as nodemgr-run (root)
+    participant R as khaos gate (root)
     participant D as Docker on host 2
 
     A->>K: node add web --key-file ~/.ssh/id.pub -- my-app
     K->>K: read key files / GitHub keys locally
     K->>M: ssh nodemgr@nodemgr.ctl.h2.khaos.internal<br/>arguments NUL-separated on stdin
-    M->>R: ForceCommand → sudo nodemgr-run
+    M->>R: ForceCommand → sudo khaos gate
     R->>R: allow-list check (khaos nodes only)<br/>audit → $STATE_DIR/khaos-nodemgr.log
     R->>D: khaos-nodes.sh node add web …
     D-->>A: IP, DNS name, known_hosts line, ssh config
@@ -293,7 +293,7 @@ sequenceDiagram
 The node manager holds the Docker socket, so it's locked down:
 - **SSH:** one user, key-only. Logins get no shell, terminal, port forwarding or file
   transfer.
-- **Commands:** every login runs `nodemgr-run`. It accepts `node add`, `node remove`,
+- **Commands:** every login runs the gate, `khaos gate`. It accepts `node add`, `node remove`,
   `node keys`, `node info`, `node list` and `node status` **only for khaos nodes**, plus `proxy domains`, `proxy sync` and
   `proxy logs`. Other hosts' sync keys may only run `proxy state`, which reads the
   domain list. It refuses the controller (`controller …`, and the name `ctl` in any
@@ -302,7 +302,7 @@ The node manager holds the Docker socket, so it's locked down:
   interprets them. Anything after `--` is only ever the command run inside the new node.
 - **The host goes through it too:** on the host, `khaos-nodes.sh` doesn't touch Docker
   itself for nodes or the proxy. It hands the command to the node manager with
-  `docker exec` (no SSH), into the same `nodemgr-run`. As the host's root, that caller
+  `docker exec` (no SSH), into the same gate. As the host's root, that caller
   may also manage the controller (`controller start/stop`) and the proxy. Only
   `manager start/stop/logs` run directly on the host, so the node manager must be
   running for anything else. It runs its own copy of `khaos-nodes.sh` and
@@ -455,10 +455,9 @@ can jump through another host's `ctl`.
 │   │   └── entrypoint.sh     builds squid.conf (mode, blocked ranges, allow-list)
 │   ├── nodemgr/              khaos-nodemgr image: the node manager
 │   │   ├── Dockerfile
-│   │   ├── nodemgr-run       the only command its SSH login can run
 │   │   ├── nodemgr-sync      main process: syncs the proxy domain list with other hosts
-│   │   ├── sshd_config       one user, no shell/tty/forwarding, ForceCommand nodemgr-run
-│   │   └── sudoers           nodemgr may run only nodemgr-run as root
+│   │   ├── sshd_config       one user, no shell/tty/forwarding, ForceCommand khaos gate
+│   │   └── sudoers           nodemgr may run only 'khaos gate' as root
 │   └── wg-tools/             khaos-wg image: `wg`, for hosts without wireguard-tools
 │       └── Dockerfile
 ├── .devcontainer/            dev container (Docker-in-Docker sandbox + Claude Code)
