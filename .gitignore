@@ -4,3 +4,5 @@ khaos.conf
 *.key
 # Compose settings with SSH keys (images/khaos-node/.env.example is the template)
 .env
+# built by make bin
+/bin/

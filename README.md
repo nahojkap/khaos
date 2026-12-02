@@ -1086,7 +1086,9 @@ never on your machine. It includes **Claude Code**; see `CLAUDE.md` for the proj
 notes it uses.
 
 ```bash
-make lint      # shellcheck + hadolint
+make lint      # shellcheck + hadolint + golangci-lint
+make unit      # Go unit tests (in Docker, no Go needed)
+make bin       # the khaos binary, in bin/
 make images    # build the images
 make test      # khaos-setup.sh up + isolation/DNS tests
 make demo      # demo-core, then every suite in tests/

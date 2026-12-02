@@ -68,7 +68,11 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - This dev container uses Docker-in-Docker: `make up/test/demo/down` change networking
   inside the container only. Never run `khaos-setup.sh` against a real host from here.
 - `CONF` points at `.devcontainer/khaos.dev.conf` (STATE_DIR=/etc/khaos-dev).
-- Before finishing a change: `make lint`, and for networking changes `make test`
+- Go port (docs/adr/0002, its Standards apply): `khaos` in `cmd/`, `internal/`; a group not
+  yet ported falls back to `khaos-nodes.sh` (the table in `internal/cli`). Go runs in
+  Docker only: `make unit`, `make bin`; versions are pinned in `images/khaos-bin/Dockerfile`
+  (Go) and the Makefile (golangci-lint).
+- Before finishing a change: `make lint` (and `make unit` for Go), for networking changes `make test`
   (and `make demo` for khaos-nodes / node manager changes).
   One suite alone: `make suite SUITE=<name>`; each suite in `tests/` sets up what it
   needs, so it runs on its own.

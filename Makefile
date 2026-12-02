@@ -12,7 +12,7 @@ SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh imag
               images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
               .devcontainer/post-create.sh .devcontainer/docker-nft.sh tests/docker-nft.sh tests/lib.sh tests/volumes.sh tests/creds.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh tests/help.sh \
               images/khaos-node/khaos-hc-peers.sh
-DOCKERFILES = images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
+DOCKERFILES = images/khaos-bin/Dockerfile images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
 HADOLINT   = hadolint/hadolint:v2.15.1
 ACTIONLINT = rhysd/actionlint:1.7.12
@@ -28,12 +28,12 @@ $(error usage: make suite SUITE=<one of: $(SUITES)>)
 endif
 endif
 
-.PHONY: help lint images up test demo demo-core suite down clean
+.PHONY: help lint go-lint unit bin images up test demo demo-core suite down clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
-lint: ## shellcheck, hadolint, actionlint; the dev container's Docker setup (stubs); CI in step with the Makefile; no names from before one controller per host
+lint: go-lint ## golangci-lint, shellcheck, hadolint, actionlint; the dev container's Docker setup (stubs); CI in step with the Makefile; no names from before one controller per host
 	@echo "no stale controller names"
 	! grep -nE 'node add [^`|]*--(controller|tailscale|publish)|remote[- ]controller' README.md khaos.conf.example \
 	  khaos-nodes.sh images/*/*.yaml images/*/Dockerfile images/*/*.sh
@@ -53,13 +53,46 @@ lint: ## shellcheck, hadolint, actionlint; the dev container's Docker setup (stu
 	  docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.hadolint.yaml:ro" $(HADOLINT) \
 	    hadolint --config /.hadolint.yaml - < $$f || exit 1; done
 
-images: ## build khaos-base, khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
-	docker build --target base -t khaos-base images/khaos-node/
+# the version of this build: in the binary and on every infrastructure image (not on
+# khaos-node, which has its own releases)
+VERSION ?= 0.0.0-dev+$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+INFRA    = --label org.opencontainers.image.version=$(VERSION)
+
+images: ## build khaos-bin, khaos-base, khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
+	docker build $(INFRA) -f images/khaos-bin/Dockerfile --build-arg VERSION=$(VERSION) -t khaos-bin .
+	docker build $(INFRA) --target base -t khaos-base images/khaos-node/
 	docker build -t khaos-node images/khaos-node/
-	docker build -f images/controller-node/Dockerfile -t khaos-controller .
-	docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
-	docker build -t khaos-proxy images/edge-proxy/
-	docker build -t khaos-wg images/wg-tools/
+	docker build $(INFRA) -f images/controller-node/Dockerfile -t khaos-controller .
+	docker build $(INFRA) -f images/nodemgr/Dockerfile -t khaos-nodemgr .
+	docker build $(INFRA) -t khaos-proxy images/edge-proxy/
+	docker build $(INFRA) -t khaos-wg images/wg-tools/
+
+# for another platform: make bin GOOS=darwin GOARCH=arm64
+GOOS   ?= linux
+GOARCH ?=
+bin: ## build the khaos binary into bin/ (in Docker, no Go needed)
+	docker build -f images/khaos-bin/Dockerfile --target build --build-arg VERSION=$(VERSION) \
+	  --build-arg GOOS=$(GOOS) --build-arg GOARCH=$(GOARCH) -t khaos-bin-build .
+	mkdir -p bin
+	docker run --rm khaos-bin-build cat /khaos >bin/khaos
+	chmod 755 bin/khaos
+
+# Go's tools, in the image khaos is built with. The caches are a volume; the source is
+# read-only.
+GO_IMAGE    := $(shell sed -n 's/^ARG GO_IMAGE=//p' images/khaos-bin/Dockerfile)
+GO_LINT     := golangci/golangci-lint:v2.15.0
+GO_CACHE     = -v khaos-go-cache:/cache -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -e GOLANGCI_LINT_CACHE=/cache/lint
+GO_RUN       = docker run --rm $(GO_CACHE) -v "$(CURDIR):/src:ro" -w /src -e GOFLAGS=-buildvcs=false
+
+go-lint: ## golangci-lint; go.mod and go.sum tidy
+	$(GO_RUN) $(GO_LINT) golangci-lint run ./...
+	$(GO_RUN) $(GO_IMAGE) go mod tidy -diff
+
+unit: ## Go's unit tests; the docker package's also against this Docker, with a container of their own
+	$(GO_RUN) $(GO_IMAGE) go test -race ./...
+	docker run --rm -d --init --name khaos-unit --label khaos.test=1 --network none $(GO_IMAGE) sleep 120 >/dev/null
+	$(GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock -e KHAOS_TEST_CONTAINER=khaos-unit \
+	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; docker stop khaos-unit >/dev/null; exit $$rc
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh up
@@ -76,6 +109,15 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	@echo "--- the node manager is always at .4 (no --ip)"
 	$(SUDO) ./khaos-nodes.sh manager start --ip 10.21.1.9 2>&1 | grep -q "unknown option '--ip'"
 	[ "$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos-controller").IPAddress}}' nodemgr)" = 10.21.1.4 ]
+	@echo "--- the khaos binary: in the manager and controller images, its version their label's; unported commands go to the script"
+	for i in khaos-nodemgr khaos-controller; do \
+	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
+	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
+	    || { echo "$$i: $$v"; exit 1; }; done
+	[ "$$(docker exec nodemgr khaos node list)" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node list)" ]
+	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
+	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
+	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
 	@echo "--- the controller: none before 'controller start', then exactly one, ctl at .3"
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
 	@echo "--- refused: a khaos node before the controller exists (never khaos without its controller)"

@@ -17,7 +17,8 @@
 # reachable.
 #
 # Build (after khaos-base, the khaos-node image without its agent CLIs: see
-# images/khaos-node/Dockerfile), from the folder holding khaos-nodes.sh:
+# images/khaos-node/Dockerfile, and khaos-bin: images/khaos-bin/Dockerfile), from the
+# folder holding khaos-nodes.sh:
 #   docker build -f images/controller-node/Dockerfile -t khaos-controller .
 # Controller: sudo ./khaos-nodes.sh controller start --key-file ~/.ssh/id_ed25519.pub
 #             (settings, e.g. CONTROLLER_TAILSCALE=1 for the gateway, in khaos.conf)
@@ -29,8 +30,11 @@
 
 ARG BASE_IMAGE=khaos-base:latest
 ARG TAILSCALE_IMAGE=tailscale/tailscale:stable
+ARG BIN_IMAGE=khaos-bin:latest
 
 FROM ${TAILSCALE_IMAGE} AS tailscale
+
+FROM ${BIN_IMAGE} AS khaosbin
 
 FROM ${BASE_IMAGE}
 
@@ -44,6 +48,7 @@ RUN apt-get update \
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
 COPY images/controller-node/ts-entrypoint.sh /usr/local/bin/ts-entrypoint.sh
 COPY images/controller-node/ts-nat.sh /usr/local/bin/khaos-ts-nat
+COPY --from=khaosbin /khaos /usr/local/bin/khaos
 COPY khaos-nodes.sh /opt/khaos/khaos-nodes.sh
 RUN chmod 755 /usr/local/bin/ts-entrypoint.sh /usr/local/bin/khaos-ts-nat /opt/khaos/khaos-nodes.sh \
  && ln -s /opt/khaos/khaos-nodes.sh /usr/local/bin/khaos-nodes

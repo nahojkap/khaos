@@ -1,0 +1,27 @@
+version: "2"
+linters:
+  default: standard   # errcheck, govet, ineffassign, staticcheck, unused
+  enable: [depguard, gosec, revive]
+  settings:
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+    depguard:
+      rules:
+        util:   # imports nothing of khaos
+          files: ["**/internal/util/*.go"]
+          deny: [{pkg: github.com/nahojkap/khaos, desc: util is domain-free}]
+        one-way:   # cmd → cli → command groups → these
+          files: ["**/internal/errs/*.go", "**/internal/ui/**/*.go", "**/internal/model/*.go", "**/internal/store/*.go", "**/internal/docker/**/*.go", "**/internal/ssh/*.go", "**/internal/version/*.go"]
+          deny: [{pkg: github.com/nahojkap/khaos/internal/cli, desc: dependencies point one way}]
+        engine:   # the Engine client stays behind internal/docker
+          files: ["$all", "!**/internal/docker/*.go"]
+          deny: [{pkg: github.com/moby/moby, desc: use internal/docker}]
+  exclusions:
+    presets: [std-error-handling]
+    rules:
+      - path: _test\.go
+        linters: [gosec]
+formatters:
+  enable: [gofumpt]
