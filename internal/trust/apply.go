@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -130,4 +132,45 @@ func (t *Trust) collect(ctx context.Context, n *grant.Node, renew bool) error {
 		return err
 	}
 	return store.Write(filepath.Join(t.nodeDir(n.Name.String()), "trust-key.pub"), []byte(k.String()+"\n"), 0o644)
+}
+
+// Left takes a node that's gone, or left its group, out of trust: its trust key's record
+// and its rendered files go, and group's members (if any) get their files again without
+// it. The caller holds the trust groups' lock (grant.TrustLock).
+func (t *Trust) Left(ctx context.Context, name, group string) error {
+	if err := os.Remove(filepath.Join(t.nodeDir(name), "trust-key.pub")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return &errs.Error{What: name + ": its trust key's record can't be deleted", Why: util.Printable(err.Error()), Cause: err}
+	}
+	if err := os.RemoveAll(filepath.Join(t.nodeDir(name), "trust")); err != nil {
+		return &errs.Error{What: name + ": its trust files can't be deleted", Why: util.Printable(err.Error()), Cause: err}
+	}
+	if group == "" {
+		return nil
+	}
+	if err := t.apply(ctx, group); err != nil {
+		return notCurrent([]error{err})
+	}
+	t.UI.Logf("%s left trust group %s", name, group)
+	return nil
+}
+
+// Others are g's members but name, here and linked, as 'node info' shows them:
+// "ub.h1", "ul.h1 (lead)".
+func (t *Trust) Others(ctx context.Context, name, g string) ([]string, error) {
+	all, _, err := t.members(ctx, g, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, m := range all {
+		if m.Name == name && m.Host == t.Host.String() {
+			continue
+		}
+		s := m.id()
+		if m.Lead {
+			s += " (lead)"
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
