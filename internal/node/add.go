@@ -414,9 +414,7 @@ func (n *Nodes) spec(a *AddSpec, img string, tags []model.Tag, wants model.Wants
 		proxy = *a.Proxy
 	}
 	if proxy != "" {
-		np := fmt.Sprintf(".%s,%s.0.0/16,%s.0.0/16,localhost,127.0.0.1", n.Domain, n.KhaosPrefix, n.CtrlPrefix)
-		env = append(env, "HTTP_PROXY="+proxy, "HTTPS_PROXY="+proxy, "http_proxy="+proxy, "https_proxy="+proxy,
-			"NO_PROXY="+np, "no_proxy="+np)
+		env = append(env, model.ProxyEnv(proxy, n.Domain, n.KhaosPrefix, n.CtrlPrefix)...)
 	}
 	env = append(env, a.Env...)
 	labels := map[string]string{
