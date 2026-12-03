@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,6 +91,9 @@ func TestRealEngine(t *testing.T) {
 	c, err := e.Container(ctx, name)
 	if err != nil || c.State != "running" || c.Labels["khaos.test"] != "1" {
 		t.Fatalf("%+v %v", c, err)
+	}
+	if !slices.ContainsFunc(c.Env, func(e string) bool { return strings.HasPrefix(e, "PATH=") }) {
+		t.Errorf("no environment: %q", c.Env)
 	}
 	list, err := e.Containers(ctx, "khaos.test=1")
 	if err != nil || len(list) != 1 || list[0].Name != name || list[0].Image != c.Image {
