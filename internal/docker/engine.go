@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
@@ -155,6 +159,129 @@ func (e *engine) Image(ctx context.Context, ref string) (Image, error) {
 		img.Labels = res.Config.Labels
 	}
 	return img, nil
+}
+
+func (e *engine) Run(ctx context.Context, s Spec) error {
+	id, err := e.create(ctx, s)
+	if err != nil {
+		return err
+	}
+	if _, err := e.c.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+		// not left behind, created: the name stays free for the next try
+		_, rm := e.c.ContainerRemove(context.WithoutCancel(ctx), id, client.ContainerRemoveOptions{Force: true})
+		return errors.Join(err, rm)
+	}
+	return nil
+}
+
+func (e *engine) Output(ctx context.Context, s Spec) (string, int, error) {
+	id, err := e.create(ctx, s)
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() {
+		_, _ = e.c.ContainerRemove(context.WithoutCancel(ctx), id, client.ContainerRemoveOptions{Force: true})
+	}()
+	wait := e.c.ContainerWait(ctx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNextExit})
+	if _, err := e.c.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+		return "", 0, err
+	}
+	var code int
+	select {
+	case r := <-wait.Result:
+		if r.Error != nil && r.Error.Message != "" {
+			return "", 0, errors.New(r.Error.Message)
+		}
+		code = int(r.StatusCode)
+	case err := <-wait.Error:
+		return "", 0, err
+	}
+	logs, err := e.c.ContainerLogs(ctx, id, client.ContainerLogsOptions{ShowStdout: true})
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = logs.Close() }()
+	out := &capped{max: maxOutput}
+	if _, err := stdcopy.StdCopy(out, io.Discard, logs); err != nil {
+		return "", 0, err
+	}
+	return out.b.String(), code, nil
+}
+
+func (e *engine) Logs(ctx context.Context, name string, tail int) (string, error) {
+	logs, err := e.c.ContainerLogs(ctx, name, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Tail: strconv.Itoa(tail)})
+	if err != nil {
+		return "", notFound(err)
+	}
+	defer func() { _ = logs.Close() }()
+	out := &capped{max: maxOutput}
+	_, err = stdcopy.StdCopy(out, out, logs)
+	return out.b.String(), err
+}
+
+// create creates the container s describes; its ID.
+func (e *engine) create(ctx context.Context, s Spec) (string, error) {
+	cfg := &container.Config{
+		Hostname: s.Hostname, Image: s.Image, Entrypoint: s.Entrypoint, Cmd: s.Cmd,
+		User: s.User, Env: s.Env, Labels: s.Labels,
+	}
+	hc := &container.HostConfig{
+		NetworkMode:   container.NetworkMode(s.Network),
+		DNSSearch:     s.DNSSearch,
+		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyMode(s.Restart)},
+	}
+	for _, d := range s.DNS {
+		a, err := netip.ParseAddr(d)
+		if err != nil {
+			return "", fmt.Errorf("DNS server %q: %w", d, err)
+		}
+		hc.DNS = append(hc.DNS, a)
+	}
+	for _, m := range s.Mounts {
+		hc.Mounts = append(hc.Mounts, mountOf(m))
+	}
+	var nc *network.NetworkingConfig
+	if s.Network != "" && s.Network != "none" {
+		es := &network.EndpointSettings{}
+		if s.IP != "" {
+			a, err := netip.ParseAddr(s.IP)
+			if err != nil {
+				return "", fmt.Errorf("address %q: %w", s.IP, err)
+			}
+			es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: a}
+		}
+		nc = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{s.Network: es}}
+	}
+	res, err := e.c.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hc, NetworkingConfig: nc, Name: s.Name})
+	if err != nil {
+		return "", notFound(err)
+	}
+	return res.ID, nil
+}
+
+// mountOf is the Engine's form of a Mount: a bind never propagates mounts either way.
+func mountOf(m Mount) mount.Mount {
+	if m.Tmpfs {
+		// the mode as the CLI's tmpfs-mode=1777 sends it: the octal number, not Go's ModeSticky
+		return mount.Mount{Type: mount.TypeTmpfs, Target: m.Target, TmpfsOptions: &mount.TmpfsOptions{SizeBytes: m.TmpfsSize, Mode: 0o1777}}
+	}
+	return mount.Mount{
+		Type: mount.TypeBind, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly,
+		BindOptions: &mount.BindOptions{Propagation: mount.PropagationRPrivate, NonRecursive: m.NonRecursive},
+	}
+}
+
+// capped keeps the first max bytes written to it and drops the rest.
+type capped struct {
+	b   strings.Builder
+	max int
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.max - c.b.Len(); room > 0 {
+		c.b.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
 }
 
 // ips are a container's addresses, by network.

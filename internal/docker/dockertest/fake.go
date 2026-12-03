@@ -32,6 +32,13 @@ type Engine struct {
 	OnExec  func(Call) (stdout, stderr string, exit int)
 	Calls   []Call
 	Removed []Removal
+	// OnRun answers a Run before the container is there: an error, and it isn't. Nil: it runs.
+	OnRun func(docker.Spec) error
+	Ran   []docker.Spec // the Runs, in order
+	// OnOutput answers an Output. Nil: no output, exit status 0.
+	OnOutput func(docker.Spec) (stdout string, exit int, err error)
+	Outputs  []docker.Spec     // the Outputs, in order
+	Logged   map[string]string // what Logs gives, by container
 }
 
 var _ docker.Engine = (*Engine)(nil)
@@ -125,4 +132,50 @@ func (f *Engine) Image(_ context.Context, ref string) (docker.Image, error) {
 		return docker.Image{}, fmt.Errorf("image %s: %w", ref, docker.ErrNotFound)
 	}
 	return img, nil
+}
+
+// Run records the spec and, unless OnRun fails, adds a running container to All with
+// its name, labels, environment, image and address.
+func (f *Engine) Run(_ context.Context, s docker.Spec) error {
+	if f.Err != nil {
+		return f.Err
+	}
+	f.Ran = append(f.Ran, s)
+	if f.OnRun != nil {
+		if err := f.OnRun(s); err != nil {
+			return err
+		}
+	}
+	if slices.ContainsFunc(f.All, func(c docker.Container) bool { return c.Name == s.Name }) {
+		return fmt.Errorf("container %s: already there", s.Name)
+	}
+	img := s.Image
+	if i, ok := f.Images[s.Image]; ok {
+		img = i.ID
+	}
+	f.All = append(f.All, docker.Container{
+		ID: "id-" + s.Name, Name: s.Name, Image: img, ImageRef: s.Image, State: "running",
+		Labels: s.Labels, Env: s.Env, IPs: map[string]string{s.Network: s.IP},
+	})
+	return nil
+}
+
+// Output records the spec and answers with OnOutput.
+func (f *Engine) Output(_ context.Context, s docker.Spec) (string, int, error) {
+	if f.Err != nil {
+		return "", 0, f.Err
+	}
+	f.Outputs = append(f.Outputs, s)
+	if f.OnOutput == nil {
+		return "", 0, nil
+	}
+	return f.OnOutput(s)
+}
+
+// Logs is Logged's, for a container in All.
+func (f *Engine) Logs(ctx context.Context, name string, _ int) (string, error) {
+	if _, err := f.Container(ctx, name); err != nil {
+		return "", err
+	}
+	return f.Logged[name], nil
 }
