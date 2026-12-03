@@ -105,11 +105,29 @@ func TestRealEngine(t *testing.T) {
 	if _, err := e.Container(ctx, "khaos-none"); !errors.Is(err, docker.ErrNotFound) {
 		t.Errorf("missing: %v", err)
 	}
-	if _, err := e.ImageLabels(ctx, c.Image); err != nil {
-		t.Error(err)
+	if c.ImageRef != os.Getenv("KHAOS_TEST_IMAGE") || c.StartedAt.IsZero() || c.Restarts != 0 || c.Health != "" ||
+		c.SSHPorts != nil || len(c.IPs) != 1 || c.IPs["none"] != "" {
+		t.Errorf("inspect: %+v", c)
 	}
-	if _, err := e.ImageLabels(ctx, "khaos-none:latest"); !errors.Is(err, docker.ErrNotFound) {
+	if img, err := e.Image(ctx, c.ImageRef); err != nil || img.ID != c.Image {
+		t.Errorf("%+v %v", img, err)
+	}
+	if _, err := e.Image(ctx, "khaos-none:latest"); !errors.Is(err, docker.ErrNotFound) {
 		t.Errorf("missing image: %v", err)
+	}
+	// Remove: a running one, with its volumes; then it's gone
+	if gone := os.Getenv("KHAOS_TEST_REMOVE"); gone != "" {
+		if err := e.Remove(ctx, gone, true); err != nil {
+			t.Error(err)
+		}
+		if _, err := e.Container(ctx, gone); !errors.Is(err, docker.ErrNotFound) {
+			t.Errorf("removed: %v", err)
+		}
+		if err := e.Remove(ctx, gone, false); !errors.Is(err, docker.ErrNotFound) {
+			t.Errorf("removed twice: %v", err)
+		}
+	} else {
+		t.Error("no KHAOS_TEST_REMOVE")
 	}
 	var out, errOut bytes.Buffer
 	in := strings.Repeat("0123456789", 100_000)

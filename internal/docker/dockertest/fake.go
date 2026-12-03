@@ -26,11 +26,12 @@ type Call struct {
 type Engine struct {
 	API    string
 	All    []docker.Container
-	Images map[string]map[string]string
+	Images map[string]docker.Image // by reference
 	Err    error // every call fails with it
 	// OnExec answers an Exec: its output and exit status. Nil: empty and 0.
-	OnExec func(Call) (stdout, stderr string, exit int)
-	Calls  []Call
+	OnExec  func(Call) (stdout, stderr string, exit int)
+	Calls   []Call
+	Removed []Removal
 }
 
 var _ docker.Engine = (*Engine)(nil)
@@ -94,14 +95,34 @@ func (f *Engine) Exec(ctx context.Context, name string, e docker.Exec) (int, err
 	return exit, nil
 }
 
-// ImageLabels are those of Images.
-func (f *Engine) ImageLabels(_ context.Context, ref string) (map[string]string, error) {
+// Remove takes the container out of All, and records it in Removed.
+func (f *Engine) Remove(_ context.Context, name string, volumes bool) error {
 	if f.Err != nil {
-		return nil, f.Err
+		return f.Err
 	}
-	l, ok := f.Images[ref]
+	i := slices.IndexFunc(f.All, func(c docker.Container) bool { return c.Name == name })
+	if i < 0 {
+		return fmt.Errorf("container %s: %w", name, docker.ErrNotFound)
+	}
+	f.All = slices.Delete(f.All, i, i+1)
+	f.Removed = append(f.Removed, Removal{Name: name, Volumes: volumes})
+	return nil
+}
+
+// Removal is a Remove the fake was asked for.
+type Removal struct {
+	Name    string
+	Volumes bool
+}
+
+// Image is the one of Images with the reference.
+func (f *Engine) Image(_ context.Context, ref string) (docker.Image, error) {
+	if f.Err != nil {
+		return docker.Image{}, f.Err
+	}
+	img, ok := f.Images[ref]
 	if !ok {
-		return nil, fmt.Errorf("image %s: %w", ref, docker.ErrNotFound)
+		return docker.Image{}, fmt.Errorf("image %s: %w", ref, docker.ErrNotFound)
 	}
-	return l, nil
+	return img, nil
 }

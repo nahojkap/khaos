@@ -91,8 +91,11 @@ go-lint: ## golangci-lint; go.mod and go.sum tidy
 unit: ## Go's unit tests; the docker package's also against this Docker, with a container of their own
 	$(GO_RUN) $(GO_IMAGE) go test -race ./...
 	docker run --rm -d --init --name khaos-unit --label khaos.test=1 --network none $(GO_IMAGE) sleep 120 >/dev/null
+	docker run -d --init --name khaos-unit-rm --label khaos.test=2 --network none $(GO_IMAGE) sleep 120 >/dev/null
 	$(GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock -e KHAOS_TEST_CONTAINER=khaos-unit \
-	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; docker stop khaos-unit >/dev/null; exit $$rc
+	  -e KHAOS_TEST_IMAGE=$(GO_IMAGE) -e KHAOS_TEST_REMOVE=khaos-unit-rm \
+	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; \
+	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm >/dev/null 2>&1; exit $$rc
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh up
