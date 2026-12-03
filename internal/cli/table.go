@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/nahojkap/khaos/internal/gate"
@@ -25,6 +26,9 @@ type Command struct {
 	Topic    string   // more to read: khaos help TOPIC
 	MinArgs  int
 	MaxArgs  int
+	// Many are the options that may be given more than once: their values are in
+	// Input.All, in order, not in Input.Options.
+	Many []string
 	// Run is the Go code; nil for a group khaos-nodes.sh still has.
 	Run func(ctx context.Context, in *Input) error
 	// Manager is Go code that runs only in the node manager, from its gate. From a
@@ -35,7 +39,8 @@ type Command struct {
 // Input is a parsed command line.
 type Input struct {
 	Args    []string
-	Options map[string]string // by name; a flag's value is ""
+	Options map[string]string   // by name; a flag's value is ""
+	All     map[string][]string // the values of the Many options, by name
 	Global  Globals
 	App     *App
 	Request *gate.Request // what the gate knows, for a Manager command; else nil
@@ -153,7 +158,11 @@ func (c *Command) usage() string {
 		parts = append(parts, c.Args)
 	}
 	for _, o := range c.Options {
-		parts = append(parts, "["+o.label()+"]")
+		p := "[" + o.label() + "]"
+		if slices.Contains(c.Many, o.Name) {
+			p += "..."
+		}
+		parts = append(parts, p)
 	}
 	return strings.Join(parts, " ")
 }

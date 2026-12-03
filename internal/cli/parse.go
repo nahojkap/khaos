@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/nahojkap/khaos/internal/errs"
@@ -53,7 +54,7 @@ func (g Globals) forScript() []string {
 
 // parse reads a ported command's arguments. After "--" everything is an argument.
 func parse(c *Command, args []string) (*Input, error) {
-	in := &Input{Options: map[string]string{}}
+	in := &Input{Options: map[string]string{}, All: map[string][]string{}}
 	for len(args) > 0 {
 		a := args[0]
 		args = args[1:]
@@ -71,6 +72,7 @@ func parse(c *Command, args []string) (*Input, error) {
 			name, _, _ := strings.Cut(a, "=")
 			return nil, errs.Usagef(c.usage(), "%s: unknown option '%s'", c.Path, name)
 		}
+		many := slices.Contains(c.Many, o.Name)
 		if _, twice := in.Options[o.Name]; twice {
 			return nil, errs.Usagef(c.usage(), "%s: %s given twice", c.Path, o.Name)
 		}
@@ -81,7 +83,11 @@ func parse(c *Command, args []string) (*Input, error) {
 		if len(args) == 0 {
 			return nil, errs.Usagef(c.usage(), "%s: %s needs a value (%s)", c.Path, o.Name, o.Value)
 		}
-		in.Options[o.Name] = args[0]
+		if many {
+			in.All[o.Name] = append(in.All[o.Name], args[0])
+		} else {
+			in.Options[o.Name] = args[0]
+		}
 		args = args[1:]
 	}
 	if len(in.Args) > c.MaxArgs {
