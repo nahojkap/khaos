@@ -1,12 +1,16 @@
 package docker
 
 import (
+	"archive/tar"
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,26 +213,71 @@ func (e *engine) Output(ctx context.Context, s Spec) (string, int, error) {
 }
 
 func (e *engine) Logs(ctx context.Context, name string, tail int) (string, error) {
+	res, err := e.c.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if err != nil {
+		return "", notFound(err)
+	}
 	logs, err := e.c.ContainerLogs(ctx, name, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Tail: strconv.Itoa(tail)})
 	if err != nil {
 		return "", notFound(err)
 	}
 	defer func() { _ = logs.Close() }()
 	out := &capped{max: maxOutput}
-	_, err = stdcopy.StdCopy(out, out, logs)
+	if res.Container.Config != nil && res.Container.Config.Tty { // one stream, as the terminal had it
+		_, err = io.Copy(out, logs)
+	} else {
+		_, err = stdcopy.StdCopy(out, out, logs)
+	}
 	return out.b.String(), err
+}
+
+func (e *engine) Create(ctx context.Context, s Spec) error {
+	_, err := e.create(ctx, s)
+	return err
+}
+
+func (e *engine) CopyFile(ctx context.Context, name, file string, data []byte, mode fs.FileMode) error {
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	h := &tar.Header{Name: path.Base(file), Mode: int64(mode.Perm()), Size: int64(len(data)), Typeflag: tar.TypeReg, ModTime: time.Now()}
+	if err := tw.WriteHeader(h); err != nil {
+		return err
+	}
+	if _, err := tw.Write(data); err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	_, err := e.c.CopyToContainer(ctx, name, client.CopyToContainerOptions{DestinationPath: path.Dir(file), Content: &b})
+	return notFound(err)
+}
+
+func (e *engine) Network(ctx context.Context, name string) error {
+	_, err := e.c.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+	return notFound(err)
 }
 
 // create creates the container s describes; its ID.
 func (e *engine) create(ctx context.Context, s Spec) (string, error) {
 	cfg := &container.Config{
 		Hostname: s.Hostname, Image: s.Image, Entrypoint: s.Entrypoint, Cmd: s.Cmd,
-		User: s.User, Env: s.Env, Labels: s.Labels,
+		User: s.User, Env: s.Env, Labels: s.Labels, WorkingDir: s.WorkingDir,
+	}
+	if s.Interactive { // as 'docker create -it' sets it
+		cfg.Tty, cfg.OpenStdin, cfg.StdinOnce = true, true, true
+		cfg.AttachStdin, cfg.AttachStdout, cfg.AttachStderr = true, true, true
 	}
 	hc := &container.HostConfig{
-		NetworkMode:   container.NetworkMode(s.Network),
-		DNSSearch:     s.DNSSearch,
-		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyMode(s.Restart)},
+		NetworkMode:    container.NetworkMode(s.Network),
+		DNSSearch:      s.DNSSearch,
+		RestartPolicy:  container.RestartPolicy{Name: container.RestartPolicyMode(s.Restart)},
+		ReadonlyRootfs: s.ReadOnly,
+		CapDrop:        s.CapDrop,
+		SecurityOpt:    s.SecurityOpt,
+	}
+	if s.PidsLimit > 0 {
+		hc.PidsLimit = &s.PidsLimit
 	}
 	for _, d := range s.DNS {
 		a, err := netip.ParseAddr(d)

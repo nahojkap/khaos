@@ -148,6 +148,7 @@ func TestRealEngine(t *testing.T) {
 		t.Errorf("pwd in /tmp: %d %v %q", n, err, out.String())
 	}
 	realRun(ctx, t, e, c.ImageRef)
+	realCopy(ctx, t, e, name)
 }
 
 // realRun: Run, Output and Logs, with containers of its own (khaos-unit-*).
@@ -179,6 +180,8 @@ func realRun(ctx context.Context, t *testing.T, e docker.Engine, image string) {
 			{Source: "/tmp", Target: "/mnt/b", ReadOnly: true, NonRecursive: true},
 			{Target: "/mnt/t", Tmpfs: true, TmpfsSize: 1 << 20},
 		},
+		WorkingDir: "/mnt", Interactive: true, ReadOnly: true, CapDrop: []string{"ALL"},
+		SecurityOpt: []string{"no-new-privileges"}, PidsLimit: 64,
 	})
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -196,6 +199,15 @@ func realRun(ctx context.Context, t *testing.T, e docker.Engine, image string) {
 		!regexp.MustCompile(`(?m)^tmpfs /mnt/t tmpfs \S*size=1024k`).MatchString(m) {
 		t.Errorf("mounts:\n%s", m)
 	}
+	// the rest of its settings: as the login container has them
+	out.Reset()
+	if _, err := e.Exec(ctx, name, docker.Exec{Argv: []string{"sh", "-c", `pwd; touch /x 2>/dev/null && echo rw || echo ro
+grep -E '^(CapEff|NoNewPrivs):' /proc/1/status; cat /sys/fs/cgroup/pids.max; readlink /proc/1/fd/0`}, Stdout: &out}); err != nil {
+		t.Error(err)
+	}
+	if got := regexp.MustCompile(`[ \t]+`).ReplaceAllString(out.String(), " "); got != "/mnt\nro\nCapEff: 0000000000000000\nNoNewPrivs: 1\n64\n/dev/pts/0\n" {
+		t.Errorf("settings:\n%s", got)
+	}
 	var logs string
 	for range 50 {
 		if logs, err = e.Logs(ctx, name, 5); err != nil || logs != "" {
@@ -203,7 +215,7 @@ func realRun(ctx context.Context, t *testing.T, e docker.Engine, image string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if err != nil || logs != "hello\n" {
+	if err != nil || logs != "hello\r\n" { // as its terminal had it
 		t.Errorf("logs: %q %v", logs, err)
 	}
 	if _, err := e.Logs(ctx, "khaos-none", 5); !errors.Is(err, docker.ErrNotFound) {
@@ -224,6 +236,68 @@ func realRun(ctx context.Context, t *testing.T, e docker.Engine, image string) {
 	}
 	if err := e.Run(ctx, docker.Spec{Name: bad, Image: "khaos-none:latest", Network: "none"}); !errors.Is(err, docker.ErrNotFound) {
 		t.Errorf("run, no image: %v", err)
+	}
+
+	// Create: there, not started
+	const created = "khaos-unit-new"
+	t.Cleanup(func() { _ = e.Remove(context.WithoutCancel(ctx), created, true) })
+	if err := e.Create(ctx, docker.Spec{Name: created, Image: image, Network: "none", Labels: map[string]string{"khaos.test": "5"}}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := e.Container(ctx, created); err != nil || c.State != "created" || c.Labels["khaos.test"] != "5" {
+		t.Errorf("create: %+v %v", c, err)
+	}
+	if err := e.Create(ctx, docker.Spec{Name: created, Image: image, Network: "none"}); err == nil {
+		t.Error("create: the name twice")
+	}
+	if err := e.Create(ctx, docker.Spec{Name: "khaos-unit-none", Image: "khaos-none:latest", Network: "none"}); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("create, no image: %v", err)
+	}
+
+	// Logs without a terminal: stdout and stderr
+	if err := e.Remove(ctx, created, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(ctx, docker.Spec{Name: created, Image: image, Network: "none", Cmd: []string{"sh", "-c", "echo out; echo err >&2; exec sleep 120"}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		if logs, err = e.Logs(ctx, created, 5); err != nil || strings.Count(logs, "\n") == 2 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil || (logs != "out\nerr\n" && logs != "err\nout\n") {
+		t.Errorf("logs, no terminal: %q %v", logs, err)
+	}
+
+	// Network
+	if err := e.Network(ctx, "none"); err != nil {
+		t.Errorf("network none: %v", err)
+	}
+	if err := e.Network(ctx, "khaos-none"); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("network, missing: %v", err)
+	}
+}
+
+// realCopy: CopyFile into a running container (not a read-only one: 'docker cp' can't).
+func realCopy(ctx context.Context, t *testing.T, e docker.Engine, name string) {
+	t.Helper()
+	if err := e.CopyFile(ctx, name, "/tmp/khaos-copy.sh", []byte("a b\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := e.Exec(ctx, name, docker.Exec{Argv: []string{"sh", "-c", "stat -c '%a %u %g' /tmp/khaos-copy.sh; cat /tmp/khaos-copy.sh"}, Stdout: &out}); err != nil {
+		t.Error(err)
+	}
+	if out.String() != "640 0 0\na b\n" {
+		t.Errorf("copied: %q", out.String())
+	}
+	if err := e.CopyFile(ctx, name, "/nonexistent/x", []byte("x"), 0o644); err == nil {
+		t.Error("copied into a missing folder")
+	}
+	if err := e.CopyFile(ctx, "khaos-none", "/tmp/x", []byte("x"), 0o644); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("copy, no container: %v", err)
 	}
 }
 
@@ -250,6 +324,26 @@ func TestFakeRun(t *testing.T) {
 	}
 	if _, err := f.Container(ctx, "api"); !errors.Is(err, docker.ErrNotFound) {
 		t.Error("a failed run is there")
+	}
+	if err := f.Create(ctx, docker.Spec{Name: "login", Image: "img"}); err != nil || len(f.Created) != 1 {
+		t.Errorf("create: %v", err)
+	}
+	if c, err := f.Container(ctx, "login"); err != nil || c.State != "created" {
+		t.Errorf("created: %+v %v", c, err)
+	}
+	if err := f.CopyFile(ctx, "web", "/etc/x", []byte("d"), 0o644); err != nil || len(f.Copies) != 1 || f.Copies[0] != (dockertest.Copy{Container: "web", Path: "/etc/x", Data: "d", Mode: 0o644}) {
+		t.Errorf("copy: %v %+v", err, f.Copies)
+	}
+	if err := f.CopyFile(ctx, "nope", "/etc/x", nil, 0o644); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("copy, no container: %v", err)
+	}
+	f.OnCopy = func(dockertest.Copy) error { return errors.New("no") }
+	if err := f.CopyFile(ctx, "web", "/etc/y", nil, 0o644); err == nil || len(f.Copies) != 1 {
+		t.Errorf("copy refused: %v", err)
+	}
+	f.Networks = []string{"khaos"}
+	if f.Network(ctx, "khaos") != nil || !errors.Is(f.Network(ctx, "edge"), docker.ErrNotFound) {
+		t.Error("networks")
 	}
 	f.OnOutput = func(s docker.Spec) (string, int, error) { return s.Image, 2, nil }
 	if out, code, err := f.Output(ctx, docker.Spec{Image: "i"}); out != "i" || code != 2 || err != nil || len(f.Outputs) != 1 {

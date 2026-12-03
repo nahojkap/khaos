@@ -73,6 +73,13 @@ type Engine interface {
 	Output(ctx context.Context, s Spec) (stdout string, exit int, err error)
 	// Logs are a container's last lines of output, stdout and stderr together.
 	Logs(ctx context.Context, name string, tail int) (string, error)
+	// Create creates a container and doesn't start it ('docker create').
+	Create(ctx context.Context, s Spec) error
+	// CopyFile writes a file into a container, running or not, as root's with mode
+	// ('docker cp'). Its folder must be there.
+	CopyFile(ctx context.Context, name, file string, data []byte, mode fs.FileMode) error
+	// Network is nil if the network is there, ErrNotFound if it isn't.
+	Network(ctx context.Context, name string) error
 }
 
 // Spec is a container to create.
@@ -91,6 +98,13 @@ type Spec struct {
 	DNSSearch  []string
 	Mounts     []Mount
 	Restart    string // a restart policy, e.g. "unless-stopped"; "": none
+	WorkingDir string // "": the image's
+	// Interactive: a terminal, and stdin open for one attach ('docker create -it').
+	Interactive bool
+	ReadOnly    bool     // its root filesystem
+	CapDrop     []string // capabilities taken away ("ALL")
+	SecurityOpt []string // e.g. "no-new-privileges"
+	PidsLimit   int64    // 0: none
 }
 
 // Mount is a bind mount (Source a host path) or, with Tmpfs, a tmpfs.
