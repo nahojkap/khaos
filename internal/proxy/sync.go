@@ -37,12 +37,15 @@ func (p *Proxy) State() error {
 	return nil
 }
 
-// Sync reads every peer's state with this host's sync key, merges it into this host's,
-// and applies the result. Quiet (the node manager's own loop) says only what changed,
+// Sync reads every peer's state with this host's sync key (needed only with peers),
+// merges it into this host's, and applies the result. Quiet (the node manager's own loop) says only what changed,
 // and a host that can't be reached only the first time.
 func (p *Proxy) Sync(ctx context.Context, quiet bool) (err error) {
+	ids := slices.DeleteFunc(slices.Clone(p.Peers), func(h model.HostID) bool { return h == p.Host })
+	slices.SortFunc(ids, func(a, b model.HostID) int { return a.Int() - b.Int() })
+	ids = slices.Compact(ids)
 	key := filepath.Join(p.StateDir, "sync_key")
-	if regular(key, false) != nil {
+	if len(ids) > 0 && regular(key, false) != nil { // no peers: nothing to read, no key needed
 		return &errs.Error{
 			What: "no sync key",
 			Fix:  []string{"on this host: khaos-setup.sh wg-keys, then exchange the peer lines again"},
@@ -65,12 +68,7 @@ func (p *Proxy) Sync(ctx context.Context, quiet bool) (err error) {
 	notAfter := Stamp(p.Now().Add(maxAhead).UnixNano())
 	var incoming []Change
 	ok, failed := 0, 0
-	ids := slices.Clone(p.Peers)
-	slices.SortFunc(ids, func(a, b model.HostID) int { return a.Int() - b.Int() })
-	for _, id := range slices.Compact(ids) {
-		if id == p.Host {
-			continue
-		}
+	for _, id := range ids {
 		addr := fmt.Sprintf("%s.%s.4", p.CtrlPrefix, id)
 		down := filepath.Join(dir, ".down-"+id.String())
 		text, err := p.read1(ctx, id, addr, key, filepath.Join(dir, "known_hosts"))

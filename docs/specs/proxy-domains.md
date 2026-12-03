@@ -65,7 +65,8 @@ same bytes (`tests/proxy.sh` step 8).
   `$STATE_DIR/sync/known_hosts` (accepted the first time), 20 s per host. A peer that
   can't be read is said (quietly: only the first time) and noted in
   `$STATE_DIR/sync/.down-ID`, whose time is when it was first missed (`manager
-  status` shows it); the file goes when it answers again. No sync key: an error.
+  status` shows it); the file goes when it answers again. No sync key: an error, if there are peers;
+  without peers there's nothing to read (before, every round failed).
 - **`khaos sync`:** reads the host's khaos.conf each round (`SYNC_INTERVAL`, default 30,
   1-86400); a failed round is said, and the next one comes anyway. It links
   `/var/log/khaos-nodemgr.log` to the gate's audit log.

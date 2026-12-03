@@ -5,7 +5,8 @@
 # For the dev container's sandbox only (run by 'make demo' and 'make suite'): it
 # restarts the node manager, starts the controller and the proxy, and changes the
 # domain lists in $STATE_DIR/proxy (put back as they were at the end). For a while it
-# adds a peer to $STATE_DIR/peers and a key to $STATE_DIR/sync. Needs CONF (the dev
+# adds a peer to $STATE_DIR/peers, a key to $STATE_DIR/sync, and (if there's none) a
+# throwaway $STATE_DIR/sync_key. Needs CONF (the dev
 # conf) and KEY (a private SSH key with KEY.pub next to it). Every check fails loudly.
 # Not tested here (one host): a sync that reads another host's list — the merge is
 # unit-tested (internal/proxy).
@@ -19,6 +20,7 @@ SAVED=$(mktemp -d)
 # shellcheck source=tests/lib.sh
 . tests/lib.sh
 saved_peers="" saved_sync=""   # 'none' (there was no file), or a copy
+made_key=0                      # 1: $STATE_DIR/sync_key is this suite's
 put_back() {   # put_back FILE SAVED
   case $2 in
     "")   ;;
@@ -33,6 +35,7 @@ cleanup() {
   put_back "$STATE/peers" "$saved_peers"; saved_peers=""
   put_back "$STATE/sync/authorized_keys" "$saved_sync"; saved_sync=""
   sudo rm -f "$STATE/sync/.down-7"
+  if (( made_key )); then sudo rm -f "$STATE/sync_key" "$STATE/sync_key.pub"; made_key=0; fi
   local f
   for f in domains.state local-domains allowed-domains; do
     if [[ -f $SAVED/$f ]]; then sudo install -m 644 "$SAVED/$f" "$P/$f"; else sudo rm -f "$P/$f"; fi
@@ -98,13 +101,13 @@ refused "--global" kn proxy domains add --global x.com
 refused "proxy: domains list, domains add, domains remove, state, sync" kn proxy domains
 eq "$(sums)" "$s" "the lists"
 
-step "5. remote, from ctl: list, add, remove, state, sync; start, stop and state of the container not"
+step "5. remote, from ctl: list, add, remove, state, sync; never start or stop"
 ckn proxy domains add remote.example.net >/dev/null 2>&1
 files | matches -x remote.example.net || fail "remote add"
 ckn proxy domains list | matches -E '^remote.example.net +global$' || fail "remote list"
 ckn proxy domains remove remote.example.net >/dev/null 2>&1
 ! files | matches -x remote.example.net || fail "remote remove"
-eq "$(ckn proxy state)" "$(kn proxy state)" "remote state"
+eq "$(raw proxy state)" "$(kn proxy state)" "remote state (the client doesn't send it; the gate takes it)"
 ckn proxy sync >/dev/null 2>&1 || fail "remote sync"
 refused "runs on the host itself" ckn proxy start
 refused "not allowed remotely" raw proxy stop
@@ -122,6 +125,9 @@ put_back "$STATE/sync/authorized_keys" "$saved_sync"; saved_sync=""
 
 step "7. sync: no peers, in sync; a peer that can't be reached: said, and since when"
 kn proxy sync 2>&1 | matches -F "in sync with 0 host(s)" || fail "sync without peers"
+if ! sudo test -f "$STATE/sync_key"; then   # a throwaway one: the peer is never reached
+  sudo ssh-keygen -q -t ed25519 -N "" -C khaos-test -f "$STATE/sync_key"; made_key=1
+fi
 saved_peers=$(keep "$STATE/peers")
 printf '7|x|y|\n' | sudo tee -a "$STATE/peers" >/dev/null
 out=$(kn proxy sync 2>&1) || { echo "$out"; fail "sync with an unreachable peer"; }
@@ -133,6 +139,7 @@ kn proxy sync >/dev/null 2>&1
 eq "$(sudo stat -c %y "$STATE/sync/.down-7" | cut -c1-16)" "2026-01-02 03:04" "down since: kept"
 put_back "$STATE/peers" "$saved_peers"; saved_peers=""
 sudo rm -f "$STATE/sync/.down-7"
+if (( made_key )); then sudo rm -f "$STATE/sync_key" "$STATE/sync_key.pub"; made_key=0; fi
 
 step "8. the proxy stopped: lists still change; 'proxy start' (still the script's) writes the same list"
 before=$(files)

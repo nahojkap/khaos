@@ -381,6 +381,15 @@ func TestSync(t *testing.T) {
 	if err := f.p.Sync(ctx, false); what(err) != "no sync key" {
 		t.Fatalf("%v", err)
 	}
+	// without peers (this host isn't one) there's nothing to read: no key needed
+	f.p.Peers = []model.HostID{id("1")}
+	if err := f.p.Sync(ctx, false); err != nil || f.sshCalls != nil {
+		t.Fatalf("%v %+v", err, f.sshCalls)
+	}
+	if l := f.ui.Texts(uitest.Log); !slices.Equal(l, []string{"in sync with 0 host(s)"}) {
+		t.Errorf("%q", l)
+	}
+	f.p.Peers = []model.HostID{id("3"), id("2"), id("1"), id("2")}
 	f.syncKey(t)
 	if err := f.p.Change(ctx, true, false, []string{"mine.com", "gone.com"}); err != nil {
 		t.Fatal(err)
