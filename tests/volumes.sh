@@ -120,7 +120,7 @@ kn node remove vc --purge >/dev/null
 kn volume remove owned >/dev/null
 
 step "9. refused: --workspace twice, --workspace nope, with --no-workspace"
-unchanged va "--workspace: at most once" kn node add va --replace --workspace shared --workspace shared
+unchanged va "--workspace given twice" kn node add va --replace --workspace shared --workspace shared
 unchanged va "no volume 'nope'" kn node add va --replace --workspace nope
 unchanged va "--workspace and --no-workspace can't be used together" kn node add va --replace --workspace shared --no-workspace
 unchanged va "--workspace and --no-workspace can't be used together" kn node add va --replace --no-workspace --workspace shared
@@ -163,7 +163,7 @@ for o in --no-volumes --no-workspace --no-tmpfs --no-mounts; do
   refused "$o only with --replace" kn node add vc --key-file "$KEY.pub" "$o"
 done
 gone vc
-refused "container 'va' exists — use --replace" kn node add va --key-file "$KEY.pub" --no-volumes
+unchanged va "container 'va' exists — use --replace to recreate it" kn node add va --key-file "$KEY.pub"
 
 step "16. --replace with a volume whose folder is gone fails; the old node keeps running"
 kn volume create gone >/dev/null

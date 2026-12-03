@@ -469,8 +469,8 @@ func TestAddHostFolders(t *testing.T) {
 	s = spec("web")
 	s.Replace, s.Host = true, true
 	var e *errs.Error
-	if err := a.n.Add(ctx, s); !errors.As(err, &e) || e.What != "web's host folder "+share+" (kept on --replace) doesn't pass the checks any more" ||
-		!strings.Contains(e.Why, "no host folders") || e.Fix[0] != "--replace with --no-mounts, or fix it on the host" {
+	if err := a.n.Add(ctx, s); !errors.As(err, &e) || e.What != "web's host folder "+share+" (kept on --replace) doesn't pass the checks any more — --replace with --no-mounts, or fix it on the host" ||
+		!strings.Contains(e.Why, "no host folders") {
 		t.Errorf("%+v", err)
 	}
 }

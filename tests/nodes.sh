@@ -105,7 +105,7 @@ refused "the node manager is stopped with 'khaos-nodes.sh manager stop'" kn node
 refused "ctl is the host's controller" raw node remove ctl
 
 step "7. add: its address, names, app and its user; refusals before anything changes"
-add kc --ip 10.20.1.77 --alias kc-www --run-as admin -- sleep 4242
+kn node add kc --key-file "$KEY.pub" --ip 10.20.1.77 --alias kc-www --run-as admin -- sleep 4242 >/dev/null
 eq "$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos").IPAddress}}' kc)" 10.20.1.77 "--ip"
 docker exec ctl getent hosts kc-www.h1.khaos.internal | matches '^10\.20\.1\.77 ' || fail "--alias doesn't resolve"
 # shellcheck disable=SC2016 # expanded in the node

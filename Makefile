@@ -296,14 +296,9 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	[ "$$(docker exec web stat -c %U /home/dev /home/dev/.claude/m /home/dev/.bashrc /workspace /workspace/m | sort -u)" = dev ]
 	$(SUDO) ./khaos-nodes.sh node add web --replace
 	docker exec -u admin ctl ssh web.h1 'test -O ~/.claude/m && test -O /workspace/m'
-	@echo "--- a node from before persistent homes: its home is copied out on the first --replace"
-	docker run -d --name old --label khaos.node=khaos --label khaos.ssh-user=admin --network khaos khaos-node >/dev/null
-	docker exec old sh -c 'echo o >/home/admin/oldfile && chown admin: /home/admin/oldfile'
-	out=$$($(SUDO) ./khaos-nodes.sh node add old --replace --key-file $(KEY).pub); rc=$$?; \
-	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q "copied old's home"
-	[ "$$(docker exec old stat -c %U /home/admin/oldfile)" = admin ]
-	docker exec old grep -qx o /home/admin/oldfile && docker exec old test -f /home/admin/.bashrc
 	@echo "--- node remove keeps home and /workspace; --purge deletes them"
+	$(SUDO) ./khaos-nodes.sh node add old --key-file $(KEY).pub >/dev/null
+	docker exec old sh -c 'echo o >/home/admin/oldfile'
 	out=$$($(SUDO) ./khaos-nodes.sh node remove old 2>&1); rc=$$?; \
 	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'kept .*/nodes/old/data'
 	sudo test -f $(STATE)/nodes/old/data/home/oldfile

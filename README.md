@@ -610,8 +610,6 @@ A khaos node's **home and `/workspace`** live there as well, in `data/home` and
 - **Ownership is fixed by the node.** At start-up it gives home and `/workspace` to its
   login user when they aren't theirs yet (a new node, `--user` changed), and a new home
   gets the usual skeleton files. Mounts below them are left alone.
-- **A node from before this change** has its home copied out once, on its first
-  `--replace` (best effort: a warning if it fails).
 - **Disk use grows** with what you keep there (repositories, agent transcripts, the VS
   Code server): `sudo du -sh /etc/khaos/nodes/*/data`.
 - **Custom images** that put files in `/home/<user>` won't see them, as the home is
@@ -1040,7 +1038,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 
 | Command | |
 |---|---|
-| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env`, `--run-as`, `--image`, `--replace`, `--ssh-config`, `--tag`/`--no-tags`, `--creds all\|none\|P,…`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
+| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env NAME=VALUE`, `--run-as`, `--image`, `--replace`, `--ssh-config`, `--tag`/`--no-tags`, `--creds all\|none\|P,…`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given) |
 | `node add … --workspace V` · `--volume V:DST[:ro\|:rw]` · `--tmpfs DST[:SIZE]` · `--mount SRC:DST[:ro\|:rw]` | mounts ([Shared data](#shared-data-volumes-tmpfs-host-folders)); `--replace` keeps each kind unless given anew or cleared with `--no-workspace` / `--no-volumes` / `--no-tmpfs` / `--no-mounts`. `--mount`: host only |
 | `volume create V [--owner UID:GID] [--mode MODE]` · `volume list` · `volume remove V` | managed volumes on a host (also with `-H`; several IDs only for `list`); `remove` deletes the data and is refused while a node uses it |
 | `cred set P [--value-file F\|-] [--tag T] [--nodes LIST]` · `cred remove P` · `cred list` · `cred push\|clear [--tag T] [--nodes LIST]` | credentials (P: `claude`, `copilot`, `codex`, `gemini`, `github`), stored per host and written into khaos nodes ([Credentials](#credentials-log-in-once-per-host)); also with `-H` |

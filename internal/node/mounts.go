@@ -144,9 +144,8 @@ func (n *Nodes) plan(ctx context.Context, a *AddSpec, old *docker.Container) (_ 
 			if err := h.ok(m); err != nil {
 				if a.Mounts == nil { // kept from the old container: checked again, all of it
 					return nil, &errs.Error{
-						What: fmt.Sprintf("%s's host folder %s (kept on --replace) doesn't pass the checks any more", a.Name, m.Source),
+						What: fmt.Sprintf("%s's host folder %s (kept on --replace) doesn't pass the checks any more — --replace with --no-mounts, or fix it on the host", a.Name, m.Source),
 						Why:  err.Error(),
-						Fix:  []string{"--replace with --no-mounts, or fix it on the host"},
 					}
 				}
 				return nil, err
