@@ -881,7 +881,6 @@ cmd_cred() {   # in the node manager, only the login container is still here
 TRUST_DIR=$STATE_DIR/trust
 TRUST_MAX=64                               # members per group, linked ones included
 TRUST_KEY_RE='^ssh-ed25519 [A-Za-z0-9+/]{68}$'
-TRUST_CRED_RE='^(-|[a-z]+:[0-9a-f]{12}(,[a-z]+:[0-9a-f]{12})*)$'
 # in the node, as its login user: its trust key (made once; 'new': a new one), public half out
 # shellcheck disable=SC2016 # expanded by the node's sh
 TRUST_KEYGEN='set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); k=$h/.ssh/khaos_trust_ed25519
@@ -937,10 +936,11 @@ trust_local() {   # trust_local G [EXCEPT] — this host's members (running or s
     printf '%s|%s|%s|%s|%s|%s|%s|local\n' "$n" "$HOST_ID" "$([[ $lv == *:lead ]] && echo lead || echo member)" \
       "$user" "$key" "$hk" "$(node_creds "$n" "$tags" "${creds:-all}")"
   done < <(docker ps -a --filter label=khaos.node=khaos --filter label=khaos.trust-group \
-             --format '{{.Names}}|{{.Label "khaos.trust-group"}}|{{.Label "khaos.ssh-user"}}|{{.Label "khaos.tags"}}|{{.Label "khaos.creds"}}' | sort)
+             --format '{{.Names}}|{{.Label "khaos.trust-group"}}|{{.Label "khaos.ssh-user"}}|{{.Label "khaos.tags"}}|{{.Label "khaos.creds"}}' \
+             | LC_ALL=C sort -t'|' -k1,1)
 }
 trust_linked() {   # trust_linked G [EXCEPT-HOST] — members on other hosts, from the snapshots
-  local f id n r u kt kb ht hb c
+  local f id n r u kt kb ht hb c LC_ALL=C   # the files in byte order, as Go reads them
   for f in "$TRUST_DIR/$1"/h*; do
     [[ -f $f ]] || continue
     id=${f##*/h}; [[ $id =~ ^[0-9]+$ && $id != "${2:-}" ]] || continue
@@ -951,13 +951,6 @@ trust_linked() {   # trust_linked G [EXCEPT-HOST] — members on other hosts, fr
   done
 }
 trust_members() { trust_local "$1"; trust_linked "$1"; }
-trust_groups() {   # every group with a member here, or a snapshot
-  { docker ps -a --filter label=khaos.node=khaos --filter label=khaos.trust-group \
-      --format '{{.Label "khaos.trust-group"}}' | cut -d: -f1
-    if [[ -d $TRUST_DIR ]]; then find "$TRUST_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n'; fi
-  } | { grep -E '^[a-z0-9-]+$' || true; } | sort -u
-}
-
 # trust_creds_ok G MEMBERS — no member reaches one that gets credentials it doesn't;
 # says which on stderr
 trust_creds_ok() {
@@ -1007,28 +1000,24 @@ trust_files() {
     fi
   done <<<"$2"
 }
-# trust_render NAME MEMBERS [check] — write the node's files where they differ (0644,
-# replaced in one step; nothing else in the folder); with 'check': 1 if any differ
+# trust_render NAME MEMBERS — write the node's files where they differ (0644, replaced
+# in one step; nothing else in the folder)
 trust_render() {
-  local name=$1 dir=$NODES_DIR/$1/trust all f want tmp stale=0
+  local name=$1 dir=$NODES_DIR/$1/trust all f want tmp
   all=$(trust_files "$name" "$2")
   [[ -n $all ]] || return 0
-  if [[ ${3:-} != check ]]; then mkdir -p "$dir"; chmod 755 "$NODES_DIR/$name" "$dir"; fi
+  mkdir -p "$dir"; chmod 755 "$NODES_DIR/$name" "$dir"
   local files; files=$(cut -f1 <<<"$all" | awk '!seen[$0]++')
   for f in $files; do
     want=$(awk -F'\t' -v f="$f" '$1 == f {sub(/^[^\t]*\t/, ""); print}' <<<"$all")
     if [[ -f $dir/$f && ! -L $dir/$f ]] && [[ $(<"$dir/$f") == "$want" ]]; then continue; fi
-    stale=1
-    [[ ${3:-} != check ]] || continue
     tmp=$(mktemp "$dir/.$f.XXXXXX"); printf '%s\n' "$want" >"$tmp"; chmod 644 "$tmp"; mv -f "$tmp" "$dir/$f"
   done
   # what isn't rendered: a renamed user's file, a temp file left behind (the lock is held)
   for f in "$dir"/* "$dir"/.[!.]*; do
     [[ -e $f || -L $f ]] || continue
-    grep -qxF "${f##*/}" <<<"$files" && continue
-    stale=1; [[ ${3:-} == check ]] || rm -f -- "$f"
+    grep -qxF "${f##*/}" <<<"$files" || rm -f -- "$f"
   done
-  [[ ${3:-} != check ]] || return "$stale"
 }
 trust_apply() {   # trust_apply G — render every local member's files (the caller holds the lock)
   local members n o
@@ -1070,106 +1059,6 @@ trust_image_check() {
   grep -qx hc <<<"$out" || warn "image '$1' has no hc (herdr-core): the trust group's keys only work with hc"
 }
 
-trust_list() {
-  local want=${1:-} g members n h r u k hk c o fp st count
-  [[ -z $want ]] || valid_group "$want"
-  local any=0
-  while IFS= read -r g; do
-    [[ -n $g && ( -z $want || $g == "$want" ) ]] || continue
-    any=1
-    members=$(trust_members "$g"); count=$(grep -c . <<<"$members" || true)
-    local why
-    if why=$(trust_creds_ok "$g" "$(trust_local "$g")" 2>&1); then
-      echo "trust group $g: $count member(s); credentials: ok"
-    else
-      echo "trust group $g: $count member(s); credentials: DIFFER"; printf '%s\n' "$why" | sed 's/^/  /'
-    fi
-    printf '  %-24s %-5s %-7s %-10s %-52s %s\n' NAME HOST ROLE USER TRUST-KEY STATE
-    while IFS='|' read -r n h r u k hk c o; do
-      [[ -n $n ]] || continue
-      fp=-; [[ -z $k ]] || fp=$(ssh-keygen -lf - <<<"$k" 2>/dev/null | awk '{print $2}')
-      if [[ $o == linked ]]; then
-        st="linked $(date -r "$TRUST_DIR/$g/h$h" '+%Y-%m-%d %H:%M' 2>/dev/null)"
-      else
-        st=ok
-        trust_render "$n" "$members" check || st=stale
-        [[ -n $k ]] || st=no-key
-        if [[ $(docker inspect -f '{{.State.Running}}' "$n" 2>/dev/null) != true ]]; then st="$st, stopped"
-        elif ! docker exec "$n" sh -c 'command -v herdr-core' >/dev/null 2>&1; then st="$st, no-hc"; fi
-      fi
-      printf '  %-24s %-5s %-7s %-10s %-52s %s\n' "$n" "$h" "$r" "$u" "${fp:--}" "$st"
-    done <<<"$members"
-  done < <(trust_groups)
-  (( any )) || echo "(no trust groups${want:+ named $want} on host $HOST_ID)"
-}
-
-# trust_export G — this host's members as 'member' lines, for 'trust-group link' (public
-# keys, host keys and credential fingerprints only; 'cred list' shows those too)
-trust_export() {
-  local g=${1:-} n h r u k hk c o; valid_group "$g"
-  echo "host $HOST_ID"
-  while IFS='|' read -r n h r u k hk c o; do
-    [[ -n $n ]] || continue
-    if [[ -z $k || -z $hk ]]; then warn "$n: no trust key or host key yet — not exported"; continue; fi
-    echo "member $n $r $u $k $hk $c"
-  done < <(trust_local "$g")
-}
-
-# trust_import G --host ID [--member "NAME ROLE USER KTYPE KEY HTYPE HOSTKEY CREDS"]...
-# [--dry-run] — replace host ID's snapshot of G (none: delete it, 'unlink'), then apply.
-# Everything is checked here, never trusted from the caller.
-trust_import() {
-  local g=${1:-} id="" dry=0 lines=() line; valid_group "$g"; shift
-  while (( $# )); do
-    case $1 in
-      --host)    id=${2:?--host needs an ID}; shift 2 ;;
-      --member)  lines+=("${2?--member needs a value}"); shift 2 ;;
-      --dry-run) dry=1; shift ;;
-      *)         die "unknown option '$1'" ;;
-    esac
-  done
-  [[ $id =~ ^[0-9]+$ ]] || die "--host: a host ID, got '$id'"
-  [[ $id != "$HOST_ID" ]] || die "--host $id is this host — its members come from their labels"
-  peer_host_ids | grep -qxF "$id" || die "host $id isn't a WireGuard peer of host $HOST_ID — trust groups are linked between peers only"
-  (( ${#lines[@]} <= TRUST_MAX )) || die "${#lines[@]} members from host $id — at most $TRUST_MAX per group"
-  local n r u kt kb ht hb c extra seen=" " snap="" new=""
-  for line in "${lines[@]}"; do
-    [[ $line != *$'\n'* ]] || die "--member: one line"
-    read -r n r u kt kb ht hb c extra <<<"$line"
-    [[ -z $extra && -n $c ]] || die "--member: NAME ROLE USER KEYTYPE KEY HOSTKEYTYPE HOSTKEY CREDS, got '${line:0:80}'"
-    valid_name "$n"
-    [[ $n != "$CTRL" && $n != "$MGR" ]] || die "--member: '$n' is never a khaos node"
-    [[ $seen != *" $n "* ]] || die "--member: $n twice"; seen+="$n "
-    [[ $r == member || $r == lead ]] || die "--member $n: role member or lead, got '$r'"
-    [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--member $n: invalid user name '$u'"
-    [[ "$kt $kb" =~ $TRUST_KEY_RE ]] || die "--member $n: the trust key must be one ssh-ed25519 key"
-    [[ "$ht $hb" =~ $TRUST_KEY_RE ]] || die "--member $n: the host key must be one ssh-ed25519 key"
-    [[ $c =~ $TRUST_CRED_RE ]] || die "--member $n: credentials must be - or p:fingerprint,..., got '$c'"
-    local p; for p in ${c//,/ }; do [[ $p == - ]] || valid_provider "${p%%:*}"; done
-    snap+="$n $r $u $kt $kb $ht $hb $c"$'\n'
-    new+="$n|$id|$r|$u|$kt $kb|$ht $hb|$c|linked"$'\n'
-  done
-  trust_lock
-  local here total
-  here=$(trust_local "$g")
-  total=$(( $(grep -c . <<<"$here" || true) + $(trust_linked "$g" "$id" | grep -c . || true) + ${#lines[@]} ))
-  (( total <= TRUST_MAX )) || die "trust group $g would have $total members — at most $TRUST_MAX"
-  if [[ -n $new ]]; then
-    trust_creds_ok "$g" "$here${here:+$'\n'}$new" || die "not linked: host $id's members of $g get other credentials"
-  fi
-  if (( dry )); then echo "host $HOST_ID: ok"; return; fi
-  if [[ -n $new ]]; then
-    mkdir -p "$TRUST_DIR/$g"; chmod 700 "$TRUST_DIR/$g"
-    [[ ! -L $TRUST_DIR/$g ]] || die "$TRUST_DIR/$g: a symlink — not using it"
-    printf '%s' "$snap" >"$TRUST_DIR/$g/.h$id.new"; mv -f "$TRUST_DIR/$g/.h$id.new" "$TRUST_DIR/$g/h$id"
-    log "host $HOST_ID: trust group $g now trusts host $id's ${#lines[@]} member(s) (a snapshot: 'link' again after changes there)"
-  else
-    rm -f -- "$TRUST_DIR/$g/h$id"; rmdir -- "$TRUST_DIR/$g" 2>/dev/null || true
-    log "host $HOST_ID: trust group $g no longer trusts host $id's members"
-  fi
-  trust_apply "$g"
-}
-
 # trust_join_check NAME LABEL TAGS CREDS — may NAME (with these labels) be in the group?
 # Before 'node add' changes anything; the caller holds the lock
 trust_join_check() {
@@ -1182,38 +1071,8 @@ trust_join_check() {
     || die "$1 can't be in trust group $g with these credentials (--creds, --tag, or the scopes in 'cred list')"
 }
 
-trust_rekey() {
-  local name=${1:-} lv; valid_name "$name"; shift || true
-  (( $# == 0 )) || die "unknown option '$1'"
-  docker container inspect "$name" >/dev/null 2>&1 && [[ $(label "$name" khaos.node) == khaos ]] \
-    || die "no khaos node named $name"
-  lv=$(label "$name" khaos.trust-group)
-  [[ -n $lv ]] || die "$name isn't in a trust group"
-  [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || die "$name isn't running — its key is made in it"
-  trust_lock
-  trust_collect "$name" new || die "$name: no new trust key"
-  trust_apply "${lv%%:*}"
-  log "$name has a new trust key; on other hosts linked to ${lv%%:*}: 'trust-group link' again"
-}
-
-cmd_trust() {
-  local sub=${1:-}; (( $# )) && shift
-  case $sub in
-    list)   (( $# <= 1 )) || die "usage: $0 trust-group list [G]"; trust_list "${1:-}" ;;
-    apply)
-      (( $# <= 1 )) || die "usage: $0 trust-group apply [G]"
-      [[ -z ${1:-} ]] || valid_group "$1"
-      trust_lock
-      local g; while IFS= read -r g; do
-        [[ -n $g && ( -z ${1:-} || $g == "$1" ) ]] || continue
-        trust_apply "$g"; log "trust group $g: files written"
-      done < <(trust_groups) ;;
-    rekey)  trust_rekey "$@" ;;
-    export) (( $# == 1 )) || die "usage: $0 trust-group export G"; trust_export "$1" ;;
-    import) trust_import "$@" ;;
-    link|unlink) die "trust-group $sub runs on the client, with both hosts: $0 -H A,B trust-group $sub G" ;;
-    *) die "usage: $0 trust-group list [G] | apply [G] | rekey NODE | -H A,B link G | -H A,B unlink G" ;;
-  esac
+cmd_trust() {   # list, apply, rekey, export and import are khaos's (internal/trust)
+  die "trust-group ${1:-}: not in khaos-nodes.sh (the node manager's khaos runs trust-group)"
 }
 
 # ------------------------------------------------------------------ commands --

@@ -16,13 +16,9 @@ import (
 
 // creds are the host's credentials, as the node manager sees them.
 func creds(in *Input) (*cred.Creds, error) {
-	id, _ := in.Request.Conf.Scalar("HOST_ID")
-	host, err := model.ParseHostID(id)
+	host, err := hostID(in)
 	if err != nil {
-		return nil, &errs.Error{
-			What: "the host's khaos.conf has no HOST_ID (1-254)",
-			Fix:  []string{"on the host: khaos-setup.sh up (it asks for one)"},
-		}
+		return nil, err
 	}
 	e, err := in.App.Docker()
 	if err != nil {
