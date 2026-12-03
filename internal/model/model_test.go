@@ -15,6 +15,9 @@ func TestParse(t *testing.T) {
 		"user":  func(s string) (string, error) { v, err := ParseUserName(s); return v.String(), err },
 		"glob":  func(s string) (string, error) { v, err := ParseNodeGlob(s); return v.String(), err },
 		"host":  func(s string) (string, error) { v, err := ParseHostID(s); return v.String(), err },
+		"vol":   func(s string) (string, error) { v, err := ParseVolumeName(s); return v.String(), err },
+		"owner": func(s string) (string, error) { v, err := ParseOwner(s); return v.String(), err },
+		"mode":  func(s string) (string, error) { v, err := ParseDirMode(s); return v.String(), err },
 	}
 	// refused by every one of them
 	bad := []string{"", " ", "a b", "a\n", "\na", "a;b", "$(x)", "a/b", "../a", "A", "é", "a\x00"}
@@ -25,6 +28,12 @@ func TestParse(t *testing.T) {
 		"user":  {[]string{"admin", "_x", "a-b_c", strings.Repeat("a", 32)}, []string{"0a", "-a", strings.Repeat("a", 33)}},
 		"glob":  {[]string{"web", "web*", "?-1", "*"}, []string{"[ab]", "a,b", `\*`, strings.Repeat("a", 64)}},
 		"host":  {[]string{"1", "42", "254"}, []string{"0", "255", "01", "-1", "+1", "1,2", "999", "a"}},
+		"vol":   {[]string{"a", "shared", "ws-1", strings.Repeat("a", 63)}, []string{"-a", "a-", "a_b", "a.b", "a:b", "a,b", ".lock", strings.Repeat("a", 64)}},
+		"owner": {[]string{"0:0", "1000:1000", "4294967294:4294967294"}, []string{
+			"admin", "1000", "1000:", ":1000", "-1:0", "0:-1", "1000:1000:0", "+1:0", " 1:0",
+			"4294967295:0", "0:4294967295", "9999999999:0", "12345678901:0",
+		}},
+		"mode": {[]string{"770", "2770", "755", "1777"}, []string{"77", "27700", "9777", "0o770", "rwx", "-770", "+770"}},
 	}
 	for kind, parse := range parsers {
 		for _, s := range cases[kind].good {
@@ -78,5 +87,20 @@ func TestSecretNeverPrints(t *testing.T) {
 	out += fmt.Errorf("x: %v", s).Error() + fmt.Sprint([]Secret{s}) + fmt.Sprint(map[string]Secret{"k": s})
 	if strings.Contains(out, "MARKER") || strings.Contains(out, fmt.Sprintf("%x", marker)) {
 		t.Error("a secret was printed: " + out)
+	}
+}
+
+func TestOwnerAndMode(t *testing.T) {
+	o, err := ParseOwner("4294967294:7")
+	if err != nil || o.UID != 4294967294 || o.GID != 7 {
+		t.Errorf("owner: %+v, %v", o, err)
+	}
+	if _, err := ParseOwner("4294967295:0"); err == nil || !strings.Contains(err.Error(), "at most 4294967294") {
+		t.Errorf("chown's -1: %v", err)
+	}
+	for s, bits := range map[string]uint32{"2770": 0o2770, "755": 0o755, "0700": 0o700, "1777": 0o1777} {
+		if m, err := ParseDirMode(s); err != nil || m.Bits() != bits {
+			t.Errorf("mode %s: %o, %v", s, m.Bits(), err)
+		}
 	}
 }
