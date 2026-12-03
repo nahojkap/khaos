@@ -19,7 +19,7 @@ ACTIONLINT = rhysd/actionlint:1.7.12
 # what demo-core and suite build first; CI loads the images itself (IMAGES=)
 IMAGES ?= images
 # tests/<suite>.sh, each runnable on its own (make suite SUITE=…); make demo runs them all
-SUITES = volumes creds ts-authkey gateway wg-relay status ts-lan trust help
+SUITES = volumes creds ts-authkey gateway wg-relay status ts-lan trust proxy help
 
 # make suite: SUITE checked before anything is brought up or built
 ifneq ($(filter suite,$(MAKECMDGOALS)),)

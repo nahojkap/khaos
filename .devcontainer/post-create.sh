@@ -2,7 +2,7 @@
 # Runs once after the dev container is created.
 set -euo pipefail
 
-chmod +x ./*.sh images/nodemgr/nodemgr-sync 2>/dev/null || true
+chmod +x ./*.sh 2>/dev/null || true
 
 # iptables-nft for this container's Docker; it prints why if Docker doesn't start
 .devcontainer/docker-nft.sh || true

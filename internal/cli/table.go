@@ -170,8 +170,48 @@ func Table() []*Command {
 			Topic:    "trust-group",
 		},
 		{Path: "proxy", Summary: "the edge proxy and its allowed domains"},
+		{
+			Path: "proxy domains list", Manager: runProxyList,
+			Summary:  "The allowed domains: global (every host's) and local, and what's covered.",
+			Examples: []string{"khaos proxy domains list", "khaos -H 2 proxy domains list"},
+			Topic:    "proxy",
+		},
+		{
+			Path: "proxy domains add", Args: "DOMAIN...", MinArgs: 1, MaxArgs: 1000, Manager: runProxyAdd,
+			Summary: "Let khaos nodes reach these domains (.example.com: its subdomains too).",
+			Options: []Option{
+				{"--local", "", "this host's list only, never synced to the others"},
+			},
+			Examples: []string{"khaos proxy domains add github.com .githubusercontent.com", "khaos proxy domains add --local example.org"},
+			Topic:    "proxy",
+		},
+		{
+			Path: "proxy domains remove", Args: "DOMAIN...", MinArgs: 1, MaxArgs: 1000, Manager: runProxyRemove,
+			Summary: "Take domains off the list: the global one on every host, or --local.",
+			Options: []Option{
+				{"--local", "", "this host's list only, never synced to the others"},
+			},
+			Examples: []string{"khaos proxy domains remove github.com"},
+			Topic:    "proxy",
+		},
+		{
+			Path: "proxy state", Manager: runProxyState,
+			Summary:  "The global list's state, which the other hosts' node managers read.",
+			Examples: []string{"khaos proxy state"},
+			Topic:    "proxy",
+		},
+		{
+			Path: "proxy sync", Manager: runProxySync,
+			Summary:  "Merge the other hosts' global lists into this host's now.",
+			Examples: []string{"khaos proxy sync", "khaos -H 2 proxy sync"},
+			Topic:    "proxy",
+		},
 		{Path: "controller", Summary: "this host's controller, ctl"},
 		{Path: "manager", Summary: "this host's node manager"},
+		{
+			Path: "sync", Run: runSync,
+			Summary: "The node manager's main loop: syncs the proxy domains.",
+		},
 		{
 			Path: "gate", Run: runGate,
 			Summary: "The node manager's gate: what an SSH login to it runs.",

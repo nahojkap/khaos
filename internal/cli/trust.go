@@ -3,77 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
-	"io/fs"
-	"path/filepath"
-	"regexp"
-	"strings"
 
 	"github.com/nahojkap/khaos/internal/docker"
-	"github.com/nahojkap/khaos/internal/errs"
 	"github.com/nahojkap/khaos/internal/model"
-	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/trust"
-	"github.com/nahojkap/khaos/internal/util"
 )
-
-var (
-	prefixRE = regexp.MustCompile(`\A[0-9]{1,3}\.[0-9]{1,3}\z`)
-	domainRE = regexp.MustCompile(`\A[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?\z`)
-)
-
-// hostID is the host's HOST_ID, from its khaos.conf.
-func hostID(in *Input) (model.HostID, error) {
-	id, _ := in.Request.Conf.Scalar("HOST_ID")
-	host, err := model.ParseHostID(id)
-	if err != nil {
-		return host, &errs.Error{
-			What: "the host's khaos.conf has no HOST_ID (1-254)",
-			Fix:  []string{"on the host: khaos-setup.sh up (it asks for one)"},
-		}
-	}
-	return host, nil
-}
-
-// confValue is a setting of the host's khaos.conf, def if it isn't set; one that doesn't
-// match re is an error.
-func confValue(in *Input, name, def string, re *regexp.Regexp) (string, error) {
-	v, ok := in.Request.Conf.Scalar(name)
-	if !ok || v == "" {
-		return def, nil
-	}
-	if !re.MatchString(v) {
-		return "", &errs.Error{
-			What: "the host's khaos.conf has an invalid " + name + ": '" + util.Printable(v) + "'",
-			Fix:  []string{"fix it there, then on the host: khaos-nodes.sh manager start"},
-		}
-	}
-	return v, nil
-}
-
-// peers are the host's WireGuard peers: WG_PEERS in khaos.conf, and those 'peer add'
-// keeps in $STATE_DIR/peers ("ID|pubkey|endpoint|synckey" lines).
-func peers(in *Input) ([]model.HostID, error) {
-	lines, _ := in.Request.Conf.Array("WG_PEERS")
-	path := filepath.Join(in.Request.StateDir, "peers")
-	data, err := store.Read(path)
-	switch {
-	case err == nil:
-		lines = append(lines, strings.Split(string(data), "\n")...)
-	case !errors.Is(err, fs.ErrNotExist):
-		return nil, &errs.Error{What: "can't read " + path, Why: util.Printable(err.Error()), Cause: err}
-	}
-	var out []model.HostID
-	for _, l := range lines {
-		if strings.HasPrefix(l, "#") {
-			continue
-		}
-		f, _, _ := strings.Cut(l, "|")
-		if id, err := model.ParseHostID(f); err == nil {
-			out = append(out, id)
-		}
-	}
-	return out, nil
-}
 
 // groups are the host's trust groups, as the node manager sees them.
 func groups(in *Input) (*trust.Trust, error) {
@@ -82,13 +16,13 @@ func groups(in *Input) (*trust.Trust, error) {
 		return nil, err
 	}
 	t := &trust.Trust{StateDir: in.Request.StateDir, Host: host, UI: in.App.UI}
-	if t.Prefix, err = confValue(in, "KHAOS_PREFIX", "10.20", prefixRE); err != nil {
+	if t.Prefix, err = confValue(in.Request.Conf, "KHAOS_PREFIX", "10.20", prefixRE); err != nil {
 		return nil, err
 	}
-	if t.Domain, err = confValue(in, "DNS_DOMAIN", "khaos.internal", domainRE); err != nil {
+	if t.Domain, err = confValue(in.Request.Conf, "DNS_DOMAIN", "khaos.internal", domainRE); err != nil {
 		return nil, err
 	}
-	if t.Peers, err = peers(in); err != nil {
+	if t.Peers, err = peers(in.Request.Conf, in.Request.StateDir); err != nil {
 		return nil, err
 	}
 	if t.Docker, err = in.App.Docker(); err != nil {

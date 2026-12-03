@@ -59,7 +59,6 @@
       ],
       "settings": {
         "files.associations": {
-          "nodemgr-sync": "shellscript",
           "*.conf.example": "shellscript",
           "khaos.dev.conf": "shellscript"
         },

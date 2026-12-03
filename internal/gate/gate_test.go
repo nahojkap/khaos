@@ -279,7 +279,7 @@ func TestConf(t *testing.T) {
 	if err := os.Remove(w.g.Conf); err != nil {
 		t.Fatal(err)
 	}
-	if _, d, err := loadConf(w.g.Conf); err != nil || d != "/etc/khaos" {
+	if _, d, err := LoadConf(w.g.Conf); err != nil || d != "/etc/khaos" {
 		t.Errorf("%q %v", d, err)
 	}
 }

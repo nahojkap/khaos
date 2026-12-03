@@ -1786,7 +1786,6 @@ manager_start() {
     -v "$NODES_DIR/$MGR/hostkeys:/etc/ssh/keys" \
     -v "$akdir:/etc/ssh/authorized_keys:ro" \
     -v "$STATE_DIR/sync:/etc/ssh/sync_keys:ro" \
-    -e "SYNC_INTERVAL=$SYNC_INTERVAL" \
     "${ROOT_ARGS[@]}" \
     "$image" >/dev/null
   (( ${#MOUNT_ROOTS[@]} == 0 )) || log "host folders for --mount (read-only in the manager): ${MOUNT_ROOTS[*]}"
@@ -2103,24 +2102,12 @@ cmd_help() {
 # deletions stick. The node manager pulls the other hosts' states every
 # SYNC_INTERVAL seconds ('proxy sync' does it now). Squid reads the effective list:
 # global adds + local entries, minus entries covered by a broader .domain.
+# 'proxy domains', 'state' and 'sync' are khaos's (internal/proxy); what's here is what
+# 'proxy start' and the login container still need. Go writes the effective list too:
+# keep it byte-identical (sorted bytewise, LC_ALL=C).
 
 proxy_running() {
   [[ $(docker inspect -f '{{.State.Running}}' "$PROXY_CONTAINER" 2>/dev/null) == true ]]
-}
-
-proxy_reload() {   # apply the effective list to a running proxy
-  proxy_running || { log "proxy not running on this host — the list is used when it starts"; return 0; }
-  docker exec "$PROXY_CONTAINER" squid -k parse -f /etc/squid/squid.conf >/dev/null 2>&1 || return 1
-  docker exec "$PROXY_CONTAINER" squid -k reconfigure -f /etc/squid/squid.conf
-}
-
-norm_domain() {   # "*.Example.COM." -> ".example.com"; validates
-  local d=${1,,}
-  d=${d%.}
-  [[ $d == \*.* ]] && d=${d#\*}
-  [[ $d =~ ^\.?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
-    || die "not a domain: '$1' (use example.com, or .example.com / *.example.com for subdomains too)"
-  echo "$d"
 }
 
 covers() {   # covers ENTRY DOMAIN -> does allow-list ENTRY match DOMAIN?
@@ -2130,15 +2117,13 @@ covers() {   # covers ENTRY DOMAIN -> does allow-list ENTRY match DOMAIN?
   [[ ${d#.} == "${e#.}" || $d == *"$e" ]]
 }
 
-now_ts() { printf '%020d' "$(date +%s%N)"; }
-
 state_merge() {   # merge state files/stdin -> newest change per domain, sorted
   awk -F'\t' '
     NF == 4 && $2 ~ /^(add|del)$/ && $3 ~ /^[0-9]{20}$/ && $4 ~ /^[0-9]+$/ {
       k = $1; t = $3 ""
       if (!(k in ts) || t > ts[k] || (t == ts[k] && $4 + 0 > org[k] + 0)) { ts[k] = t; op[k] = $2; org[k] = $4 }
     }
-    END { for (k in ts) printf "%s\t%s\t%s\t%s\n", k, op[k], ts[k], org[k] }' "$@" | sort
+    END { for (k in ts) printf "%s\t%s\t%s\t%s\n", k, op[k], ts[k], org[k] }' "$@" | LC_ALL=C sort
 }
 
 global_domains() { state_merge "$STATE_FILE" | awk -F'\t' '$2 == "add" {print $1}'; }
@@ -2146,7 +2131,7 @@ local_domains()  { grep -v '^[[:space:]]*$' "$LOCAL_FILE" || true; }
 
 minimal_cover() {   # stdin domains -> drop exact duplicates and entries covered by a broader one
   local all=() d e keep
-  mapfile -t all < <(sort -u)
+  mapfile -t all < <(LC_ALL=C sort -u)
   for d in "${all[@]}"; do
     keep=1
     for e in "${all[@]}"; do
@@ -2161,153 +2146,10 @@ proxy_files() {   # create the list files
   touch "$PROXY_LIST" "$LOCAL_FILE" "$STATE_FILE"; chmod 644 "$PROXY_LIST" "$LOCAL_FILE" "$STATE_FILE"
 }
 
-apply_lists() {   # write the effective list and reload; on failure restore and die
-  local backup_state=$1 backup_local=$2 tmp
-  tmp=$(mktemp "$PROXY_DIR/.domains.XXXXXX")
-  { global_domains; local_domains; } | minimal_cover >"$tmp"
-  chmod 644 "$tmp"
-  cmp -s "$tmp" "$PROXY_LIST" && { rm -f "$tmp"; return 0; }
-  mv -f "$tmp" "$PROXY_LIST"
-  if ! proxy_reload; then
-    warn "proxy rejected the new list — restoring the previous one"
-    cp -f "$backup_state" "$STATE_FILE"; cp -f "$backup_local" "$LOCAL_FILE"
-    { global_domains; local_domains; } | minimal_cover >"$PROXY_LIST"
-    proxy_reload || true
-    die "list not changed"
-  fi
-}
-
-lock_proxy() { exec 9>"$PROXY_DIR/.lock"; flock 9; }
-
-cmd_proxy_domains() {
-  local sub=${1:-list}; (( $# )) && shift
-  local scope=global
-  case $sub in
-    list)
-      proxy_files
-      local mode="" d e by
-      mode=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY_CONTAINER" 2>/dev/null \
-               | sed -n 's/^PROXY_MODE=//p' | head -1 || true)
-      echo "# host $HOST_ID proxy: ${mode:-?} mode$(proxy_running || echo ', not running')"
-      echo "# global = synced to all hosts, local = this host only"
-      local eff=() all=()
-      mapfile -t eff <"$PROXY_LIST"
-      { global_domains | sed 's/$/\tglobal/'; local_domains | sed 's/$/\tlocal/'; } | sort -u |
-      while IFS=$'\t' read -r d e; do
-        by=""
-        if [[ " ${eff[*]} " != *" $d "* ]]; then
-          for x in "${eff[@]}"; do covers "$x" "$d" && { by=" (covered by $x)"; break; }; done
-        fi
-        printf '%-40s %-6s%s\n' "$d" "$e" "$by"
-      done
-      return ;;
-    add|remove) ;;
-    *) die "usage: proxy domains list | add [--local] DOMAIN... | remove [--local] DOMAIN..." ;;
-  esac
-  if [[ ${1:-} == --local ]]; then scope=local; shift; fi
-  (( $# )) || die "usage: proxy domains $sub [--local] DOMAIN..."
-
-  # validate everything first, so a typo changes nothing
-  local norm=() raw d
-  for raw in "$@"; do d=$(norm_domain "$raw") || exit 1; norm+=("$d"); done
-
-  proxy_files; lock_proxy
-  local bs bl; bs=$(mktemp); bl=$(mktemp)
-  cp "$STATE_FILE" "$bs"; cp "$LOCAL_FILE" "$bl"
-  local changed=0 ts; ts=$(now_ts)
-
-  for d in "${norm[@]}"; do
-    if [[ $scope == local ]]; then
-      if [[ $sub == add ]]; then
-        if grep -qxF "$d" "$LOCAL_FILE"; then log "$d is already in the local list"
-        else echo "$d" >>"$LOCAL_FILE"; log "allowed on this host only: $d"; changed=1; fi
-      else
-        if grep -qxF "$d" "$LOCAL_FILE"; then
-          grep -vxF "$d" "$LOCAL_FILE" >"$LOCAL_FILE.tmp" || true; mv -f "$LOCAL_FILE.tmp" "$LOCAL_FILE"
-          log "removed from the local list: $d"; changed=1
-        else warn "$d isn't in the local list"; fi
-      fi
-    else
-      local cur; cur=$(state_merge "$STATE_FILE" | awk -F'\t' -v d="$d" '$1 == d {print $2}')
-      if [[ $sub == add ]]; then
-        if [[ $cur == add ]]; then log "$d is already in the global list"; continue; fi
-        printf '%s\tadd\t%s\t%s\n' "$d" "$ts" "$HOST_ID" >>"$STATE_FILE"
-        log "allowed on all hosts: $d"; changed=1
-      else
-        if [[ $cur != add ]]; then
-          if grep -qxF "$d" "$LOCAL_FILE"; then warn "$d is in the local list — use: proxy domains remove --local $d"
-          else warn "$d isn't in the global list"; fi
-          continue
-        fi
-        printf '%s\tdel\t%s\t%s\n' "$d" "$ts" "$HOST_ID" >>"$STATE_FILE"
-        log "removed from all hosts: $d"; changed=1
-      fi
-    fi
-  done
-
-  if [[ $changed == 1 ]]; then
-    state_merge "$STATE_FILE" >"$STATE_FILE.tmp"; chmod 644 "$STATE_FILE.tmp"; mv -f "$STATE_FILE.tmp" "$STATE_FILE"
-    apply_lists "$bs" "$bl"
-    log "$(grep -c . "$PROXY_LIST" || true) domain(s) in effect on host $HOST_ID"
-    [[ $scope == local ]] || log "other hosts pick this up within ${SYNC_INTERVAL}s (or now: proxy sync on them)"
-  fi
-  rm -f "$bs" "$bl"
-}
-
-cmd_proxy_state() {   # print the global state (read by other hosts' node managers)
-  proxy_files
-  state_merge "$STATE_FILE"
-}
-
 peer_host_ids() {   # HOST_IDs of the WireGuard peers (khaos.conf + peers file)
   local s
   for s in "${WG_PEERS[@]}"; do echo "${s%%|*}"; done
   if [[ -f $STATE_DIR/peers ]]; then { grep -v '^#' "$STATE_DIR/peers" || true; } | cut -d'|' -f1; fi
-}
-
-cmd_proxy_sync() {   # pull the other hosts' global lists, merge, apply
-  local quiet=0
-  [[ ${1:-} == --quiet ]] && quiet=1
-  # runs in the node manager (its controller IP is what peers accept)
-  local key=$STATE_DIR/sync_key kh=$STATE_DIR/sync/known_hosts
-  [[ -f $key ]] || die "no sync key — run 'khaos-setup.sh wg-keys' on this host and re-exchange peer lines"
-  mkdir -p "$STATE_DIR/sync"
-
-  proxy_files; lock_proxy
-  local bs bl incoming; bs=$(mktemp); bl=$(mktemp); incoming=$(mktemp)
-  cp "$STATE_FILE" "$bs"; cp "$LOCAL_FILE" "$bl"
-  local id ip out max ok=0 failed=0
-  max=$(printf '%020d' "$(( $(date +%s) + 300 ))000000000")
-  for id in $(peer_host_ids | sort -un); do
-    [[ $id == "$HOST_ID" ]] && continue
-    ip=$(mgr_ip "$id")
-    if out=$(printf '%s\0' proxy state | timeout 20 ssh -T -i "$key" -o BatchMode=yes -o ConnectTimeout=5 \
-               -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$kh" \
-               "nodemgr@$ip" nodemgr 2>/dev/null); then
-      # accept only well-formed lines, and nothing dated more than 5 minutes ahead
-      printf '%s\n' "$out" | awk -F'\t' -v max="$max" \
-        'NF == 4 && $1 ~ /^\.?[a-z0-9.-]+$/ && $2 ~ /^(add|del)$/ && $3 ~ /^[0-9]{20}$/ && ($3 "") <= max && $4 ~ /^[0-9]+$/' >>"$incoming"
-      ok=$((ok + 1)); rm -f "$STATE_DIR/sync/.down-$id"
-    else
-      failed=$((failed + 1))
-      if [[ $quiet == 0 || ! -f $STATE_DIR/sync/.down-$id ]]; then
-        warn "host $id: can't read its list (node manager at $ip down, or its sync key not exchanged)"
-      fi
-      touch "$STATE_DIR/sync/.down-$id"
-    fi
-  done
-
-  local merged; merged=$(mktemp)
-  state_merge "$STATE_FILE" "$incoming" >"$merged"
-  if ! cmp -s "$merged" <(state_merge "$STATE_FILE"); then
-    chmod 644 "$merged"; mv -f "$merged" "$STATE_FILE"
-    apply_lists "$bs" "$bl"
-    log "synced from $ok host(s): $(grep -c . "$PROXY_LIST" || true) domain(s) in effect"
-  else
-    rm -f "$merged"
-    [[ $quiet == 1 ]] || log "in sync with $ok host(s)$( (( failed )) && echo ", $failed unreachable")"
-  fi
-  rm -f "$bs" "$bl" "$incoming"
 }
 
 proxy_start() {
@@ -2395,9 +2237,7 @@ cmd_proxy() {
       else
         warn "proxy isn't running"
       fi ;;
-    domains) cmd_proxy_domains "$@" ;;
-    sync)    cmd_proxy_sync "$@" ;;
-    state)   cmd_proxy_state ;;
+    domains|sync|state) die "proxy $sub: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
     logs)    docker logs --tail "${1:-50}" "$PROXY_CONTAINER" ;;
     *) die "usage: proxy start [--mode allowlist|open] [--ip IP] | stop | domains list|add|remove ... | sync | logs [N]" ;;
   esac
