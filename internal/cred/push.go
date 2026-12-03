@@ -205,3 +205,33 @@ func (c *Creds) clearNode(ctx context.Context, n node) bool {
 	c.UI.Printf("  %s: cleared\n", n.name)
 	return true
 }
+
+// Given gives a node that was just added (or replaced) what it gets of the store, as
+// 'cred push' does — if anything is stored, or it was given something before.
+func (c *Creds) Given(ctx context.Context, name model.NodeName) (err error) {
+	l, err := c.lock()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, l.Release()) }()
+	entries, err := c.load()
+	if err != nil {
+		return err
+	}
+	if had, err := c.Store.Record(name); err == nil && len(had) == 0 && len(entries) == 0 {
+		return nil
+	}
+	c.UI.Logf("credentials:")
+	nodes, err := c.nodes(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(nodes, func(n node) bool { return n.name == name.String() })
+	if i < 0 {
+		return fmt.Errorf("no khaos node named %s", name)
+	}
+	if !c.pushNode(ctx, nodes[i], entries) {
+		return behind([]string{nodes[i].name})
+	}
+	return nil
+}

@@ -457,3 +457,58 @@ func what(err error) string {
 	}
 	return err.Error()
 }
+
+// Given: a node just added gets what it should; nothing stored and nothing given before:
+// not a word.
+func TestGiven(t *testing.T) {
+	f := setup(t, ctr("ta"))
+	ctx := context.Background()
+	ta, _ := model.ParseNodeName("ta")
+	if err := f.c.Given(ctx, ta); err != nil || f.engine.Calls != nil || f.ui.Texts(uitest.Log) != nil {
+		t.Fatalf("nothing stored: %v %+v %q", err, f.engine.Calls, f.ui.Texts(uitest.Log))
+	}
+	if err := f.c.Set(ctx, prov(t, "claude"), model.NewSecret(claudeTok), model.Scope{}); err != nil {
+		t.Fatal(err)
+	}
+	f.lines()
+	f.files()
+	if err := f.c.Given(ctx, ta); err != nil {
+		t.Fatal(err)
+	}
+	if l := f.lines(); !slices.Equal(l, []string{"  ta: claude"}) {
+		t.Errorf("%q", l)
+	}
+	if files := f.files(); !strings.Contains(files["ta"], "export CLAUDE_CODE_OAUTH_TOKEN='"+claudeTok+"'") {
+		t.Errorf("%q", files)
+	}
+	// none any more, but it was given some: its file goes
+	if err := f.c.Remove(ctx, prov(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Store.SetRecord(ta, []*grant.Entry{{Provider: prov(t, "claude"), Value: model.NewSecret("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	f.lines()
+	f.files()
+	if err := f.c.Given(ctx, ta); err != nil {
+		t.Fatal(err)
+	}
+	if l := f.lines(); !slices.Equal(l, []string{"  ta: none"}) || f.record(t, "ta") != "" {
+		t.Errorf("%q %q", l, f.record(t, "ta"))
+	}
+	if files := f.files(); files["ta"] != "" || len(files) != 1 {
+		t.Errorf("%q", files)
+	}
+	// stopped, or not there: an error
+	if err := f.c.Set(ctx, prov(t, "claude"), model.NewSecret(claudeTok), model.Scope{}); err != nil {
+		t.Fatal(err)
+	}
+	f.engine.All[0].State = "exited"
+	if err := f.c.Given(ctx, ta); what(err) != "not every node is up to date: ta" {
+		t.Errorf("stopped: %v", err)
+	}
+	tz, _ := model.ParseNodeName("tz")
+	if err := f.c.Given(ctx, tz); err == nil {
+		t.Error("no such node")
+	}
+}

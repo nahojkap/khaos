@@ -15,7 +15,7 @@ import (
 // Remove deletes a volume and its data; refused while any node, running or stopped, uses
 // it.
 func (v *Volumes) Remove(ctx context.Context, name model.VolumeName) (err error) {
-	l, err := v.lock()
+	l, err := v.Lock()
 	if err != nil {
 		return err
 	}

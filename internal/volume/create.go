@@ -31,7 +31,7 @@ func mustMode(s string) model.DirMode {
 
 // Create makes a volume. One that exists is refused: its owner and mode aren't changed.
 func (v *Volumes) Create(name model.VolumeName, owner model.Owner, mode model.DirMode) (err error) {
-	l, err := v.lock()
+	l, err := v.Lock()
 	if err != nil {
 		return err
 	}
