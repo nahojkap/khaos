@@ -16,7 +16,7 @@ linters:
           files: ["**/internal/errs/*.go", "**/internal/ui/**/*.go", "**/internal/model/*.go", "**/internal/store/*.go", "**/internal/docker/**/*.go", "**/internal/ssh/*.go", "**/internal/version/*.go"]
           deny: [{pkg: github.com/nahojkap/khaos/internal/cli, desc: dependencies point one way}]
         groups:   # a command group imports no other: what they share is in grant
-          files: ["**/internal/volume/*.go", "**/internal/cred/*.go", "**/internal/trust/*.go", "**/internal/proxy/*.go", "**/internal/grant/*.go"]
+          files: ["**/internal/volume/*.go", "**/internal/cred/*.go", "**/internal/trust/*.go", "**/internal/proxy/*.go", "**/internal/node/*.go", "**/internal/grant/*.go"]
           deny:
             - {pkg: github.com/nahojkap/khaos/internal/cli, desc: dependencies point one way}
             - {pkg: github.com/nahojkap/khaos/internal/gate, desc: dependencies point one way}
@@ -24,6 +24,7 @@ linters:
             - {pkg: github.com/nahojkap/khaos/internal/cred, desc: a command group imports no other}
             - {pkg: github.com/nahojkap/khaos/internal/trust, desc: a command group imports no other}
             - {pkg: github.com/nahojkap/khaos/internal/proxy, desc: a command group imports no other}
+            - {pkg: github.com/nahojkap/khaos/internal/node, desc: a command group imports no other}
         engine:   # the Engine client stays behind internal/docker
           files: ["$all", "!**/internal/docker/*.go"]
           deny: [{pkg: github.com/moby/moby, desc: use internal/docker}]

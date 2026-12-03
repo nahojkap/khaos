@@ -27,7 +27,7 @@ type Engine struct {
 	API    string
 	All    []docker.Container
 	Images map[string]docker.Image // by reference
-	Err    error // every call fails with it
+	Err    error                   // every call fails with it
 	// OnExec answers an Exec: its output and exit status. Nil: empty and 0.
 	OnExec  func(Call) (stdout, stderr string, exit int)
 	Calls   []Call

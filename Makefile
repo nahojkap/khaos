@@ -19,7 +19,7 @@ ACTIONLINT = rhysd/actionlint:1.7.12
 # what demo-core and suite build first; CI loads the images itself (IMAGES=)
 IMAGES ?= images
 # tests/<suite>.sh, each runnable on its own (make suite SUITE=…); make demo runs them all
-SUITES = volumes creds ts-authkey gateway wg-relay status ts-lan trust proxy help
+SUITES = volumes creds ts-authkey gateway wg-relay status ts-lan trust proxy nodes help
 
 # make suite: SUITE checked before anything is brought up or built
 ifneq ($(filter suite,$(MAKECMDGOALS)),)
@@ -117,7 +117,8 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
 	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
 	    || { echo "$$i: $$v"; exit 1; }; done
-	[ "$$(docker exec nodemgr khaos node list)" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node list)" ]
+	out=$$(docker exec nodemgr khaos node add 2>&1); echo "$$out" | grep -q "invalid node name ''" && \
+	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node add 2>&1)" ]
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
@@ -127,7 +128,7 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	! docker exec -u nodemgr nodemgr sudo -n /usr/local/bin/khaos gate node
 	! docker exec -u nodemgr nodemgr sudo -n /opt/khaos/khaos-nodes.sh node list
 	[ "$$(printf 'node\0list\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' nodemgr sudo -n /usr/local/bin/khaos gate)" \
-	  = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node list)" ]
+	  = "$$(printf 'node\0list\0' | docker exec -i -e KHAOS_CALLER=host:root nodemgr /usr/local/bin/khaos gate)" ]
 	printf 'manager\0stop\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' -e KHAOS_CALLER=host:root nodemgr \
 	  sudo -n /usr/local/bin/khaos gate 2>&1 | grep -qx "khaos: 'manager' is not allowed (.*)"
 	@echo "--- the controller: none before 'controller start', then exactly one, ctl at .3"

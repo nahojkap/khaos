@@ -68,6 +68,51 @@ var globalOptions = []Option{
 func Table() []*Command {
 	return []*Command{
 		{Path: "node", Summary: "khaos nodes: add, remove, keys, info, list, status"},
+		{
+			Path: "node list", Manager: runNodeList,
+			Summary:  "Every node khaos made on the host: role, address, user, mounts, tags, state.",
+			Examples: []string{"khaos node list", "khaos -H 2 node list"},
+			Topic:    "node",
+		},
+		{
+			Path: "node info", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runNodeInfo,
+			Summary: "A node: address, names, login, mounts, trust group, and its SSH lines.",
+			Options: []Option{
+				{"--machine", "", "key=value lines, for scripts"},
+			},
+			Examples: []string{"khaos node info web1", "khaos -H 2 node info web1 --machine"},
+			Topic:    "node",
+		},
+		{
+			Path: "node status", Args: "[NAME]...", MaxArgs: 64, Manager: runNodeStatus,
+			Summary:  "How khaos nodes run: state, health, since, restarts, image; fails if one's down.",
+			Examples: []string{"khaos node status", "khaos node status web1 web2"},
+			Topic:    "node",
+		},
+		{
+			Path: "node keys", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runNodeKeys,
+			Summary: "Replace a node's login keys (or add to them, or clear them); live at once.",
+			Options: []Option{
+				{"--key", "KEY", "a public key (one or more lines)"},
+				{"--key-file", "FILE", "public keys from FILE"},
+				{"--github", "USER", "USER's public keys on GitHub"},
+				{"--from", "PATTERNS", "only from these addresses (authorized_keys from=)"},
+				{"--append", "", "add them to the keys there"},
+				{"--clear", "", "remove every key: nobody can log in"},
+			},
+			Many:     []string{"--key"},
+			Examples: []string{"khaos node keys web1 --key-file ~/.ssh/id_ed25519.pub", "khaos node keys web1 --github alice --append"},
+			Topic:    "node",
+		},
+		{
+			Path: "node remove", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runNodeRemove,
+			Summary: "Remove a khaos node; its keys, home and /workspace stay for 'node add'.",
+			Options: []Option{
+				{"--purge", "", "delete its keys, host key, home and /workspace too"},
+			},
+			Examples: []string{"khaos node remove web1", "khaos node remove web1 --purge"},
+			Topic:    "node",
+		},
 		{Path: "volume", Summary: "managed volumes that nodes share"},
 		{
 			Path: "volume create", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runVolumeCreate,
