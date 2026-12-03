@@ -430,8 +430,12 @@ func TestPorted(t *testing.T) {
 	}
 	want := &Request{
 		Args: []string{"volume", "create", "v", "--mode", "750"}, Trust: TrustRemote,
-		Client: "10.21.2.3 " + testFP, StateDir: w.state, HostID: "1",
+		Client: "10.21.2.3 " + testFP, StateDir: w.state,
 	}
+	if host, _ := got.Conf.Scalar("HOST_ID"); host != "1" {
+		t.Errorf("the request's conf: HOST_ID %q", host)
+	}
+	got.Conf = nil
 	if !reflect.DeepEqual(got, want) || logged != 1 || w.execs != nil {
 		t.Errorf("request %+v (want %+v), %d log lines when it ran, execs %q", got, want, logged, w.execs)
 	}

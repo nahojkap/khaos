@@ -16,7 +16,8 @@ import (
 
 // creds are the host's credentials, as the node manager sees them.
 func creds(in *Input) (*cred.Creds, error) {
-	host, err := model.ParseHostID(in.Request.HostID)
+	id, _ := in.Request.Conf.Scalar("HOST_ID")
+	host, err := model.ParseHostID(id)
 	if err != nil {
 		return nil, &errs.Error{
 			What: "the host's khaos.conf has no HOST_ID (1-254)",
