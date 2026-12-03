@@ -36,7 +36,7 @@ func newManager(t *testing.T) *manager {
 	if err := os.Mkdir(m.state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "khaos.conf"), []byte("STATE_DIR="+m.state+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "khaos.conf"), []byte("HOST_ID=1\nSTATE_DIR="+m.state+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m.a = &App{
@@ -48,6 +48,7 @@ func newManager(t *testing.T) *manager {
 		},
 		Docker: func() (docker.Engine, error) { return m.engine, nil },
 		Chown:  func(string, int, int) error { return nil },
+		Now:    time.Now,
 	}
 	m.a.Gate = func() *gate.Gate {
 		return &gate.Gate{
@@ -176,7 +177,7 @@ func TestVolumeOutsideTheManager(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 	a := &App{Table: Table()}
-	for _, args := range [][]string{{"node", "list"}, {"cred", "set", "x"}, {}, {"volumes"}} {
+	for _, args := range [][]string{{"node", "list"}, {"trust-group", "list"}, {"cred", "login-create", "claude"}, {"cred", "login-done"}, {}, {"volumes"}} {
 		if a.Ported(args) != nil {
 			t.Errorf("%q: ported", args)
 		}

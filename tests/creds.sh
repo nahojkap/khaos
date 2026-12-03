@@ -91,7 +91,7 @@ eq "$(lbl td khaos.creds)" "claude,gemini" "--creds: sorted"
 eq "$(lbl tb khaos.creds)" "all" "default: all"
 kn node info tc | matches -x 'creds:     none  (credentials it gets: '"'cred list'"')' || { kn node info tc; fail "node info: creds"; }
 kn node info td --machine | matches -x 'creds=claude,gemini' || fail "node info --machine: creds"
-out=$(kset "$CLAUDE" claude)
+out=$(kset "$CLAUDE" claude 2>&1)
 grep -qF "$CLAUDE" <<<"$out" && fail "cred set printed the value"
 grep -q 'claude stored on host 1 (CLAUDE_CODE_OAUTH_TOKEN' <<<"$out" || { echo "$out"; fail "cred set: output"; }
 eq "$(sudo stat -c '%a %U' "$CREDS" "$CREDS/claude" | tr '\n' ' ')" "700 root 600 root " "store layout"
@@ -149,11 +149,11 @@ for v in 'a(' 'A' 'a_b' 't[a]' 'a b' '' ',' 'a,' ',a' 'a,,b' "$(printf 'a%.0s' {
   refused "--nodes: node names or globs" kn cred push --nodes "$v"
 done
 refused "--nodes: at most 32" kn cred push --nodes "$(seq -s, -f 'n%g' 1 33)"
-refused "--nodes: once" kn cred push --nodes ta --nodes tb
+refused "--nodes given twice" kn cred push --nodes ta --nodes tb
 refused "--nodes: node names or globs" kset "$CODEX" codex --nodes '('
 refused "unknown option '--applies-to'" kn cred push --applies-to ta
 refused "invalid tag 'Web'" kn cred push --tag Web
-refused "--tag: once" kn cred push --tag a --tag b
+refused "--tag given twice" kn cred push --tag a --tag b
 refused "unknown option '--all'" kn cred push --all
 
 step "8. cred set again: a new scope (no options: every node) — nodes out of it lose it"
@@ -239,7 +239,7 @@ refused "cred: --value more than once" raw cred set gemini --value "$GEMINI" --v
 refused "cred: set, remove, list, push or clear" raw cred share gemini --to 2
 refused "cred set: missing provider" raw cred set --value "$GEMINI"
 refused "cred list takes no arguments" raw cred list x
-refused "--value is read by the node manager's gate" mgr_fn 'cmd_cred set gemini --value x'
+refused "the rest is khaos's" mgr_fn 'cmd_cred set gemini'   # the script has only the login container
 refused "'cred login' runs on the host itself" ckn cred login claude
 
 step "15. node remove --purge drops the node's record"
@@ -322,11 +322,11 @@ kset "$GITHUB2" github --nodes ta,ta >/dev/null
 eq "$(envof ta GH_TOKEN)" "$GITHUB2" "a gh auth token (gho_) works too"
 kn cred list | matches -E '^github .* nodes named ta$' || { kn cred list; fail "--nodes: duplicates dropped"; }
 
-step "20. a scope stored by the old --applies-to (re=) matches no node — never every node"
+step "20. a scope that can't be read (here the old --applies-to's re=) matches no node — never every node"
 sudo sh -c 'printf "re=ta\n" >>"$1"' _ "$CREDS/github.meta"
 kn cred push >/dev/null
 eq "$(envof ta GH_TOKEN)$(envof te GH_TOKEN)" "" "nobody has it"
-kn cred list | matches -E '^github .* no node \(its scope was set with --applies-to: set it again\)$' \
+kn cred list | matches -E "^github .* no node \\(its scope can't be read: set it again\\)\$" \
   || { kn cred list; fail "cred list: the stale scope"; }
 kset "$GITHUB2" github --nodes ta >/dev/null
 eq "$(envof ta GH_TOKEN)" "$GITHUB2" "set again: back"
@@ -334,6 +334,22 @@ sudo grep -qx 're=.*' "$CREDS/github.meta" && fail "re= still in the meta"
 kn cred remove github >/dev/null
 eq "$(envof ta GH_TOKEN)" "" "removed"
 eq "$(gitpw ta github.com)" "" "git gets none after the remove"
+
+step "21. a value ending in '=' arrives whole, through node add too; no meta: no node gets it"
+GEMEQ=AIza$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)=
+kset "$GEMEQ" gemini --nodes ta,te >/dev/null
+eq "$(envof ta GEMINI_API_KEY)" "$GEMEQ" "ta: the whole value (cred set)"
+add te --replace
+eq "$(envof te GEMINI_API_KEY)" "$GEMEQ" "te: the whole value (node add)"
+fp=$(printf %s "$GEMEQ" | sha256sum | cut -c1-12)
+kn cred list | matches -E "^gemini +GEMINI_API_KEY +$fp " || { kn cred list; fail "cred list: the whole value's fingerprint"; }
+kn cred list | matches -E '^te +all +.*gemini( |$)' || { kn cred list; fail "te: node add's record isn't the stored value's"; }
+sudo rm "$CREDS/gemini.meta"
+kn cred push >/dev/null
+add te --replace
+eq "$(envof ta GEMINI_API_KEY)$(envof te GEMINI_API_KEY)" "" "no meta: nobody has it (push, node add)"
+kn cred list | matches -E "^gemini .* no node \\(its scope can't be read: set it again\\)\$" || { kn cred list; fail "cred list: no meta"; }
+kn cred remove gemini >/dev/null
 
 step "clean-up"
 cleanup

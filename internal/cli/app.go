@@ -40,13 +40,14 @@ type App struct {
 	Docker func() (docker.Engine, error)
 	// Chown sets a file's owner without following a symlink: os.Lchown.
 	Chown func(path string, uid, gid int) error
+	Now   func() time.Time
 }
 
 // New is the real App.
 func New(u ui.UI) *App {
 	a := &App{
 		Table: Table(), UI: u, Env: os.Environ(), Script: Script, Exec: syscall.Exec, Stdin: os.Stdin,
-		Docker: docker.Connect, Chown: os.Lchown,
+		Docker: docker.Connect, Chown: os.Lchown, Now: time.Now,
 	}
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
@@ -124,7 +125,7 @@ func (a *App) wantsHelp(c *Command, args []string) bool {
 // khaos-nodes.sh still runs it. A group with Manager commands is all Go: an unknown
 // subcommand of it is a usage error here, not the script's.
 func (a *App) Ported(args []string) gate.Handler {
-	if len(args) == 0 {
+	if len(args) == 0 || len(args) >= 2 && slices.Contains(stillScript, args[0]+" "+args[1]) {
 		return nil
 	}
 	var c *Command
@@ -161,6 +162,10 @@ func (a *App) Ported(args []string) gate.Handler {
 		return printable(err)
 	}
 }
+
+// stillScript are the commands of a ported group that khaos-nodes.sh still runs in the
+// node manager: the login container, until the proxy is ported (its checks need it).
+var stillScript = []string{"cred login-create", "cred login-done"}
 
 // printable is err with control characters escaped in what the caller sees: messages
 // quote the caller's arguments, and a remote caller's text mustn't reach the host's

@@ -88,6 +88,8 @@ minutes.
     gate/             the node manager's gate: caller, trust, allow/deny, secrets, audit
     node/ volume/ cred/ trust/ proxy/ controller/ manager/ status/ remote/ sshconfig/
                       one package per command group
+    grant/            which credentials a node gets: the store, scopes, the trust
+                      check (shared by cred, trust and node)
     version/          the build's version, set at link time
     util/             truly generic helpers, domain-free (see Code structure)
   ```
