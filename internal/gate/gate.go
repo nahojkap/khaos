@@ -42,6 +42,22 @@ type Gate struct {
 	Now   func() time.Time
 	// Conf, SyncKeys and Console are paths; the constants above in the node manager.
 	Conf, SyncKeys, Console string
+	// Ported is the Go code for an allowed command, run in this process; nil (or a nil
+	// Handler) while khaos-nodes.sh still runs it.
+	Ported func(args []string) Handler
+}
+
+// Handler runs an allowed command in the gate's process.
+type Handler func(ctx context.Context, r *Request) error
+
+// Request is an allowed command, with what the gate knows about it: what the script
+// gets in its environment.
+type Request struct {
+	Args     []string                // without the secrets
+	Trust    string                  // TrustHost or TrustRemote
+	Client   string                  // the caller, as the audit log has it
+	StateDir string                  // the host's $STATE_DIR, from khaos.conf
+	Secrets  map[string]model.Secret // by the variable the script would get: EnvCredValue, …
 }
 
 // Run reads a command from stdin and runs it if the caller may.
@@ -74,6 +90,11 @@ func (g *Gate) Run(ctx context.Context) error {
 	}
 	if d.Audit {
 		a.write(command(args))
+	}
+	if g.Ported != nil {
+		if h := g.Ported(d.Args); h != nil {
+			return h(ctx, d.request(c, stateDir))
+		}
 	}
 	err = g.Exec(g.Script, append([]string{g.Script}, d.Args...), d.environ(g.Env, c))
 	return &errs.Error{
@@ -124,6 +145,17 @@ func readArgs(r io.Reader) ([]string, error) {
 		return nil, nil
 	}
 	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00"), nil
+}
+
+func (d *Decision) request(c Caller, stateDir string) *Request {
+	r := &Request{Args: d.Args, Trust: d.Trust, Client: c.String(), StateDir: stateDir}
+	if len(d.Secrets) > 0 {
+		r.Secrets = make(map[string]model.Secret, len(d.Secrets))
+		for k, v := range d.Secrets {
+			r.Secrets[k] = model.NewSecret(v)
+		}
+	}
+	return r
 }
 
 // what the gate sets for the script; never taken from the caller's environment
