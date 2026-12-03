@@ -147,6 +147,17 @@ func TestParse(t *testing.T) {
 	if got := m.usage(); got != "khaos x [--member LINE]... [--all]" {
 		t.Error(got)
 	}
+	// too long for a line: [OPTIONS]
+	long := &Command{Path: "x y", Args: "NAME", Options: []Option{
+		{"--aaaaaaaaaa", "AAAAAAAAAA", "a"}, {"--bbbbbbbbbb", "BBBBBBBBBB", "b"}, {"--cccccccccc", "CCCCCCCCCC", "c"},
+	}}
+	if got := long.usage(); got != "khaos x y NAME [OPTIONS]" {
+		t.Error(got)
+	}
+	long.Options = long.Options[:2]
+	if got := long.usage(); got != "khaos x y NAME [--aaaaaaaaaa AAAAAAAAAA] [--bbbbbbbbbb BBBBBBBBBB]" {
+		t.Error(got)
+	}
 }
 
 func TestHelp(t *testing.T) {

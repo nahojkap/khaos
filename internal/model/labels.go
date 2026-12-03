@@ -12,6 +12,8 @@ const (
 	LabelSSHUser    = "khaos.ssh-user"
 	LabelTags       = "khaos.tags"  // comma-separated, sorted
 	LabelCreds      = "khaos.creds" // #nosec G101 -- a label's name; which credentials it takes: all, none, or providers
+	LabelDNS        = "khaos.dns"   // a node's DNS aliases, comma-separated
+	LabelTailscale  = "khaos.tailscale"
 )
 
 // The values of LabelNode.

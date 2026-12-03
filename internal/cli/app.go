@@ -47,6 +47,8 @@ type App struct {
 	// ConfPath is the host's khaos.conf in the node manager (gate.ConfPath), for
 	// 'khaos sync'; LogLink is where it links the audit log ("": nowhere).
 	ConfPath, LogLink string
+	// RefreshDNS writes the DNS records again after a node change (refreshDNS).
+	RefreshDNS func(ctx context.Context)
 }
 
 // New is the real App.
@@ -56,6 +58,7 @@ func New(u ui.UI) *App {
 		Docker: docker.Connect, Chown: os.Lchown, Now: time.Now, SSH: ssh.Runner{}.Run,
 		ConfPath: gate.ConfPath, LogLink: "/var/log/" + gate.LogName,
 	}
+	a.RefreshDNS = a.refreshDNS
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
 			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Roles: gate.EngineRoles(a.Docker),
@@ -173,7 +176,7 @@ func (a *App) Ported(args []string) gate.Handler {
 // stillScript are the commands of a ported group that khaos-nodes.sh still runs in the
 // node manager: those that create, remove or read containers ('docker run', 'rm',
 // 'logs'), until node add is ported.
-var stillScript = []string{"cred login-create", "cred login-done", "proxy start", "proxy stop", "proxy logs"}
+var stillScript = []string{"node add", "cred login-create", "cred login-done", "proxy start", "proxy stop", "proxy logs"}
 
 // printable is err with control characters escaped in what the caller sees: messages
 // quote the caller's arguments, and a remote caller's text mustn't reach the host's

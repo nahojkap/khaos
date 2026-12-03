@@ -722,3 +722,48 @@ func TestApplyAll(t *testing.T) {
 		t.Errorf("%v %v", st.Mode(), err)
 	}
 }
+
+// a node gone (or out of its group): its records go, the others' files follow
+func TestLeft(t *testing.T) {
+	f := setup(t, ctr("ua", "dev"), ctr("ub", "dev"))
+	ctx := context.Background()
+	if err := f.t.apply(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	f.engine.All = f.engine.All[:1] // ub's container is gone
+	if err := f.t.Left(ctx, "ub", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"nodes/ub/trust-key.pub", "nodes/ub/trust"} {
+		if _, err := os.Lstat(filepath.Join(f.state, p)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if got := f.read(t, "ua", "admin"); strings.Contains(got, "ub.h1") {
+		t.Errorf("ua still accepts ub: %s", got)
+	}
+	if l := f.ui.Texts(uitest.Log); !slices.Equal(l, []string{"ub left trust group dev"}) {
+		t.Errorf("%q", l)
+	}
+	// no group: only its records, nobody else's files
+	f.node(t, "ux", key("x"), key("X"))
+	before := f.read(t, "ua", "admin")
+	if err := f.t.Left(ctx, "ux", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.state, "nodes", "ux", "trust-key.pub")); !errors.Is(err, fs.ErrNotExist) || f.read(t, "ua", "admin") != before {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestOthers(t *testing.T) {
+	f := setup(t, ctr("ua", "dev"), ctr("ub", "dev"), ctr("ul", "dev:lead"), ctr("ux", "ops"))
+	f.snapshot(t, "dev", "2", c2line("-")+"\n")
+	got, err := f.t.Others(context.Background(), "ub", "dev")
+	if err != nil || !slices.Equal(got, []string{"ua.h1", "ul.h1 (lead)", "c2.h2"}) {
+		t.Errorf("%q %v", got, err)
+	}
+	if got, _ := f.t.Others(context.Background(), "ux", "ops"); got != nil {
+		t.Errorf("%q", got)
+	}
+}

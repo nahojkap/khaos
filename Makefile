@@ -19,7 +19,7 @@ ACTIONLINT = rhysd/actionlint:1.7.12
 # what demo-core and suite build first; CI loads the images itself (IMAGES=)
 IMAGES ?= images
 # tests/<suite>.sh, each runnable on its own (make suite SUITE=…); make demo runs them all
-SUITES = volumes creds ts-authkey gateway wg-relay status ts-lan trust proxy help
+SUITES = volumes creds ts-authkey gateway wg-relay status ts-lan trust proxy nodes help
 
 # make suite: SUITE checked before anything is brought up or built
 ifneq ($(filter suite,$(MAKECMDGOALS)),)
@@ -91,8 +91,11 @@ go-lint: ## golangci-lint; go.mod and go.sum tidy
 unit: ## Go's unit tests; the docker package's also against this Docker, with a container of their own
 	$(GO_RUN) $(GO_IMAGE) go test -race ./...
 	docker run --rm -d --init --name khaos-unit --label khaos.test=1 --network none $(GO_IMAGE) sleep 120 >/dev/null
+	docker run -d --init --name khaos-unit-rm --label khaos.test=2 --network none $(GO_IMAGE) sleep 120 >/dev/null
 	$(GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock -e KHAOS_TEST_CONTAINER=khaos-unit \
-	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; docker stop khaos-unit >/dev/null; exit $$rc
+	  -e KHAOS_TEST_IMAGE=$(GO_IMAGE) -e KHAOS_TEST_REMOVE=khaos-unit-rm \
+	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; \
+	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm >/dev/null 2>&1; exit $$rc
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh up
@@ -114,7 +117,8 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
 	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
 	    || { echo "$$i: $$v"; exit 1; }; done
-	[ "$$(docker exec nodemgr khaos node list)" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node list)" ]
+	out=$$(docker exec nodemgr khaos node add 2>&1); echo "$$out" | grep -q "invalid node name ''" && \
+	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node add 2>&1)" ]
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
@@ -124,7 +128,7 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	! docker exec -u nodemgr nodemgr sudo -n /usr/local/bin/khaos gate node
 	! docker exec -u nodemgr nodemgr sudo -n /opt/khaos/khaos-nodes.sh node list
 	[ "$$(printf 'node\0list\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' nodemgr sudo -n /usr/local/bin/khaos gate)" \
-	  = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node list)" ]
+	  = "$$(printf 'node\0list\0' | docker exec -i -e KHAOS_CALLER=host:root nodemgr /usr/local/bin/khaos gate)" ]
 	printf 'manager\0stop\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' -e KHAOS_CALLER=host:root nodemgr \
 	  sudo -n /usr/local/bin/khaos gate 2>&1 | grep -qx "khaos: 'manager' is not allowed (.*)"
 	@echo "--- the controller: none before 'controller start', then exactly one, ctl at .3"
@@ -300,10 +304,10 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	[ "$$(docker exec old stat -c %U /home/admin/oldfile)" = admin ]
 	docker exec old grep -qx o /home/admin/oldfile && docker exec old test -f /home/admin/.bashrc
 	@echo "--- node remove keeps home and /workspace; --purge deletes them"
-	out=$$($(SUDO) ./khaos-nodes.sh node remove old); rc=$$?; \
+	out=$$($(SUDO) ./khaos-nodes.sh node remove old 2>&1); rc=$$?; \
 	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'kept .*/nodes/old/data'
 	sudo test -f $(STATE)/nodes/old/data/home/oldfile
-	out=$$($(SUDO) ./khaos-nodes.sh node remove old --purge 2>/dev/null); rc=$$?; \
+	out=$$($(SUDO) ./khaos-nodes.sh node remove old --purge 2>&1); rc=$$?; \
 	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'home and /workspace'
 	! sudo test -e $(STATE)/nodes/old
 	@echo "--- refused: the controller's name, through the node manager (DENIED in its log)"

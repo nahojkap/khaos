@@ -247,6 +247,7 @@ docker stop sa >/dev/null
 st_run out rc node status
 eq "$rc" 1 "exit status (stopped)"
 has "$out" '^sa +exited \([0-9]+\) +- +- +0 +khaos-node:latest$'
+has "$out" '^khaos: not running, or unhealthy: sa$'
 st_run out rc node status sb
 eq "$rc" 0 "exit status (only sb)"
 docker run -d --name sx --label khaos.node=khaos --health-cmd false --health-interval 1s --health-retries 1 \
@@ -255,6 +256,7 @@ timeout 20 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" sx)" =
 st_run out rc node status sx
 eq "$rc" 1 "exit status (unhealthy)"
 has "$out" '^sx +running +unhealthy '
+has "$out" '^khaos: not running, or unhealthy: sx$'
 out=$(host_fn "$CONF" 'st_container sx || true; echo "bad=$ST_BAD"')
 has "$out" "^  xx container  running since .*, unhealthy, restarts: 0 — docker inspect -f '\{\{json .State.Health\}\}' sx$"
 has "$out" '^bad=1$'

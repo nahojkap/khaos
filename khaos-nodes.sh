@@ -1454,75 +1454,6 @@ cmd_controller() {
   esac
 }
 
-cmd_remove() {
-  local name=${1:-}; valid_name "$name"; shift
-  local purge=0
-  while (( $# )); do
-    case $1 in
-      --purge) purge=1; shift ;;
-      *)       die "unknown option '$1'" ;;
-    esac
-  done
-  local trust=""
-  if docker container inspect "$name" >/dev/null 2>&1; then
-    is_node "$name" || die "'$name' wasn't created by this script; not touching it"
-    trust=$(label "$name" khaos.trust-group)
-    [[ -z $trust ]] || trust_lock
-    log "removing $name"
-    docker rm -f "$name" >/dev/null
-  else
-    warn "no container named $name"
-  fi
-  # out of its trust group: no records, the others no longer accept or reach it. A node
-  # added later under this name isn't in the group without --trust-group.
-  [[ ! -d $NODES_DIR/$name ]] || trust_forget "$name"
-  if [[ -n $trust ]]; then trust_apply "${trust%%:*}"; log "$name left trust group ${trust%%:*}"; fi
-  if [[ $purge == 1 && -d $NODES_DIR/$name ]]; then
-    log "deleting $NODES_DIR/$name (keys, host key, home and /workspace)"
-    rm -rf -- "${NODES_DIR:?}/$name"
-    rm -f -- "$CRED_DIR/nodes/$name"
-  elif [[ $purge == 0 && -d $NODES_DIR/$name/data ]]; then
-    log "kept $NODES_DIR/$name/data (home and /workspace; --purge deletes it)"
-  fi
-  refresh_dns
-}
-
-cmd_keys() {
-  local name=${1:-}; valid_name "$name"; shift
-  local append=0 clear=0 from=""
-  while (( $# )); do
-    case $1 in
-      --key)      add_keys_from "${2:?--key needs a value}"; shift 2 ;;
-      --key-file) [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
-      --github)   fetch_github_keys "${2:?}"; shift 2 ;;
-      --from)     from=${2:?}; shift 2 ;;
-      --append)   append=1; shift ;;
-      --clear)    clear=1; shift ;;
-      *)          die "unknown option '$1'" ;;
-    esac
-  done
-
-  local user=""
-  if docker container inspect "$name" >/dev/null 2>&1; then
-    is_node "$name" || die "'$name' wasn't created by this script"
-    user=$(label "$name" khaos.ssh-user)
-  elif [[ -d $NODES_DIR/$name/authorized_keys ]]; then
-    user=$(find "$NODES_DIR/$name/authorized_keys" -maxdepth 1 -type f ! -name '.*' -printf '%f\n' | head -n1)
-  fi
-  [[ -n $user ]] || die "unknown node '$name'"
-
-  local file=$NODES_DIR/$name/authorized_keys/$user
-  if [[ $clear == 1 ]]; then
-    (( ${#KEYS[@]} == 0 )) || die "--clear can't be combined with new keys"
-    : >"$file"; chmod 644 "$file"
-    log "$name: all keys removed for $user — nobody can log in"
-    return
-  fi
-  (( ${#KEYS[@]} )) || die "no keys given — use --key, --key-file or --github (or --clear)"
-  write_keys "$name" "$user" "$append" "$from"
-  log "$name: $(key_count "$file") key(s) for $user (active immediately)"
-}
-
 # ssh_snippet ROLE SHORT HOSTNAME USER JUMP PUBPORT — the ~/.ssh/config entry for a node.
 # The comments say how this kind of node is reached. Never print a placeholder as a
 # real setting: ssh would try to use it.
@@ -1664,31 +1595,6 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   echo
   echo "# ~/.ssh/config  (--ssh-config on 'node add' writes both):"
   ssh_snippet "$role" "$short" "$hostname" "$user" "$(client_jump ssh)" "$pubport"
-}
-
-mounts_short() {   # mounts_short WS VOLS MNTS TMPS -> "ws:V +N", "+N" or "-"
-  local n=0 e out=""
-  for e in ${2//,/ } ${3//,/ } ${4//,/ }; do n=$((n + 1)); done
-  [[ -z $1 ]] || out="ws:$1"
-  (( n == 0 )) || out="${out:+$out }+$n"
-  echo "${out:--}"
-}
-
-cmd_list() {
-  local c name role ips user status ws vols mnts tmps tags
-  printf '%-24s %-11s %-16s %-10s %-16s %-20s %s\n' NAME ROLE IP USER MOUNTS TAGS STATUS
-  for c in $(docker ps -aq --filter label=khaos.node); do
-    IFS='|' read -r name role ips user status ws vols mnts tmps tags < <(docker inspect -f \
-      '{{.Name}}|{{index .Config.Labels "khaos.node"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}|{{index .Config.Labels "khaos.ssh-user"}}|{{.State.Status}}|{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}' "$c")
-    printf '%-24s %-11s %-16s %-10s %-16s %-20s %s\n' "${name#/}" "$role" "${ips% }" "$user" \
-      "$(mounts_short "$ws" "$vols" "$mnts" "$tmps")" "${tags:--}" "$status"
-  done
-  local s; s=$(docker inspect -f '{{.State.Status}}' "$CTRL" 2>/dev/null || true)
-  if [[ -z $s ]]; then
-    warn "this host has no controller — on the host: khaos-nodes.sh controller start"
-  elif [[ $s != running ]]; then
-    warn "the controller $CTRL is $s — on the host: khaos-nodes.sh controller start"
-  fi
 }
 
 # ---------------------------------------------------------------- manager --
@@ -2036,33 +1942,6 @@ controller_status() {   # on the host
     fi
   fi
   return "$ST_BAD"
-}
-
-cmd_status() {   # node status [NAME...] — in the node manager: khaos nodes
-  local nodes=() n s h started rc ex img id want state image bad=0
-  for n in "$@"; do
-    valid_name "$n"
-    docker container inspect "$n" >/dev/null 2>&1 || die "no container named $n"
-    [[ $(label "$n" khaos.node) == khaos ]] || die "'$n' isn't a khaos node — on its host: khaos-nodes.sh controller status / manager status"
-    nodes+=("$n")
-  done
-  (( $# )) || mapfile -t nodes < <(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}' | sort)
-  (( ${#nodes[@]} )) || { echo "no khaos nodes on host $HOST_ID"; return 0; }
-  printf '%-24s %-14s %-10s %-17s %-8s %s\n' NAME STATE HEALTH SINCE RESTARTS IMAGE
-  for n in "${nodes[@]}"; do
-    IFS='|' read -r s h started rc ex img id < <(docker inspect -f \
-      '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.StartedAt}}|{{.RestartCount}}|{{.State.ExitCode}}|{{.Config.Image}}|{{.Image}}' "$n")
-    state=$s; [[ $s != exited ]] || state="exited ($ex)"
-    [[ $s == running ]] || h=""   # a stopped container keeps its last health check's
-    want=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null || true)
-    if [[ -z $want ]]; then image="$img (gone)"
-    elif [[ $want == "$id" ]]; then image=$img
-    else image="$img (rebuilt: node add $n --replace)"; fi
-    [[ $s == running && $h != unhealthy ]] || bad=1
-    printf '%-24s %-14s %-10s %-17s %-8s %s\n' "$n" "$state" "${h:--}" \
-      "$(if [[ $s == running ]]; then since "$started"; else echo -; fi)" "$rc" "$image"
-  done
-  return "$bad"
 }
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 1; }
@@ -2903,11 +2782,8 @@ fi
 
 case "$cmd" in
   add)    need_root; need_docker; cmd_add "$@" ;;
-  remove) need_root; need_docker; cmd_remove "$@" ;;
-  keys)   need_root; need_docker; cmd_keys "$@" ;;
-  info)   need_root; need_docker; cmd_info "$@" ;;
-  list)   need_docker; cmd_list ;;
-  status) need_docker; cmd_status "$@" ;;
+  info)   need_root; need_docker; cmd_info "$@" ;;   # node add and controller start show it
+  remove|keys|list|status) die "node $cmd: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
   manager) need_root; need_docker; cmd_manager "$@" ;;
   controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;
