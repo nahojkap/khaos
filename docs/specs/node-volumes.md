@@ -48,11 +48,14 @@ volume remove V                                   (host, remote)
 ```
 
 - `-H ID` works as for `node` commands. Several IDs only for `volume list`.
-- `--owner`: numeric only, `^[0-9]{1,10}:[0-9]{1,10}$`. Default `1000:1000`.
+- They run in the node manager, in Go (`internal/volume`), from its gate: the host's own
+  calls too.
+- `--owner`: numeric only, `^[0-9]{1,10}:[0-9]{1,10}$`, each at most 4294967294
+  (chown's 4294967295 means "unchanged"). Default `1000:1000`.
 - `--mode`: `^[0-7]{3,4}$`. Default `2770`.
 - `volume create` on an existing V is an error ("exists"). Owner and mode aren't changed
   after creation (non-goal; recreate it, or fix it on the host).
-- `volume list` columns: `NAME OWNER MODE SIZE USED-BY`. SIZE comes from `du -sh`;
+- `volume list` columns: `NAME OWNER MODE SIZE USED-BY`. SIZE is as `du -sh` shows it;
   USED-BY lists node names, with `(ws)` after a node that uses it as its workspace, e.g.
   `a(ws),b`. Empty list: just the header.
 - `volume remove` deletes the data (`rm -rf`). It's refused if any khaos container,

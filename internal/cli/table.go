@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"strings"
+
+	"github.com/nahojkap/khaos/internal/gate"
 )
 
 // Option is one option of a command. The same option has the same Value and Summary in
@@ -21,9 +23,13 @@ type Command struct {
 	Options  []Option
 	Examples []string // at most three
 	Topic    string   // more to read: khaos help TOPIC
+	MinArgs  int
 	MaxArgs  int
 	// Run is the Go code; nil for a group khaos-nodes.sh still has.
 	Run func(ctx context.Context, in *Input) error
+	// Manager is Go code that runs only in the node manager, from its gate. From a
+	// command line elsewhere the group still goes to khaos-nodes.sh, which takes it there.
+	Manager func(ctx context.Context, in *Input) error
 }
 
 // Input is a parsed command line.
@@ -32,6 +38,7 @@ type Input struct {
 	Options map[string]string // by name; a flag's value is ""
 	Global  Globals
 	App     *App
+	Request *gate.Request // what the gate knows, for a Manager command; else nil
 }
 
 // Globals are the options before the command.
@@ -57,6 +64,25 @@ func Table() []*Command {
 	return []*Command{
 		{Path: "node", Summary: "khaos nodes: add, remove, keys, info, list, status"},
 		{Path: "volume", Summary: "managed volumes that nodes share"},
+		{
+			Path: "volume create", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runVolumeCreate,
+			Summary: "Create a managed volume, a folder that nodes on its host can share.",
+			Options: []Option{
+				{"--owner", "UID:GID", "its owner, numeric (default 1000:1000, the login user)"},
+				{"--mode", "MODE", "its mode, octal (default 2770)"},
+			},
+			Examples: []string{"khaos volume create shared", "khaos volume create sets --mode 2750"},
+		},
+		{
+			Path: "volume list", Manager: runVolumeList,
+			Summary:  "The managed volumes: owner, mode, size, and the nodes that use them.",
+			Examples: []string{"khaos volume list", "khaos -H 1,2 volume list"},
+		},
+		{
+			Path: "volume remove", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runVolumeRemove,
+			Summary:  "Delete a volume and its data; refused while a node uses it.",
+			Examples: []string{"khaos volume remove shared"},
+		},
 		{Path: "cred", Summary: "credentials for the coding agents and gh"},
 		{Path: "trust-group", Summary: "nodes that may drive each other's terminals"},
 		{Path: "proxy", Summary: "the edge proxy and its allowed domains"},

@@ -166,8 +166,11 @@ func TestTable(t *testing.T) {
 			t.Errorf("%s: no summary, twice in the table, or over three examples", c.Path)
 		}
 		seen[c.Path] = true
-		if c.Run != nil {
+		if c.Run != nil || c.Manager != nil {
 			help += commandHelp(c)
+		}
+		if c.Run != nil && c.Manager != nil {
+			t.Errorf("%s: both Run and Manager", c.Path)
 		}
 		for _, o := range c.Options {
 			if d, ok := described[o.Name]; o.Summary == "" || ok && d != o {

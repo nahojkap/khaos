@@ -41,7 +41,7 @@ for _ in $(seq 1 20); do ckn volume list >/dev/null 2>&1 && break; sleep 1; done
 
 # ------------------------------------------------------------------ volumes --
 step "1. volume create; list shows 1000:1000 2770; a second create is refused"
-eq "$(kn volume list)" "$(printf '%-24s %-12s %-5s %-7s %s' NAME OWNER MODE SIZE USED-BY)" "empty list: just the header"
+eq "$(kn volume list)" "NAME  OWNER  MODE  SIZE  USED-BY" "empty list: just the header"
 kn volume create shared >/dev/null
 kn volume list | matches -E '^shared +1000:1000 +2770 +[0-9.]+[KMG]? +-$' || { kn volume list; fail "volume list"; }
 eq "$(sudo stat -c '%a %u' "$VOLS" "$VOLS/shared" "$VOLS/shared/data" | tr '\n' ' ')" "700 0 700 0 2770 1000 " "layout"
@@ -53,7 +53,10 @@ refused "invalid volume name 'a_b'" kn volume create a_b
 refused "--owner: numeric UID:GID" kn volume create x --owner admin
 refused "--mode: 3 or 4 octal digits" kn volume create x --mode 9777
 refused "unknown option '--size'" kn volume create x --size 1g
-refused "couldn't create volume 'big'" kn volume create big --owner 9999999999:0
+refused "--owner: UID and GID are at most 4294967294" kn volume create big --owner 9999999999:0
+refused "--owner: UID and GID are at most 4294967294" kn volume create big --owner 4294967295:0   # chown's "unchanged"
+refused "volume create: missing NAME" kn volume create
+refused "volume: create, list, remove" kn volume rename shared x
 sudo test ! -e "$VOLS/x" && sudo test ! -e "$VOLS/big" || fail "a refused create left a folder"
 
 step "3. va and vb with --volume shared:/mounts/s: a file from va is in vb, owned by the login user"

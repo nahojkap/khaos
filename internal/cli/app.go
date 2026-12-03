@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/nahojkap/khaos/internal/errs"
 	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/ui"
+	"github.com/nahojkap/khaos/internal/util"
 	"github.com/nahojkap/khaos/internal/version"
 )
 
@@ -33,16 +36,24 @@ type App struct {
 	Stdin io.Reader
 	// Gate is the node manager's gate ('khaos gate') on this App.
 	Gate func() *gate.Gate
+	// Docker is the Engine, for the commands that need it; it doesn't connect yet.
+	Docker func() (docker.Engine, error)
+	// Chown sets a file's owner without following a symlink: os.Lchown.
+	Chown func(path string, uid, gid int) error
 }
 
 // New is the real App.
 func New(u ui.UI) *App {
-	a := &App{Table: Table(), UI: u, Env: os.Environ(), Script: Script, Exec: syscall.Exec, Stdin: os.Stdin}
+	a := &App{
+		Table: Table(), UI: u, Env: os.Environ(), Script: Script, Exec: syscall.Exec, Stdin: os.Stdin,
+		Docker: docker.Connect, Chown: os.Lchown,
+	}
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
-			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Roles: gate.EngineRoles(docker.Connect),
+			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Roles: gate.EngineRoles(a.Docker),
 			Script: a.Script, Exec: a.Exec, Umask: unix.Umask, Now: time.Now,
 			Conf: gate.ConfPath, SyncKeys: gate.SyncKeysPath, Console: gate.ConsolePath,
+			Ported: a.Ported,
 		}
 	}
 	return a
@@ -81,11 +92,8 @@ func (a *App) run(ctx context.Context, g Globals, rest []string) error {
 }
 
 func (a *App) runPorted(ctx context.Context, c *Command, g Globals, args []string) error {
-	for _, x := range args {
-		if x == "-h" || x == "--help" {
-			a.UI.Printf("%s", commandHelp(c))
-			return nil
-		}
+	if a.wantsHelp(c, args) {
+		return nil
 	}
 	if g.Hosts != "" || g.Identity != "" || g.Jump != "" || g.Via != "" {
 		return errs.Usagef(c.usage(), "%s: runs here, without -H, -i, -J and --via", c.Path)
@@ -96,6 +104,82 @@ func (a *App) runPorted(ctx context.Context, c *Command, g Globals, args []strin
 	}
 	in.Global, in.App = g, a
 	return c.Run(ctx, in)
+}
+
+// wantsHelp prints the command's help if args ask for it.
+func (a *App) wantsHelp(c *Command, args []string) bool {
+	for _, x := range args {
+		if x == "--" {
+			break
+		}
+		if x == "-h" || x == "--help" {
+			a.UI.Printf("%s", commandHelp(c))
+			return true
+		}
+	}
+	return false
+}
+
+// Ported is the gate's question: the Go code for an allowed command, or nil if
+// khaos-nodes.sh still runs it. A group with Manager commands is all Go: an unknown
+// subcommand of it is a usage error here, not the script's.
+func (a *App) Ported(args []string) gate.Handler {
+	if len(args) == 0 {
+		return nil
+	}
+	var c *Command
+	var group []string
+	for _, x := range a.Table {
+		words := strings.Fields(x.Path)
+		if x.Manager == nil || words[0] != args[0] {
+			continue
+		}
+		group = append(group, strings.Join(words[1:], " "))
+		if len(args) >= len(words) && slices.Equal(args[:len(words)], words) && (c == nil || len(words) > len(strings.Fields(c.Path))) {
+			c = x
+		}
+	}
+	switch {
+	case group == nil:
+		return nil
+	case c == nil:
+		return func(context.Context, *gate.Request) error {
+			return errs.Usagef(fmt.Sprintf("khaos %s %s …", args[0], strings.Join(group, "|")),
+				"%s: %s", args[0], strings.Join(group, ", "))
+		}
+	}
+	return func(ctx context.Context, r *gate.Request) error {
+		rest := r.Args[len(strings.Fields(c.Path)):]
+		if a.wantsHelp(c, rest) {
+			return nil
+		}
+		in, err := parse(c, rest)
+		if err == nil {
+			in.App, in.Request = a, r
+			err = c.Manager(ctx, in)
+		}
+		return printable(err)
+	}
+}
+
+// printable is err with control characters escaped in what the caller sees: messages
+// quote the caller's arguments, and a remote caller's text mustn't reach the host's
+// terminal or forge a line of the message.
+func printable(err error) error {
+	if err == nil {
+		return nil
+	}
+	var e *errs.Error
+	if !errors.As(err, &e) {
+		return &errs.Error{What: util.Printable(err.Error()), Cause: err}
+	}
+	out := *e
+	out.What, out.Why, out.Usage = util.Printable(e.What), util.Printable(e.Why), util.Printable(e.Usage)
+	out.Fix = make([]string, len(e.Fix))
+	for i, f := range e.Fix {
+		out.Fix[i] = util.Printable(f)
+	}
+	return &out
 }
 
 // fallback hands the command to khaos-nodes.sh: the same arguments and environment, no
