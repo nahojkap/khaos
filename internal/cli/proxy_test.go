@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nahojkap/khaos/internal/docker"
+	"github.com/nahojkap/khaos/internal/gate"
+	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/ssh"
 	"github.com/nahojkap/khaos/internal/ui"
 )
@@ -67,13 +72,89 @@ func TestProxyThroughTheGate(t *testing.T) {
 	if got := m.proxyFile(t, "allowed-domains"); got != ".example.com\nb.org\n" {
 		t.Errorf("%q", got)
 	}
-	// start, stop and logs are still the script's
-	for _, args := range [][]string{{"proxy", "start"}, {"proxy", "stop"}, {"proxy", "logs", "10"}} {
-		m.execs = nil
-		m.gate(args...)
-		if len(m.execs) != 1 || m.execs[0][1] != "proxy" || m.execs[0][2] != args[1] {
-			t.Errorf("%q: %q", args, m.execs)
+}
+
+// proxy start, logs and stop: the host's settings, and nothing goes to the script
+func TestProxyStartThroughTheGate(t *testing.T) {
+	m := proxyManager(t, nil, "EDGE_NET=edge2", "EDGE_SUBNET=10.40.0.0/24", "PROXY_MODE=open", "PROXY_IMAGE=px:1",
+		"KHAOS_PREFIX=10.30", "CTRL_PREFIX=10.31", `KHAOS_TO_EDGE=("tcp:10.40.0.7:3128")`, "NODE_PROXY=http://10.40.0.7:3128")
+	m.engine.Networks = []string{"edge2"}
+	m.engine.Images = map[string]docker.Image{"px:1": {ID: "sha256:p"}, "px:2": {ID: "sha256:q"}}
+	if code := m.gate("proxy", "start", "--ip", "10.40.0.7"); code != 0 {
+		t.Fatalf("exit %d, %s", code, m.err.String())
+	}
+	s := m.engine.Ran[0]
+	if s.Network != "edge2" || s.IP != "10.40.0.7" || s.Image != "px:1" ||
+		!slices.Equal(s.Env, []string{"PROXY_MODE=open", "PROXY_CLIENTS=10.30.0.0/16 10.31.0.0/16"}) {
+		t.Errorf("%+v", s)
+	}
+	if m.out.String() != "" || strings.Contains(m.err.String(), "!!") || !strings.Contains(m.err.String(), "==> starting proxy at 10.40.0.7:3128 (mode: open)") {
+		t.Errorf("%q %q", m.out.String(), m.err.String())
+	}
+	m.engine.Logged = map[string]string{"edge-proxy": "line\n"}
+	if code := m.gate("proxy", "logs", "7"); code != 0 || m.out.String() != "line\n" {
+		t.Errorf("logs: exit %d, %q %s", code, m.out.String(), m.err.String())
+	}
+	if code := m.gate("proxy", "logs"); code != 0 || m.out.String() != "line\n" {
+		t.Errorf("logs: exit %d, %q %s", code, m.out.String(), m.err.String())
+	}
+	if code := m.gate("proxy", "start", "--mode", "allowlist", "--image", "px:2", "--update-nodes"); code != 0 {
+		t.Fatalf("exit %d, %s", code, m.err.String())
+	}
+	if s := m.engine.Ran[1]; s.IP != "10.40.0.10" || s.Image != "px:2" || s.Env[0] != "PROXY_MODE=allowlist" {
+		t.Errorf("%+v", s)
+	}
+	if !strings.Contains(m.err.String(), "no khaos nodes needed the proxy settings") {
+		t.Errorf("%s", m.err.String())
+	}
+	if code := m.gate("proxy", "stop"); code != 0 || !strings.Contains(m.err.String(), "==> proxy stopped — khaos has no way out now") {
+		t.Errorf("stop: exit %d, %s", code, m.err.String())
+	}
+	if m.execs != nil {
+		t.Errorf("the script: %q", m.execs)
+	}
+}
+
+func TestProxyStartConf(t *testing.T) {
+	for _, c := range []struct{ line, msg string }{
+		{"EDGE_SUBNET=10.20.0.0", "invalid EDGE_SUBNET: '10.20.0.0'"},
+		{"EDGE_SUBNET=10.20.0.300/24", "invalid EDGE_SUBNET: '10.20.0.300/24'"},
+		{"EDGE_NET=-x", "invalid EDGE_NET: '-x'"},
+		{"PROXY_IP=10.20.0", "invalid PROXY_IP: '10.20.0'"},
+		{"PROXY_MODE=closed", "invalid PROXY_MODE: 'closed'"},
+		{"PROXY_IMAGE='a b'", "invalid PROXY_IMAGE: 'a b'"},
+		{"NODE_PROXY=socks5://x", "invalid NODE_PROXY: 'socks5://x'"},
+	} {
+		m := proxyManager(t, nil, c.line)
+		if code := m.gate("proxy", "start"); code != 1 || !strings.Contains(m.err.String(), c.msg) {
+			t.Errorf("%s: exit %d, %s", c.line, code, m.err.String())
 		}
+		if m.engine.Ran != nil || m.engine.Removed != nil {
+			t.Errorf("%s: changed something", c.line)
+		}
+	}
+}
+
+// start and stop: the host's only, here too; logs remotely
+func TestProxyStartRemote(t *testing.T) {
+	m := proxyManager(t, nil)
+	m.engine.All = []docker.Container{{Name: "edge-proxy", Labels: map[string]string{model.LabelNode: model.KindProxy}}}
+	cf, state, err := gate.LoadConf(filepath.Join(filepath.Dir(m.state), "khaos.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"proxy", "start"}, {"proxy", "stop"}} {
+		err := m.a.Ported(args)(context.Background(), &gate.Request{Args: args, Trust: gate.TrustRemote, StateDir: state, Conf: cf})
+		if !strings.Contains(fmt.Sprint(err), args[0]+" "+args[1]+": only on the host itself") {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	if m.engine.Ran != nil || m.engine.Removed != nil {
+		t.Error("changed")
+	}
+	args := []string{"proxy", "logs", "3"}
+	if err := m.a.Ported(args)(context.Background(), &gate.Request{Args: args, Trust: gate.TrustRemote, StateDir: state, Conf: cf}); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -87,8 +168,17 @@ func TestProxyUsage(t *testing.T) {
 		{[]string{"proxy", "domains", "add", "a.com", "nope"}, "khaos: not a domain: 'nope'"},
 		{[]string{"proxy", "domains", "add"}, "proxy domains add: missing DOMAIN..."},
 		{[]string{"proxy", "domains", "remove", "--global", "a.com"}, "unknown option '--global'"},
-		{[]string{"proxy", "domains"}, "khaos: proxy: domains list, domains add, domains remove, state, sync"},
+		{[]string{"proxy", "domains"}, "khaos: proxy: domains list, domains add, domains remove, start, stop, logs, state, sync"},
 		{[]string{"proxy", "state", "x"}, "proxy state: too many arguments"},
+		{[]string{"proxy", "start", "--ip", "10.20.0"}, "khaos: --ip: '10.20.0' isn't an IPv4 address"},
+		{[]string{"proxy", "start", "--mode", "closed"}, "khaos: --mode must be allowlist or open (got 'closed')"},
+		{[]string{"proxy", "start", "--image", "a b"}, "khaos: invalid image 'a b'"},
+		{[]string{"proxy", "start", "--update-nodes", "x"}, "proxy start: too many arguments"},
+		{[]string{"proxy", "stop", "now"}, "proxy stop: too many arguments"},
+		{[]string{"proxy", "logs", "x"}, "khaos: the number of lines, N, is 0-99999 (got 'x')"},
+		{[]string{"proxy", "logs", "123456"}, "khaos: the number of lines, N, is 0-99999 (got '123456')"},
+		{[]string{"proxy", "logs", "-5"}, "proxy logs: unknown option '-5'"},
+		{[]string{"proxy", "logs", "1", "2"}, "proxy logs: too many arguments"},
 	} {
 		if code := m.gate(c.args...); code != 2 || !strings.Contains(m.err.String(), c.msg) {
 			t.Errorf("%q: exit %d, %s", c.args, code, m.err.String())

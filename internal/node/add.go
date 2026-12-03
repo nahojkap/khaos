@@ -78,7 +78,7 @@ func (n *Nodes) Add(ctx context.Context, a AddSpec) (err error) {
 	if err := n.addChecks(ctx, &a); err != nil {
 		return err
 	}
-	img, err := n.nodeImage(ctx, a.Image)
+	img, err := n.CheckImage(ctx, a.Image)
 	if err != nil {
 		return err
 	}
@@ -249,9 +249,10 @@ func (n *Nodes) ipOK(ip string) bool {
 	return i >= 3 && i <= 127
 }
 
-// nodeImage is the node's image: one that's here, and not the controller's or the node
-// manager's (by what it is, not only its name).
-func (n *Nodes) nodeImage(ctx context.Context, ref string) (string, error) {
+// CheckImage is a node's image ("": NODE_IMAGE): one that's here, and not the
+// controller's or the node manager's (by what it is, not only its name). The login
+// container's too ('cred login').
+func (n *Nodes) CheckImage(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		ref = n.NodeImage
 	}

@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,7 +92,11 @@ func TestCredUsageErrors(t *testing.T) {
 		{[]string{"cred", "remove", "claude", "--tag", "web"}, "cred remove: unknown option '--tag'"},
 		{[]string{"cred", "remove", "x"}, "unknown provider 'x'"},
 		{[]string{"cred", "list", "x"}, "cred list: too many arguments"},
-		{[]string{"cred", "rotate"}, "cred: set, remove, list, push, clear"},
+		{[]string{"cred", "rotate"}, "cred: set, remove, list, push, login-create, login-done, clear"},
+		{[]string{"cred", "login-create"}, "cred login-create: missing PROVIDER"},
+		{[]string{"cred", "login-create", "openai"}, "unknown provider 'openai'"},
+		{[]string{"cred", "login-create", "claude", "--tag", "x"}, "cred login-create: unknown option '--tag'"},
+		{[]string{"cred", "login-done", "x"}, "cred login-done: too many arguments"},
 	} {
 		code := m.gate(c.args...)
 		if code != 2 || !strings.Contains(m.err.String(), c.want) || !strings.Contains(m.err.String(), "\nusage: khaos cred") ||
@@ -131,13 +138,46 @@ func TestCredNoHostID(t *testing.T) {
 	}
 }
 
-// the login container is still the script's
+// the login container: the host's settings; only for the host itself
 func TestCredLoginContainer(t *testing.T) {
-	m := newManager(t)
-	m.gate("cred", "login-create", "claude")
-	m.gate("cred", "login-done")
-	if len(m.execs) != 2 || m.execs[0][1] != "cred" || m.execs[0][2] != "login-create" || m.execs[1][2] != "login-done" {
+	m := proxyManager(t, nil, "NODE_PROXY=http://10.20.0.10:3128", "NODE_IMAGE=kn:1", "KHAOS_NET=kh", "DNS_DOMAIN=k.test")
+	m.engine.Images = map[string]docker.Image{"kn:1": {ID: "sha256:n"}}
+	m.engine.All = []docker.Container{{Name: "edge-proxy", State: "running", Labels: map[string]string{model.LabelNode: model.KindProxy}, Env: []string{"PROXY_MODE=open"}}}
+	if code := m.gate("cred", "login-create", "claude"); code != 0 || m.out.String() != "khaos-cred-login\n" || m.err.String() != "" {
+		t.Fatalf("exit %d, %q %q", code, m.out.String(), m.err.String())
+	}
+	s := m.engine.Created[0]
+	if s.Image != "kn:1" || s.Network != "kh" || !slices.Equal(s.DNSSearch, []string{"h1.k.test", "k.test"}) ||
+		!slices.Contains(s.Env, "HTTPS_PROXY=http://10.20.0.10:3128") {
+		t.Errorf("%+v", s)
+	}
+	if code := m.gate("cred", "login-done"); code != 0 || len(m.engine.Removed) != 1 {
+		t.Errorf("exit %d, %s", code, m.err.String())
+	}
+	// the node image's checks: not the controller's
+	m.engine.Images["khaos-controller:latest"] = docker.Image{ID: "sha256:n"}
+	if code := m.gate("cred", "login-create", "claude"); code != 1 || !strings.Contains(m.err.String(), "kn:1 is for the controller or the node manager only") {
+		t.Errorf("exit %d, %s", code, m.err.String())
+	}
+	if code := m.gate("cred", "login-create", "copilot"); code != 1 || !strings.Contains(m.err.String(), "cred login: only claude") {
+		t.Errorf("exit %d, %s", code, m.err.String())
+	}
+	if m.execs != nil || len(m.engine.Created) != 1 {
 		t.Errorf("%q", m.execs)
+	}
+
+	cf, state, err := gate.LoadConf(filepath.Join(filepath.Dir(m.state), "khaos.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"cred", "login-create", "claude"}, {"cred", "login-done"}} {
+		err := m.a.Ported(args)(context.Background(), &gate.Request{Args: args, Trust: gate.TrustRemote, StateDir: state, Conf: cf})
+		if !strings.Contains(fmt.Sprint(err), "cred login: only on the host itself") {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	if len(m.engine.Created) != 1 || len(m.engine.Removed) != 1 {
+		t.Error("a remote caller changed something")
 	}
 }
 

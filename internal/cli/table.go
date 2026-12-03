@@ -209,6 +209,18 @@ func Table() []*Command {
 			Topic:    "cred",
 		},
 		{
+			Path: "cred login-create", Args: "PROVIDER", MinArgs: 1, MaxArgs: 1, Manager: runCredLoginCreate,
+			Summary:  "The login container, for the host's 'cred login' (claude only).",
+			Examples: []string{"khaos-nodes.sh cred login claude   (runs it)"},
+			Topic:    "cred",
+		},
+		{
+			Path: "cred login-done", Manager: runCredLoginDone,
+			Summary:  "Remove the login container, after the host's 'cred login'.",
+			Examples: []string{"khaos-nodes.sh cred login claude   (runs it)"},
+			Topic:    "cred",
+		},
+		{
 			Path: "cred clear", Manager: runCredClear,
 			Summary: "Delete the credentials file from the nodes ('cred push' brings it back).",
 			Options: []Option{
@@ -278,6 +290,30 @@ func Table() []*Command {
 				{"--local", "", "this host's list only, never synced to the others"},
 			},
 			Examples: []string{"khaos proxy domains remove github.com"},
+			Topic:    "proxy",
+		},
+		{
+			Path: "proxy start", Manager: runProxyStart,
+			Summary: "Start the edge proxy (again), with the allowed domains; on the host itself.",
+			Options: []Option{
+				{"--ip", "IP", "its address in the edge subnet (default PROXY_IP, or .10)"},
+				{"--mode", "MODE", "allowlist (the default, PROXY_MODE) or open"},
+				{"--image", "IMAGE", "its image (default PROXY_IMAGE)"},
+				{"--update-nodes", "", "khaos nodes without a proxy get it for new SSH sessions"},
+			},
+			Examples: []string{"khaos-nodes.sh proxy start", "khaos-nodes.sh proxy start --mode open --update-nodes"},
+			Topic:    "proxy",
+		},
+		{
+			Path: "proxy stop", Manager: runProxyStop,
+			Summary:  "Stop the edge proxy: khaos has no way out then. On the host itself.",
+			Examples: []string{"khaos-nodes.sh proxy stop"},
+			Topic:    "proxy",
+		},
+		{
+			Path: "proxy logs", Args: "[N]", MaxArgs: 1, Manager: runProxyLogs,
+			Summary:  "The edge proxy's last N lines of log (default 50).",
+			Examples: []string{"khaos proxy logs", "khaos -H 2 proxy logs 200"},
 			Topic:    "proxy",
 		},
 		{

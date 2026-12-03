@@ -12,6 +12,7 @@ import (
 	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/grant"
 	"github.com/nahojkap/khaos/internal/model"
+	"github.com/nahojkap/khaos/internal/node"
 )
 
 // creds are the host's credentials, as the node manager sees them.
@@ -148,4 +149,61 @@ func runCredClear(ctx context.Context, in *Input) error {
 		return err
 	}
 	return c.Clear(ctx, sc)
+}
+
+func runCredLoginCreate(ctx context.Context, in *Input) error {
+	if err := hostOnly(in, "cred login"); err != nil {
+		return err
+	}
+	p, err := provider("cred login-create", in)
+	if err != nil {
+		return err
+	}
+	c, err := creds(in)
+	if err != nil {
+		return err
+	}
+	l, err := loginSettings(in, c.Docker)
+	if err != nil {
+		return err
+	}
+	return c.LoginCreate(ctx, p, l)
+}
+
+// loginSettings are the host's settings the login container needs, with node's image
+// check and the proxy's domains.
+func loginSettings(in *Input, e docker.Engine) (*cred.Login, error) {
+	cf := in.Request.Conf
+	n := &node.Nodes{Docker: e}
+	if err := addSettings(in, n); err != nil {
+		return nil, err
+	}
+	l := &cred.Login{Image: n.CheckImage, NodeProxy: n.NodeProxy, KhaosPrefix: n.KhaosPrefix}
+	var err error
+	if l.KhaosNet, err = confValue(cf, "KHAOS_NET", "khaos", netRE); err != nil {
+		return nil, err
+	}
+	if l.CtrlPrefix, err = confValue(cf, "CTRL_PREFIX", "10.21", prefixRE); err != nil {
+		return nil, err
+	}
+	if l.Domain, err = confValue(cf, "DNS_DOMAIN", "khaos.internal", domainRE); err != nil {
+		return nil, err
+	}
+	p, err := requestProxy(in)
+	if err != nil {
+		return nil, err
+	}
+	l.Lets = p.Lets
+	return l, nil
+}
+
+func runCredLoginDone(ctx context.Context, in *Input) error {
+	if err := hostOnly(in, "cred login"); err != nil {
+		return err
+	}
+	c, err := creds(in)
+	if err != nil {
+		return err
+	}
+	return c.LoginDone(ctx)
 }
