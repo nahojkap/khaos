@@ -22,7 +22,8 @@ const WorkspaceTarget = "/workspace/data"
 var (
 	targetRE = regexp.MustCompile(`\A/mounts/([A-Za-z0-9._@+-]{1,64})\z`)
 	srcRE    = regexp.MustCompile(`\A/[A-Za-z0-9._/@+-]+\z`)
-	sizeRE   = regexp.MustCompile(`\A([1-9][0-9]{0,5})([kmg])\z`)
+	// SizeRE is a size, as ParseSize reads it.
+	SizeRE = regexp.MustCompile(`\A([1-9][0-9]{0,5})([kmg])\z`)
 )
 
 // VolumeMount is a managed volume at a target: --volume V:DST[:ro|rw].
@@ -49,7 +50,9 @@ func ParseVolumeMount(s string) (VolumeMount, error) {
 	return VolumeMount{v, f[1], ro}, err
 }
 
-func (m VolumeMount) String() string { return m.Volume.String() + ":" + m.Target + ":" + modeOf(m.ReadOnly) }
+func (m VolumeMount) String() string {
+	return m.Volume.String() + ":" + m.Target + ":" + modeOf(m.ReadOnly)
+}
 
 // HostMount is a host folder at a target: --mount SRC:DST[:ro|rw].
 type HostMount struct {
@@ -105,7 +108,7 @@ func (t Tmpfs) String() string { return t.Target + ":" + t.Size }
 
 // ParseSize reads a size such as 64m: 1-999999 and k, m or g.
 func ParseSize(what, s string) (int64, error) {
-	m := sizeRE.FindStringSubmatch(s)
+	m := SizeRE.FindStringSubmatch(s)
 	if m == nil {
 		return 0, fmt.Errorf("%s: bad size '%s' — 1-999999 and k, m or g, e.g. 64m", what, s)
 	}

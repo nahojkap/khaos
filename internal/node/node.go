@@ -9,7 +9,9 @@ import (
 
 	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/errs"
+	"github.com/nahojkap/khaos/internal/grant"
 	"github.com/nahojkap/khaos/internal/model"
+	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/util"
 )
@@ -32,6 +34,28 @@ type Nodes struct {
 	Left func(ctx context.Context, name, group string) error
 	// RefreshDNS writes the DNS records again, from the running containers.
 	RefreshDNS func(ctx context.Context)
+
+	// For 'node add':
+	KhaosPrefix  string   // KHAOS_PREFIX: khaos is KhaosPrefix.ID.0/24
+	DNSContainer string   // DNS_CONTAINER: CoreDNS
+	NodeImage    string   // NODE_IMAGE: the default image
+	NodeProxy    string   // NODE_PROXY: the default HTTP(S) proxy; "" none
+	Reserved     []string // CONTROLLER_IMAGE, NODE_MGR_IMAGE: never on khaos
+	TmpfsMax     string   // TMPFS_MAX: the largest tmpfs, as 1g
+	// VolumeLock takes the volumes' lock; VolumeData is a volume's folder to mount, or
+	// an error if there's no such volume (package volume's).
+	VolumeLock func() (*store.Lock, error)
+	VolumeData func(model.VolumeName) (string, error)
+	// TrustCheck says whether a node with these labels may be in its group; TrustJoined
+	// is one that runs in it now; TrustRewrite writes a group's files again (package
+	// trust's). The trust groups' lock is held.
+	TrustCheck   func(ctx context.Context, n *grant.Node) error
+	TrustJoined  func(ctx context.Context, name model.NodeName) error
+	TrustRewrite func(ctx context.Context, group string) error
+	// Creds gives a new node its credentials (package cred's).
+	Creds func(ctx context.Context, name model.NodeName) error
+	// Sleep is time.Sleep, but for tests.
+	Sleep func(time.Duration)
 }
 
 // The names that are never a khaos node's.

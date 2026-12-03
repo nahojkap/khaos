@@ -88,21 +88,23 @@ func ParseEnv(s string) (string, error) {
 	return s, nil
 }
 
-var proxyRE = regexp.MustCompile(`\Ahttps?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?\z`)
+// ProxyRE is a node's HTTP(S) proxy, as ParseProxyURL checks it.
+var ProxyRE = regexp.MustCompile(`\Ahttps?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?\z`)
 
 // ParseProxyURL checks a node's HTTP(S) proxy: http://HOST[:PORT].
 func ParseProxyURL(s string) (string, error) {
-	if !proxyRE.MatchString(s) {
+	if !ProxyRE.MatchString(s) {
 		return "", fmt.Errorf("--proxy: '%s' — http://HOST[:PORT]", s)
 	}
 	return s, nil
 }
 
-var imageRE = regexp.MustCompile(`\A[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}\z`)
+// ImageRE is an image's reference, as ParseImage checks it.
+var ImageRE = regexp.MustCompile(`\A[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}\z`)
 
 // ParseImage checks an image's reference: a name with its tag or digest, or an ID.
 func ParseImage(s string) (string, error) {
-	if !imageRE.MatchString(s) {
+	if !ImageRE.MatchString(s) {
 		return "", fmt.Errorf("invalid image '%s'", s)
 	}
 	return s, nil
