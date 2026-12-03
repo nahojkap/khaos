@@ -20,6 +20,7 @@ COPILOT=github_pat_$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)
 # shellcheck source=tests/lib.sh
 . tests/lib.sh
 sync_saved=""   # 'none' (there was no file) or a copy of $STATE/sync/authorized_keys
+peers_saved=""  # the same for $STATE/peers
 sync_restore() {
   case $sync_saved in
     "")   ;;
@@ -28,12 +29,21 @@ sync_restore() {
   esac
   sync_saved=""
 }
+peers_restore() {
+  case $peers_saved in
+    "")   ;;
+    none) sudo rm -f "$STATE/peers" ;;
+    *)    sudo install -m 644 "$peers_saved" "$STATE/peers"; rm -f "$peers_saved" ;;
+  esac
+  peers_saved=""
+}
 cleanup() {
   local n
   for n in "${NODES[@]}"; do kn node remove "$n" --purge >/dev/null 2>&1 || true; done
   sudo rm -rf "$STATE/creds" "$STATE/trust"
   docker image rm -f "$IMG_OLD" "$IMG_NOHC" >/dev/null 2>&1 || true
   sync_restore
+  peers_restore
 }
 trap cleanup EXIT
 kset() { local v=$1; shift; printf '%s\n' "$v" | kn cred set "$@" --value-file -; }   # kset VALUE PROVIDER [opts]
@@ -267,36 +277,58 @@ docker exec ctl rm -f /tmp/sk /tmp/sk.pub
 
 # --------------------------------------------------------------- across hosts --
 step "18. import (half of 'link'): checked in the manager; a snapshot renders host 2's members"
-refused "is this host" raw trust-group import dev --host 1
+refused "is this host" kn trust-group import dev --host 1
+refused "isn't a WireGuard peer" kn trust-group import dev --host 2
 refused "isn't a WireGuard peer" raw trust-group import dev --host 2
-# the rest as if host 2 were a peer: WG_PEERS set for the call, in the manager
-peer2='WG_PEERS=("2|x|y|"); HOST_ID=1'
+refused "--host: invalid host id" kn trust-group import dev --host 0
+refused "--host: the host whose members" kn trust-group import dev
+refused "invalid trust group" kn trust-group import Dev --host 2
+# the rest as if host 2 were a peer: a line in $STATE/peers ('peer add' keeps them there)
+if sudo test -f "$STATE/peers"; then
+  peers_saved=$(mktemp); sudo cat "$STATE/peers" | tee "$peers_saved" >/dev/null
+else
+  peers_saved=none
+fi
+printf '# managed by: khaos-setup.sh peer add/remove   (id|pubkey|endpoint|synckey)\n2|x|y|\n' | sudo tee -a "$STATE/peers" >/dev/null
 k2=$(docker exec ctl sh -c 'rm -f /tmp/k2*; ssh-keygen -q -t ed25519 -N "" -f /tmp/k2 && cut -d" " -f1,2 /tmp/k2.pub')
 h2=$(docker exec ctl sh -c 'ssh-keygen -q -t ed25519 -N "" -f /tmp/k2h && cut -d" " -f1,2 /tmp/k2h.pub')
 cl=$(sudo sh -c "cut -d= -f2- '$STATE/creds/claude'" | tr -d '\n' | sha256sum | cut -c1-12)
-imp() { mgr_fn "$peer2; trust_import \"\$@\"" dev --host 2 "$@"; }
+imp() { kn trust-group import dev --host 2 "$@"; }
 for bad in "ctl member admin $k2 $h2 -" "c2 boss admin $k2 $h2 -" "c2 member Admin $k2 $h2 -" \
            "c2 member admin ssh-rsa AAAA $h2 -" "c2 member admin $k2 $h2 claude:xyz" "c2 member admin $k2 $h2" \
-           "c2 member admin $k2 $h2 - extra"; do
+           "c2 member admin $k2 $h2 - extra" "c2 member admin $k2 $h2 openai:0123456789ab" \
+           "c2 member admin $k2 $h2 -"$'\n'"c3 member admin $k2 $h2 -"; do
   refused "member" imp --member "$bad"
 done
 refused "twice" imp --member "c2 member admin $k2 $h2 claude:$cl" --member "c2 member admin $k2 $h2 claude:$cl"
 many=(); for i in $(seq 1 65); do many+=(--member "c$i member admin $k2 $h2 claude:$cl"); done
 refused "at most 64" imp "${many[@]}"
 refused "get other credentials" imp --member "c2 member admin $k2 $h2 -"
-imp --member "c2 member admin $k2 $h2 claude:$cl" --dry-run >/dev/null
+sudo test ! -e "$STATE/trust/dev/h2" || fail "a refused import wrote a snapshot"
+eq "$(imp --member "c2 member admin $k2 $h2 claude:$cl" --dry-run)" "host 1: ok" "--dry-run"
+eq "$(raw trust-group import dev --host 2 --member "c2 member admin $k2 $h2 claude:$cl" --dry-run)" "host 1: ok" "--dry-run, remote"
 sudo test ! -e "$STATE/trust/dev/h2" || fail "--dry-run wrote a snapshot"
-imp --member "c2 member admin $k2 $h2 claude:$cl" >/dev/null
+imp --member "c2 member admin $k2 $h2 claude:$cl" >/dev/null 2>&1
+eq "$(sudo stat -c '%a %U' "$STATE/trust/dev" "$STATE/trust/dev/h2" | tr '\n' ' ')" "700 root 600 root " "the snapshot's modes"
 body ua admin | matches -x "from=\"10.20.2.0/24\",restrict,command=\"herdr-core connect\" $k2 khaos-trust:c2.h2" || fail "ua doesn't accept c2.h2"
 body ua known_hosts | matches -x "c2.h2.khaos.internal $h2" || fail "ua's known_hosts: c2.h2"
 body ul peers | matches -x c2.h2 || fail "the lead's peers: c2.h2"
 kn trust-group list dev | matches -E '^  c2 +2 +member +admin +SHA256:[^ ]+ +linked ' || { kn trust-group list dev; fail "list: linked"; }
+kn trust-group list dev | matches -x 'trust group dev: 4 member(s); credentials: ok' || { kn trust-group list dev; fail "list: 4 members"; }
 kn trust-group export dev | grep -F "member ua member admin $(sudo cat "$STATE/nodes/ua/trust-key.pub") ssh-ed25519 " \
   | matches -E " claude:$cl$" || { kn trust-group export dev; fail "export"; }
 kn trust-group export dev | sed -n 1p | matches -x 'host 1' || fail "export: host line"
-imp >/dev/null   # no members: unlink
+kn trust-group export dev 2>/dev/null | grep -c '^member ' | matches -x 3 || fail "export: not 3 members (c2 is host 2's)"
+# a snapshot's line that doesn't read is left out, with a warning; the others stay
+sudo sh -c "printf '%s\n' 'c3 member admin ssh-rsa AAAA $h2 -' >>'$STATE/trust/dev/h2'"
+out=$(kn trust-group apply dev 2>&1) || { echo "$out"; fail "apply with a bad snapshot line"; }
+grep -qF "$STATE/trust/dev/h2, line 2: c3: the trust key must be one ssh-ed25519 key — left out" <<<"$out" || { echo "$out"; fail "no warning for the bad line"; }
+! body ua admin | matches c3.h2 || fail "ua accepts c3.h2"
+body ua admin | matches c2.h2 || fail "ua no longer accepts c2.h2"
+imp >/dev/null 2>&1   # no members: unlink
 sudo test ! -e "$STATE/trust/dev" || fail "unlink kept the snapshot"
 ! body ua admin | matches c2.h2 || fail "ua still accepts c2.h2"
+peers_restore
 docker exec ctl rm -f /tmp/k2 /tmp/k2.pub /tmp/k2h /tmp/k2h.pub
 
 # ----------------------------------------------------------------------- hc --

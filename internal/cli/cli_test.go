@@ -130,6 +130,23 @@ func TestParse(t *testing.T) {
 	if got := c.usage(); got != "khaos x [--tag T] [--all]" {
 		t.Error(got)
 	}
+	// a Many option: every value, in order; a flag still once
+	m := &Command{Path: "x", Many: []string{"--member"}, Options: []Option{{"--member", "LINE", "one"}, {"--all", "", "all"}}}
+	in, err = parse(m, []string{"--member", "a b", "--all", "--member", "", "--member", "-c"})
+	if err != nil || !slices.Equal(in.All["--member"], []string{"a b", "", "-c"}) || len(in.Options) != 1 || len(in.All) != 1 {
+		t.Errorf("%+v %v", in, err)
+	}
+	if in, err = parse(m, nil); err != nil || in.All["--member"] != nil {
+		t.Errorf("none: %+v %v", in, err)
+	}
+	for _, bad := range [][]string{{"--member"}, {"--all", "--all"}} {
+		if _, err := parse(m, bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if got := m.usage(); got != "khaos x [--member LINE]... [--all]" {
+		t.Error(got)
+	}
 }
 
 func TestHelp(t *testing.T) {
@@ -171,6 +188,11 @@ func TestTable(t *testing.T) {
 		}
 		if c.Run != nil && c.Manager != nil {
 			t.Errorf("%s: both Run and Manager", c.Path)
+		}
+		for _, m := range c.Many {
+			if o, ok := find(c.Options, m); !ok || o.Value == "" {
+				t.Errorf("%s: Many %s isn't one of its options with a value", c.Path, m)
+			}
 		}
 		for _, o := range c.Options {
 			if d, ok := described[o.Name]; o.Summary == "" || ok && d != o {

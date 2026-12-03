@@ -57,7 +57,7 @@ type Request struct {
 	Trust    string                  // TrustHost or TrustRemote
 	Client   string                  // the caller, as the audit log has it
 	StateDir string                  // the host's $STATE_DIR, from khaos.conf
-	HostID   string                  // its HOST_ID, as khaos.conf has it: unchecked, maybe ""
+	Conf     *conf.Conf              // the host's khaos.conf, as read: its values unchecked
 	Secrets  map[string]model.Secret // by the variable the script would get: EnvCredValue, …
 }
 
@@ -95,7 +95,7 @@ func (g *Gate) Run(ctx context.Context) error {
 	if g.Ported != nil {
 		if h := g.Ported(d.Args); h != nil {
 			r := d.request(c, stateDir)
-			r.HostID, _ = cf.Scalar("HOST_ID")
+			r.Conf = cf
 			return h(ctx, r)
 		}
 	}

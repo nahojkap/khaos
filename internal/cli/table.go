@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/nahojkap/khaos/internal/gate"
@@ -25,6 +26,9 @@ type Command struct {
 	Topic    string   // more to read: khaos help TOPIC
 	MinArgs  int
 	MaxArgs  int
+	// Many are the options that may be given more than once: their values are in
+	// Input.All, in order, not in Input.Options.
+	Many []string
 	// Run is the Go code; nil for a group khaos-nodes.sh still has.
 	Run func(ctx context.Context, in *Input) error
 	// Manager is Go code that runs only in the node manager, from its gate. From a
@@ -35,7 +39,8 @@ type Command struct {
 // Input is a parsed command line.
 type Input struct {
 	Args    []string
-	Options map[string]string // by name; a flag's value is ""
+	Options map[string]string   // by name; a flag's value is ""
+	All     map[string][]string // the values of the Many options, by name
 	Global  Globals
 	App     *App
 	Request *gate.Request // what the gate knows, for a Manager command; else nil
@@ -128,6 +133,42 @@ func Table() []*Command {
 			Topic:    "cred",
 		},
 		{Path: "trust-group", Summary: "nodes that may drive each other's terminals"},
+		{
+			Path: "trust-group list", Args: "[G]", MaxArgs: 1, Manager: runTrustList,
+			Summary:  "The trust groups: members here and linked, keys, and whether all is current.",
+			Examples: []string{"khaos trust-group list", "khaos -H 1,2 trust-group list dev"},
+			Topic:    "trust-group",
+		},
+		{
+			Path: "trust-group apply", Args: "[G]", MaxArgs: 1, Manager: runTrustApply,
+			Summary:  "Write the members' trust files again from the records.",
+			Examples: []string{"khaos trust-group apply", "khaos trust-group apply dev"},
+			Topic:    "trust-group",
+		},
+		{
+			Path: "trust-group rekey", Args: "NODE", MinArgs: 1, MaxArgs: 1, Manager: runTrustRekey,
+			Summary:  "Make a new trust key in the node; its group's members accept only that one.",
+			Examples: []string{"khaos trust-group rekey web1"},
+			Topic:    "trust-group",
+		},
+		{
+			Path: "trust-group export", Args: "G", MinArgs: 1, MaxArgs: 1, Manager: runTrustExport,
+			Summary:  "This host's members of G, for 'trust-group link': public keys only.",
+			Examples: []string{"khaos -H 2 trust-group export dev"},
+			Topic:    "trust-group",
+		},
+		{
+			Path: "trust-group import", Args: "G", MinArgs: 1, MaxArgs: 1, Manager: runTrustImport,
+			Summary: "Trust another host's members of G, as its export has them (half of link).",
+			Options: []Option{
+				{"--host", "ID", "the host whose members these are (a WireGuard peer)"},
+				{"--member", "LINE", "one of them, as 'trust-group export' writes it"},
+				{"--dry-run", "", "only check; change nothing"},
+			},
+			Many:     []string{"--member"},
+			Examples: []string{"khaos -H 1,2 trust-group link dev   (runs export and import)"},
+			Topic:    "trust-group",
+		},
 		{Path: "proxy", Summary: "the edge proxy and its allowed domains"},
 		{Path: "controller", Summary: "this host's controller, ctl"},
 		{Path: "manager", Summary: "this host's node manager"},
@@ -153,7 +194,11 @@ func (c *Command) usage() string {
 		parts = append(parts, c.Args)
 	}
 	for _, o := range c.Options {
-		parts = append(parts, "["+o.label()+"]")
+		p := "[" + o.label() + "]"
+		if slices.Contains(c.Many, o.Name) {
+			p += "..."
+		}
+		parts = append(parts, p)
 	}
 	return strings.Join(parts, " ")
 }
