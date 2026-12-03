@@ -1,2 +1,5 @@
-Defaults!/usr/local/bin/nodemgr-run env_keep += "SSH_CLIENT SSH_USER_AUTH"
-nodemgr ALL=(root) NOPASSWD: /usr/local/bin/nodemgr-run
+# nodemgr may run exactly 'khaos gate' as root (no other arguments), keeping only what
+# sshd says about the login
+Cmnd_Alias KHAOS_GATE = /usr/local/bin/khaos gate
+Defaults!KHAOS_GATE env_keep += "SSH_CLIENT SSH_USER_AUTH"
+nodemgr ALL=(root) NOPASSWD: KHAOS_GATE

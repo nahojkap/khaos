@@ -283,7 +283,7 @@ CRED_DIR=$STATE_DIR/creds               # credentials
 [[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
 
 # Who called the node manager: 'host' (the host's own khaos-nodes.sh, via docker exec) or
-# 'remote' (over SSH). nodemgr-run sets KHAOS_TRUST unconditionally; it's read only in
+# 'remote' (over SSH). The gate sets KHAOS_TRUST unconditionally; it's read only in
 # the manager, and anything but 'host' counts as remote (fail closed).
 TRUST=remote
 if [[ -n ${NODEMGR:-} && ${KHAOS_TRUST:-} == host ]]; then TRUST=host; fi
@@ -752,7 +752,7 @@ mount_plan() {
 # ~/.config/khaos/creds.env (export lines, sourced by login shells), written with
 # 'docker exec' as its login user from stdin: a secret is never in any argv or a
 # container's environment. In the manager the value comes in KHAOS_CRED_VALUE, which
-# nodemgr-run sets (it takes '--value V' off the command line).
+# the gate sets (it takes '--value V' off the command line).
 
 CRED_PROVIDERS=(claude copilot codex gemini github)
 CRED_VALUE_RE='^[A-Za-z0-9._~+/=-]{8,4096}$'
@@ -936,7 +936,7 @@ cred_set() {
   while (( $# )); do
     case $1 in
       --tag|--nodes) sel_opt "$1" "${2?$1 needs a value}"; shift 2 ;;
-      --value) die "--value is read by the node manager's gate (nodemgr-run) — run this through khaos-nodes.sh" ;;
+      --value) die "--value is read by the node manager's gate (khaos gate) — run this through khaos-nodes.sh" ;;
       *) die "unknown option '$1'" ;;
     esac
   done
@@ -1704,7 +1704,7 @@ ctrl_strays() {   # containers on the controller network other than ctl, the man
 ctl_config() { printf '%s\n' "$@" | sha256sum | cut -c1-16; }
 
 controller_start() {   # in the node manager (host caller only)
-  # the auth key comes only from nodemgr-run (taken off --ts-authkey), never in an argv
+  # the auth key comes only from the gate (taken off --ts-authkey), never in an argv
   local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=${KHAOS_TS_AUTHKEY:-}
   local internet=0 publish="" proxy="" image=$CONTROLLER_IMAGE replace=0 from="" wg_port=51820
   local ts_port="" ts_addr=""
@@ -1719,7 +1719,7 @@ controller_start() {   # in the node manager (host caller only)
       --wg-port)     wg_port=${2:?}; shift 2 ;;
       --ts-port)     ts_port=${2?}; shift 2 ;;
       --ts-addr)     ts_addr=${2?}; shift 2 ;;
-      --ts-authkey)  die "--ts-authkey is read by the node manager's gate (nodemgr-run) — run this through khaos-nodes.sh" ;;
+      --ts-authkey)  die "--ts-authkey is read by the node manager's gate (khaos gate) — run this through khaos-nodes.sh" ;;
       --internet)    internet=${2:?}; shift 2 ;;
       --publish)     publish=${2?}; shift 2 ;;
       --proxy)       proxy=${2?}; shift 2 ;;
@@ -2831,7 +2831,7 @@ client_args() {   # resolve files and downloads on this side: the manager can't 
 }
 
 # On the host, too, nodes are managed only by the node manager: the command goes
-# through the same gate (nodemgr-run) and audit log as remote ones — as the host's
+# through the same gate ('khaos gate') and audit log as remote ones — as the host's
 # root it may also manage the controller and the proxy.
 # the manager's copy of the scripts (baked into its image) is this one? A host script
 # newer than its image would send it options it doesn't know
@@ -2862,7 +2862,7 @@ manager_run() {
   client_args "$@"
   local caller; caller=host:${SUDO_USER:-$(id -un)}
   printf '%s\0' "${CLIENT_ARGS[@]}" \
-    | docker exec -i -e "KHAOS_CALLER=$caller" "$MGR" /usr/local/bin/nodemgr-run
+    | docker exec -i -e "KHAOS_CALLER=$caller" "$MGR" /usr/local/bin/khaos gate
 }
 
 # remote_send HOSTS ARGS... — like remote_run, but returns (non-zero if any host failed)
@@ -3393,7 +3393,7 @@ if [[ -n $TARGET_HOSTS ]]; then
   fi
 fi
 if [[ $remote == 1 ]]; then
-  # only for a clearer message: nodemgr-run and the manager refuse it anyway
+  # only for a clearer message: the gate and the manager refuse it anyway
   if [[ $cmd == add ]] && has_flag --mount "$@"; then
     die "--mount: a host folder only means something on its own host; run it there without -H"
   fi

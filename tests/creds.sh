@@ -83,6 +83,7 @@ eq "$(lbl tc khaos.tags)" "" "remote --no-tags"
 
 # ------------------------------------------------------------- cred: store --
 step "5. cred set claude: stored root-only; every node gets it but the --creds none one"
+log0=$(log_lines)   # the audit log before this step: older lines can't pass step 6
 kn node remove tc --purge >/dev/null
 add tc --creds none
 add td --creds gemini,claude --tag web
@@ -106,7 +107,8 @@ for n in ta tb tc td nodemgr; do
   docker inspect "$n" | matches -F "$CLAUDE" && fail "$n: value in docker inspect"
 done
 kn manager logs 99999 | matches -F "$CLAUDE" && fail "value in the audit log"
-kn manager logs 99999 | matches -F 'cred set claude --value \<redacted\>' || fail "audit log: no redacted cred set"
+kn manager logs 99999 | tail -n +$((log0 + 1)) | matches -F 'cred set claude --value <redacted>' \
+  || fail "audit log: no redacted cred set"
 list=$(kn cred list)
 grep -qF "$CLAUDE" <<<"$list" && fail "cred list shows the value"
 fp=$(printf %s "$CLAUDE" | sha256sum | cut -c1-12)

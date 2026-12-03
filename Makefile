@@ -9,7 +9,7 @@ STATE := $(shell bash -c '. "$$1" && echo "$$STATE_DIR"' _ $(CONF))
 KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id_ed25519
 
 SCRIPTS     = khaos-setup.sh khaos-nodes.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-creds.sh \
-              images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/nodemgr/nodemgr-run images/edge-proxy/entrypoint.sh \
+              images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/edge-proxy/entrypoint.sh \
               .devcontainer/post-create.sh .devcontainer/docker-nft.sh tests/docker-nft.sh tests/lib.sh tests/volumes.sh tests/creds.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh tests/help.sh \
               images/khaos-node/khaos-hc-peers.sh
 DOCKERFILES = images/khaos-bin/Dockerfile images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
@@ -38,7 +38,7 @@ lint: go-lint ## golangci-lint, shellcheck, hadolint, actionlint; the dev contai
 	! grep -nE 'node add [^`|]*--(controller|tailscale|publish)|remote[- ]controller' README.md khaos.conf.example \
 	  khaos-nodes.sh images/*/*.yaml images/*/Dockerfile images/*/*.sh
 	! grep -nE 'CTRL_INTERNET|PUBLISHED_TO_CTRL|NODE_CTRL_IMAGE' khaos-nodes.sh khaos-setup.sh khaos.conf.example \
-	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh images/nodemgr/nodemgr-run
+	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh
 	shellcheck -x $(SCRIPTS)
 	tests/docker-nft.sh
 	@echo "docker-bake.hcl (CI) builds what make images builds"
@@ -118,6 +118,15 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
+	@echo "--- the gate: nodemgr may run 'khaos gate' as root, with no other arguments; nodemgr-run is gone"
+	! docker exec nodemgr test -e /usr/local/bin/nodemgr-run
+	! docker exec -u nodemgr nodemgr sudo -n /usr/local/bin/khaos version
+	! docker exec -u nodemgr nodemgr sudo -n /usr/local/bin/khaos gate node
+	! docker exec -u nodemgr nodemgr sudo -n /opt/khaos/khaos-nodes.sh node list
+	[ "$$(printf 'node\0list\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' nodemgr sudo -n /usr/local/bin/khaos gate)" \
+	  = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node list)" ]
+	printf 'manager\0stop\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' -e KHAOS_CALLER=host:root nodemgr \
+	  sudo -n /usr/local/bin/khaos gate 2>&1 | grep -qx "khaos: 'manager' is not allowed (.*)"
 	@echo "--- the controller: none before 'controller start', then exactly one, ctl at .3"
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
 	@echo "--- refused: a khaos node before the controller exists (never khaos without its controller)"

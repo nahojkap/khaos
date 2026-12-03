@@ -91,19 +91,19 @@ with the offending value and the rule it broke.
 
 ## 4. Caller trust (`KHAOS_TRUST`)
 
-- `nodemgr-run` exports `KHAOS_TRUST=host` in its `local_caller` branch and
-  `KHAOS_TRUST=remote` everywhere else, unconditionally, before every `exec`. It never
+- The gate (`khaos gate`) sets `KHAOS_TRUST=host` for the host's own calls and
+  `KHAOS_TRUST=remote` for everyone else, unconditionally, before every `exec`. It never
   passes on a value from its own environment.
 - khaos-nodes.sh reads `KHAOS_TRUST` only when `NODEMGR=1`. If it's missing or has any
   other value, it uses `remote` (fail closed).
-- `nodemgr-run`, for remote callers: `--mount` anywhere before `--` in a `node add` →
-  `deny "--mount (host folders) only from the host itself"`, which is logged as
+- The gate, for remote callers: `--mount` anywhere before `--` in a `node add` →
+  refused with "--mount (host folders) only from the host itself", which is logged as
   `DENIED`. `--no-mounts` is allowed.
 - `cmd_add` with `--mount` and trust `remote` → `die`. This is the second check.
 - The client side refuses `--mount` with `-H` (`remote=1`) before connecting: "a host
   folder only means something on its own host; run it there without -H". This is only
   for a better message; the two checks above enforce it.
-- `nodemgr-run` accepts `volume` from both kinds of caller:
+- The gate accepts `volume` from both kinds of caller:
   `volume (create|remove) NAME [options]` and `volume list`. Anything else → deny.
 
 ## 5. Volumes
@@ -376,8 +376,8 @@ several hosts.
 
 ## 12. Implementation order (one commit each; `make lint` + `make demo` per step)
 
-1. `KHAOS_TRUST` in `nodemgr-run` and khaos-nodes.sh; routing for `volume` (host, `-H`,
-   nodemgr-run).
+1. `KHAOS_TRUST` in the gate (then `nodemgr-run`) and khaos-nodes.sh; routing for
+   `volume` (host, `-H`, the gate).
 2. `volume create/list/remove`, the lock, the in-use scan. Tests 1–2, 13, 19.
 3. `/mounts` target rules, `--volume`, labels, `node info`/`list`. Tests 3–6, 14, 28 (in
    part).

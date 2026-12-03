@@ -64,7 +64,7 @@ Tests: `tests/creds.sh`
   around every change and push.
 - `creds/P`: `VAR=value\n`, 0600; written to `.P.new`, then renamed.
 - `creds/P.meta`: lines `set=<date -Is>`, `by=<caller>` (`host:<user> -`, or the SSH
-  caller's `IP SHA256:…` — `KHAOS_CLIENT`, set by `nodemgr-run`), `tag=`, `nodes=`.
+  caller's `IP SHA256:…` — `KHAOS_CLIENT`, set by the gate), `tag=`, `nodes=`.
 - A `P.meta` with a non-empty `re=` (the earlier `--applies-to`) matches no node
   — never every node — and `cred list` says so, until P is set again.
 - `creds/nodes/<node>`: `P <fingerprint>` lines, what the node was last given;
@@ -89,9 +89,9 @@ A stopped node: `  <node>: not running — skipped`, and the command exits non-z
 store change, if any, stays). `cred clear` also runs `codex logout` where the record
 had codex.
 
-## 6. The node manager's gate (`nodemgr-run`)
+## 6. The node manager's gate (`khaos gate`)
 
-- `unset KHAOS_CRED_VALUE` first; `KHAOS_CLIENT=$(client)` exported.
+- `KHAOS_CRED_VALUE` never comes from the caller's environment; `KHAOS_CLIENT` is set.
 - The host: every `cred` sub-command (`login-create` and `login-done` too).
 - Remote: `cred set|remove` (with a provider), `list` (no arguments), `push`, `clear`;
   `--value-file` refused (resolved on the client); anything else denied.
