@@ -87,5 +87,8 @@ func parse(c *Command, args []string) (*Input, error) {
 	if len(in.Args) > c.MaxArgs {
 		return nil, errs.Usagef(c.usage(), "%s: too many arguments", c.Path)
 	}
+	if len(in.Args) < c.MinArgs {
+		return nil, errs.Usagef(c.usage(), "%s: missing %s", c.Path, c.Args)
+	}
 	return in, nil
 }

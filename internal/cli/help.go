@@ -14,7 +14,9 @@ func overview(table []*Command) string {
 	fmt.Fprintf(&b, "Usage: khaos [OPTIONS] COMMAND …\n\nCommands:\n")
 	var rows [][2]string
 	for _, c := range table {
-		rows = append(rows, [2]string{c.Path, strings.TrimSuffix(c.Summary, ".")})
+		if !strings.Contains(c.Path, " ") { // groups; their commands are in the group's help
+			rows = append(rows, [2]string{c.Path, strings.TrimSuffix(c.Summary, ".")})
+		}
 	}
 	columns(&b, rows)
 	b.WriteString("\nOptions, before the command:\n")
@@ -70,7 +72,7 @@ func runHelp(_ context.Context, in *Input) error {
 	path := strings.Join(in.Args, " ")
 	for _, c := range in.App.Table {
 		switch {
-		case c.Path == path && c.Run != nil:
+		case c.Path == path && (c.Run != nil || c.Manager != nil):
 			in.App.UI.Printf("%s", commandHelp(c))
 			return nil
 		case c.Path == path:

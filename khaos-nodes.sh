@@ -453,7 +453,8 @@ vol_ok() {   # vol_ok V — V exists: its data/ is a real folder, nothing on the
   [[ ! -L $VOL_DIR && ! -L $VOL_DIR/$1 && ! -L $VOL_DIR/$1/data && -d $VOL_DIR/$1/data ]] \
     || die "no volume '$1' — create it first: volume create $1"
 }
-# create, remove and node add (from its checks until docker run has returned) share it
+# node add takes it from its checks until docker run has returned; khaos's volume create
+# and remove (internal/volume, in the node manager) take the same flock
 vol_lock() {
   mkdir -p "$VOL_DIR"; chmod 700 "$VOL_DIR"
   exec 8>"$VOL_DIR/.lock"; flock 8
@@ -530,75 +531,6 @@ node_mounts() {   # every khaos node (running or stopped): NAME|WORKSPACE|VOLUME
   { docker inspect -f '{{.Name}}|{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}' $ids || true; } \
     | sed 's,^/,,' | sort
 }
-vol_users() {   # vol_users V NODE_MOUNTS — "a(ws),b": the nodes using V (labels are the record)
-  local v=$1 n ws vols mn e users=()
-  while IFS='|' read -r n ws vols mn; do
-    [[ -n $n ]] || continue
-    if [[ $ws == "$v" ]]; then users+=("$n(ws)"); continue; fi
-    for e in ${vols//,/ }; do
-      if [[ $e == "$v":* ]]; then users+=("$n"); break; fi
-    done
-  done <<<"$2"
-  (IFS=,; echo "${users[*]}")
-}
-
-volume_create() {
-  local v=${1:-} owner=1000:1000 mode=2770; valid_vol "$v"; shift
-  while (( $# )); do
-    case $1 in
-      --owner) owner=${2:?--owner needs UID:GID}; shift 2 ;;
-      --mode)  mode=${2:?--mode needs a mode}; shift 2 ;;
-      *)       die "unknown option '$1'" ;;
-    esac
-  done
-  [[ $owner =~ ^[0-9]{1,10}:[0-9]{1,10}$ ]] || die "--owner: numeric UID:GID, e.g. 1000:1000 (got '$owner')"
-  [[ $mode =~ ^[0-7]{3,4}$ ]] || die "--mode: 3 or 4 octal digits, e.g. 2770 (got '$mode')"
-  vol_lock
-  local dir=$VOL_DIR/$v
-  [[ ! -e $dir && ! -L $dir ]] || die "volume '$v' exists (owner and mode aren't changed; remove it and create it again)"
-  if ! { mkdir -m 700 "$dir" && mkdir "$dir/data" && chown "$owner" "$dir/data" && chmod "$mode" "$dir/data"; }; then
-    rm -rf -- "$dir"
-    die "couldn't create volume '$v'"
-  fi
-  log "volume $v: $dir/data ($owner, $mode) — on a node: --workspace $v, or --volume $v:/mounts/<name>"
-}
-
-volume_list() {
-  printf '%-24s %-12s %-5s %-7s %s\n' NAME OWNER MODE SIZE USED-BY
-  [[ -d $VOL_DIR && ! -L $VOL_DIR ]] || return 0
-  local d v nm users
-  nm=$(node_mounts)
-  for d in "$VOL_DIR"/*; do
-    v=${d##*/}
-    [[ -d $d && ! -L $d && -d $d/data && ! -L $d/data && $v =~ ^[a-z0-9-]+$ ]] || continue
-    users=$(vol_users "$v" "$nm")
-    printf '%-24s %-12s %-5s %-7s %s\n' "$v" "$(stat -c %u:%g "$d/data")" "$(stat -c %a "$d/data")" \
-      "$(du -sh "$d/data" | cut -f1)" "${users:--}"
-  done
-}
-
-volume_remove() {
-  local v=${1:-}; valid_vol "$v"; shift
-  (( $# == 0 )) || die "unknown option '$1'"
-  vol_lock
-  local dir=$VOL_DIR/$v users
-  [[ -d $dir && ! -L $dir ]] || die "no volume '$v'"
-  users=$(vol_users "$v" "$(node_mounts)")
-  [[ -z $users ]] || die "volume '$v' is used by ${users//,/, } (running or stopped) — remove those nodes, or --replace them without it"
-  rm -rf -- "$dir"
-  log "volume $v removed, with its data"
-}
-
-cmd_volume() {
-  local sub=${1:-}; (( $# )) && shift
-  case $sub in
-    create) volume_create "$@" ;;
-    list)   (( $# == 0 )) || die "usage: $0 volume list"; volume_list ;;
-    remove) volume_remove "$@" ;;
-    *)      die "usage: $0 volume create V [--owner UID:GID] [--mode MODE]  |  $0 volume list  |  $0 volume remove V" ;;
-  esac
-}
-
 # ws_guard DATA die|move — Docker makes the workspace volume's mount point in the node's
 # own workspace folder, DATA/workspace/data, which the node controls. It must be a real
 # folder (or absent). Before anything changed: die. After the old container is gone (it
@@ -3468,7 +3400,6 @@ case "$cmd" in
   manager) need_root; need_docker; cmd_manager "$@" ;;
   controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;
-  volume)  need_root; need_docker; cmd_volume "$@" ;;
   cred)    need_root; need_docker; cmd_cred "$@" ;;
   trust-group) need_root; need_docker; cmd_trust "$@" ;;
   *)      usage ;;

@@ -407,3 +407,58 @@ func TestEngineRoles(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// a ported command runs in this process, after the audit line; the script isn't exec'd
+func TestPorted(t *testing.T) {
+	w := newWorld(t, "SSH_CLIENT=10.21.2.3 51000 22")
+	w.g.Env = append(w.g.Env, "SSH_USER_AUTH="+filepath.Join(w.dir, "auth"))
+	var got *Request
+	var asked [][]string
+	logged := 0
+	w.g.Ported = func(args []string) Handler {
+		asked = append(asked, args)
+		if args[0] != "volume" {
+			return nil
+		}
+		return func(_ context.Context, r *Request) error {
+			got, logged = r, len(w.log(t))
+			return errors.New("from the handler")
+		}
+	}
+	if err := w.run(t, "volume", "create", "v", "--mode", "750"); err == nil || err.Error() != "from the handler" {
+		t.Errorf("the handler's error isn't returned: %v", err)
+	}
+	want := &Request{
+		Args: []string{"volume", "create", "v", "--mode", "750"}, Trust: TrustRemote,
+		Client: "10.21.2.3 " + testFP, StateDir: w.state,
+	}
+	if !reflect.DeepEqual(got, want) || logged != 1 || w.execs != nil {
+		t.Errorf("request %+v (want %+v), %d log lines when it ran, execs %q", got, want, logged, w.execs)
+	}
+	// not ported: the script
+	_ = w.run(t, "node", "list")
+	if len(w.execs) != 1 || w.execs[0][1] != "node" {
+		t.Errorf("execs %q", w.execs)
+	}
+	// denied: never asked
+	asked = nil
+	if err := w.run(t, "volume", "rename", "a", "b"); errs.ExitCode(err) != errs.ExitUsage || asked != nil {
+		t.Errorf("denied: %v, asked %q", err, asked)
+	}
+}
+
+// the host's secrets reach a ported command as Secrets, not as arguments
+func TestPortedSecrets(t *testing.T) {
+	w := newWorld(t, "KHAOS_CALLER=host:admin")
+	var got *Request
+	w.g.Ported = func([]string) Handler {
+		return func(_ context.Context, r *Request) error { got = r; return nil }
+	}
+	if err := w.run(t, "cred", "set", "claude", "--value", "S3CR3T"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Args, []string{"cred", "set", "claude"}) || got.Trust != TrustHost ||
+		got.Client != "host:admin -" || got.Secrets[EnvCredValue].Reveal() != "S3CR3T" || len(got.Secrets) != 1 {
+		t.Errorf("%+v", got)
+	}
+}
