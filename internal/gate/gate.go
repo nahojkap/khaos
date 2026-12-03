@@ -66,7 +66,7 @@ func (g *Gate) Run(ctx context.Context) error {
 	g.Umask(0o022) // docker exec (the host's calls) starts with 0000: no world-writable files
 	env := environ(g.Env)
 	c := identify(env, store.Read)
-	cf, stateDir, err := loadConf(g.Conf)
+	cf, stateDir, err := LoadConf(g.Conf)
 	if err != nil {
 		return err
 	}
@@ -119,8 +119,8 @@ func refuse(a *auditor, msg string, args []string) error {
 	return &errs.Error{What: msg, Exit: errs.ExitUsage}
 }
 
-// loadConf is the host's khaos.conf, and the $STATE_DIR it names.
-func loadConf(path string) (*conf.Conf, string, error) {
+// LoadConf is the host's khaos.conf, and the $STATE_DIR it names.
+func LoadConf(path string) (*conf.Conf, string, error) {
 	c, err := conf.Load(path)
 	if err == nil {
 		var dir string

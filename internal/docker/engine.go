@@ -61,7 +61,7 @@ func (e *engine) Container(ctx context.Context, name string) (Container, error) 
 		c.State = string(r.State.Status)
 	}
 	if r.Config != nil {
-		c.Labels = r.Config.Labels
+		c.Labels, c.Env = r.Config.Labels, r.Config.Env
 	}
 	// Docker also finds a container by an ID's prefix, which a node name can look like
 	if c.Name != name {

@@ -98,7 +98,7 @@ jobs:
       matrix:
         # 'core' is make demo-core; the rest are tests/<suite>.sh (make suite) — keep in
         # step with SUITES in the Makefile (help runs in lint)
-        suite: [core, volumes, creds, ts-authkey, gateway, wg-relay, status, ts-lan, trust]
+        suite: [core, volumes, creds, ts-authkey, gateway, wg-relay, status, ts-lan, trust, proxy]
     name: demo (${{ matrix.suite }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

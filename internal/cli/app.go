@@ -16,6 +16,7 @@ import (
 	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/errs"
 	"github.com/nahojkap/khaos/internal/gate"
+	"github.com/nahojkap/khaos/internal/ssh"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/util"
 	"github.com/nahojkap/khaos/internal/version"
@@ -41,13 +42,19 @@ type App struct {
 	// Chown sets a file's owner without following a symlink: os.Lchown.
 	Chown func(path string, uid, gid int) error
 	Now   func() time.Time
+	// SSH sends a command to a node manager: ssh.Runner.Run.
+	SSH func(ctx context.Context, c ssh.Call) error
+	// ConfPath is the host's khaos.conf in the node manager (gate.ConfPath), for
+	// 'khaos sync'; LogLink is where it links the audit log ("": nowhere).
+	ConfPath, LogLink string
 }
 
 // New is the real App.
 func New(u ui.UI) *App {
 	a := &App{
 		Table: Table(), UI: u, Env: os.Environ(), Script: Script, Exec: syscall.Exec, Stdin: os.Stdin,
-		Docker: docker.Connect, Chown: os.Lchown, Now: time.Now,
+		Docker: docker.Connect, Chown: os.Lchown, Now: time.Now, SSH: ssh.Runner{}.Run,
+		ConfPath: gate.ConfPath, LogLink: "/var/log/" + gate.LogName,
 	}
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
@@ -164,8 +171,9 @@ func (a *App) Ported(args []string) gate.Handler {
 }
 
 // stillScript are the commands of a ported group that khaos-nodes.sh still runs in the
-// node manager: the login container, until the proxy is ported (its checks need it).
-var stillScript = []string{"cred login-create", "cred login-done"}
+// node manager: those that create, remove or read containers ('docker run', 'rm',
+// 'logs'), until node add is ported.
+var stillScript = []string{"cred login-create", "cred login-done", "proxy start", "proxy stop", "proxy logs"}
 
 // printable is err with control characters escaped in what the caller sees: messages
 // quote the caller's arguments, and a remote caller's text mustn't reach the host's

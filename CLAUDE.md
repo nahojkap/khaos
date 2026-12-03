@@ -73,11 +73,13 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   manager's gate is `khaos gate` (`internal/gate`: a rule changes with its row in
   `rules_test.go`); it reads khaos.conf with `internal/conf`, never a shell. A ported
   group runs in the gate's process (`Command.Manager` in the table: `volume`,
-  `trust-group` but link/unlink (the client's), and `cred` but its login container); on
-  the host it still goes through `khaos-nodes.sh`'s `manager_run`. Which credentials a
+  `trust-group` but link/unlink (the client's), `proxy` but start/stop/logs, and `cred`
+  but its login container); on the host it still goes through `khaos-nodes.sh`'s
+  `manager_run`. The node manager's main process is `khaos sync` (the proxy domains). Which credentials a
   node gets is `internal/grant` (cred, trust and node share it; a command group imports
   no other). Until node add/remove are ported, `internal/trust` and khaos-nodes.sh's
-  `trust_files` both render the trust files: keep them byte-identical. Go runs in
+  `trust_files` both render the trust files, and until `proxy start` is, both write the
+  proxy's effective list: keep them byte-identical. Go runs in
   Docker only: `make unit`, `make bin`; versions are pinned in `images/khaos-bin/Dockerfile`
   (Go) and the Makefile (golangci-lint).
 - Before finishing a change: `make lint` (and `make unit` for Go), for networking changes `make test`

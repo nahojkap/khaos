@@ -20,6 +20,7 @@ type Container struct {
 	Image  string // the image's ID
 	State  string // running, exited, …
 	Labels map[string]string
+	Env    []string // its configured environment ("NAME=value"); only from Container
 }
 
 // Exec is a command to run in a container.

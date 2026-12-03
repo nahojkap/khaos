@@ -100,3 +100,6 @@ func ParseHostID(s string) (HostID, error) {
 }
 
 func (h HostID) String() string { return strconv.Itoa(int(h.n)) }
+
+// Int is the host ID as a number.
+func (h HostID) Int() int { return int(h.n) }

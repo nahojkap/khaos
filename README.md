@@ -455,7 +455,6 @@ can jump through another host's `ctl`.
 │   │   └── entrypoint.sh     builds squid.conf (mode, blocked ranges, allow-list)
 │   ├── nodemgr/              khaos-nodemgr image: the node manager
 │   │   ├── Dockerfile
-│   │   ├── nodemgr-sync      main process: syncs the proxy domain list with other hosts
 │   │   ├── sshd_config       one user, no shell/tty/forwarding, ForceCommand khaos gate
 │   │   └── sudoers           nodemgr may run only 'khaos gate' as root
 │   └── wg-tools/             khaos-wg image: `wg`, for hosts without wireguard-tools
@@ -726,7 +725,8 @@ sequenceDiagram
 - **Sync keys can only read.** A host's node manager reads the others with its own sync
   key, which `wg-keys` creates and the `peer add` line carries. On the receiving node
   manager, a sync key can run exactly one thing, `proxy state`, which only reads the
-  list. Entries dated more than 5 minutes in the future are ignored.
+  list. Entries dated more than 5 minutes in the future are ignored, as is any line
+  that isn't a well-formed domain, change, time and host ID.
 - **Clocks matter.** "Newest wins" relies on the hosts' clocks, so keep them in sync
   with NTP.
 - **Squid gets a trimmed list.** It reads the global entries plus the local ones, with
