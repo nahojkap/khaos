@@ -2,8 +2,8 @@
 
 Tests: `tests/trust.sh` (`make suite SUITE=trust`, part of `make demo`), and the unit tests
 of `internal/trust`. Code: `internal/trust` in the node manager (list, apply, rekey,
-export, import); `khaos-nodes.sh` for `node add|remove` (joining, leaving) and, on the
-client, `link`/`unlink`.
+export, import, and joining and leaving for `internal/node`'s `node add|remove`);
+`khaos-nodes.sh` on the client for `link`/`unlink`.
 
 ## 1. Terms
 
@@ -52,9 +52,6 @@ Members are in order: this host's by name (bytewise), then the snapshots' (files
 byte order, lines as written). Anything else in the folder is deleted. `PREFIX` and
 `DOMAIN` are `KHAOS_PREFIX` and `DNS_DOMAIN` from khaos.conf (an invalid one is an
 error). A user named `known_hosts`, `ssh_config` or `peers` can't be rendered.
-
-Until `node add|remove` are ported, `khaos-nodes.sh`'s `trust_files` writes the same
-bytes (`tests/trust.sh` step 10 compares them).
 
 ## 4. Checks
 

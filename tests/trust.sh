@@ -82,7 +82,7 @@ add un
 for g in Dev -a a- 'a b' a_b "$(printf 'a%.0s' {1..33})" 'dev:boss' 'dev:' ':lead'; do
   unchanged un "trust group" kn node add un --replace --trust-group "$g"
 done
-unchanged un "once" kn node add un --replace --trust-group a --trust-group b
+unchanged un "--trust-group given twice" kn node add un --replace --trust-group a --trust-group b
 unchanged un "can't be used together" kn node add un --replace --trust-group a --no-trust-group
 unchanged un "can't be used together" kn node add un --replace --no-trust-group --trust-group a
 refused "--no-trust-group only with --replace" kn node add uz --key-file "$KEY.pub" --no-trust-group

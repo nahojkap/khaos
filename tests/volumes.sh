@@ -140,20 +140,8 @@ unchanged va "is a symlink or not a folder" kn node add va --replace --workspace
 run va 'rm /workspace/data'
 eq "$(docker inspect -f '{{.State.Running}}' va)" true
 
-step "12. the guard after the old node is gone: a symlink is moved aside with a warning, nothing deleted"
-g=$STATE/nodes/guardtest/data
-sudo mkdir -p "$g/workspace"
-sudo ln -s /etc "$g/workspace/data"
-out=$(mgr_fn 'ws_guard "$1" move' "$g" 2>&1) || fail "ws_guard move failed: $out"
-grep -q "moved it to $g/workspace/data.moved-" <<<"$out" || fail "no warning: $out"
-sudo test ! -e "$g/workspace/data" -a ! -L "$g/workspace/data" || fail "still there"
-eq "$(sudo find "$g/workspace" -maxdepth 1 -name 'data.moved-*' -type l | wc -l)" 1 "moved aside, not deleted"
-sudo ln -s /etc "$g/workspace/data"
-refused "is a symlink or not a folder" mgr_fn 'ws_guard "$1" die' "$g"
-sudo rm "$g/workspace/data"; sudo mkdir "$g/workspace/data"
-mgr_fn 'ws_guard "$1" move && ws_guard "$1" die' "$g" || fail "a real folder isn't fine"
-sudo test -d "$g/workspace/data" || fail "a real folder was moved"
-sudo rm -rf "$STATE/nodes/guardtest"
+# the guard after the old node is gone (moved aside, with a warning): internal/node's
+# unit tests, as nothing can change it in between here
 
 # ----------------------------------------------------------------- --replace --
 step "15. --replace keeps the mounts; new --volume replaces them; --no-volumes clears them"
@@ -197,7 +185,6 @@ unchanged va "--tmpfs: bad size '8x'" kn node add va --replace --tmpfs /mounts/t
 unchanged va "--tmpfs: bad size '0m'" kn node add va --replace --tmpfs /mounts/t:0m
 unchanged va "--tmpfs: bad size '1000000m'" kn node add va --replace --tmpfs /mounts/t:1000000m
 unchanged va "DST or DST:SIZE" kn node add va --replace --tmpfs /mounts/t:8m:x
-refused "TMPFS_MAX: bad size 'lots'" mgr_fn 'TMPFS_MAX=lots; M_TMPS=(/mounts/t); M_SET_TMPS=1; mount_plan va 0 0'
 add va --replace
 eq "$(lbl va khaos.tmpfs)" "/mounts/t:8m,/mounts/u:64m" "kept"
 add va --replace --no-tmpfs
@@ -229,10 +216,8 @@ step "    KHAOS_TRUST: set by the gate whatever the caller's environment says; a
 refused "--mount (host folders) only from the host itself" bash -c \
   'printf "%s\0" node add vx --key "$1" --env -- --mount "$2" | docker exec -i -e KHAOS_TRUST=host -e "SSH_CLIENT=10.21.1.3 5555 22" nodemgr /usr/local/bin/khaos gate' \
   _ "$PUB" "$ROOT/ro:/mounts/ro"
-for t in "" yes HOST; do
-  refused "--mount (host folders) only from the host itself" \
-    docker exec -e "KHAOS_TRUST=$t" nodemgr /opt/khaos/khaos-nodes.sh node add vx --key "$PUB" --mount "$ROOT/ro:/mounts/ro"
-done
+refused "node add: not in khaos-nodes.sh" \
+  docker exec -e KHAOS_TRUST=host nodemgr /opt/khaos/khaos-nodes.sh node add vx --key "$PUB" --mount "$ROOT/ro:/mounts/ro"
 gone vx
 
 step "21. --mount with -H is refused on the client, before connecting (in ctl, and from outside)"
@@ -292,8 +277,8 @@ for s in / "$ROOT/" "$ROOT//ro" relative "$ROOT/a b" "$ROOT/x,y"; do
 done
 unchanged vh "bad mode 'rx'" kn node add vh --replace --mount "$ROOT/ro:/mounts/x:rx"
 step "    the path checks themselves, in the manager: by component, the denylist"
-docker exec nodemgr mkdir -p /srv/khaos-tes
-refused "isn't under MOUNT_ROOTS" mgr_fn 'host_folder_ok vx /srv/khaos-tes ro ""'
+docker exec nodemgr mkdir -p /srv/khaos-tes   # in the node manager only, where it's checked
+unchanged vh "isn't under MOUNT_ROOTS" kn node add vh --replace --mount /srv/khaos-tes:/mounts/x
 docker exec nodemgr rmdir /srv/khaos-tes
 # khaos.conf's folder: wherever the checkout is (here, or a CI runner's work folder)
 confdir=$(dirname "$(readlink -f "$CONF")")

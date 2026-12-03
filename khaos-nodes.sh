@@ -268,7 +268,6 @@ WG_PEERS=()
 WG_PORT=51820        # the host's WireGuard port: ctl, as a gateway, relays it
 KHAOS_TO_EDGE=() CTRL_TO_EDGE=()   # read to keep khaos.conf in line
 MOUNT_ROOTS=()       # host folders allowed for --mount; empty = off
-TMPFS_MAX=1g         # largest --tmpfs SIZE
 
 CONF="${CONF:-$SELF_DIR/khaos.conf}"
 # shellcheck source=/dev/null
@@ -278,7 +277,6 @@ PROXY_DIR=$STATE_DIR/proxy
 PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generated)
 STATE_FILE=$PROXY_DIR/domains.state       # global list, synced between hosts
 LOCAL_FILE=$PROXY_DIR/local-domains       # this host only
-VOL_DIR=$STATE_DIR/volumes                # managed volumes: VOL_DIR/<V>/data
 CRED_DIR=$STATE_DIR/creds               # credentials
 [[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
 
@@ -397,7 +395,6 @@ proxy_env() {   # proxy_env URL — the node's HTTP(S) proxy settings, into RUN_
 start_node() {   # start_node NAME IMAGE [CMD...] — docker run RUN_ARGS; wait for its host key; DNS; info
   local name=$1 image=$2; shift 2
   docker run "${RUN_ARGS[@]}" "$image" "$@" >/dev/null
-  exec 8>&-   # the volume lock, if node add took it: the node's labels record its volumes now
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   for _ in $(seq 1 30); do
     [[ -f $pub ]] && break
@@ -413,97 +410,15 @@ start_node() {   # start_node NAME IMAGE [CMD...] — docker run RUN_ARGS; wait 
   cmd_info "$name"
 }
 
-# copy_home NAME DATA — a node from before persistent homes: copy its home out once,
-# before it's replaced, so its logins and files survive. Best effort.
-copy_home() {
-  local name=$1 data=$2 olduser
-  olduser=$(label "$name" khaos.ssh-user)
-  mkdir -p "$data/home"; chmod 700 "$data"
-  if [[ -n $olduser ]] && docker cp "$name:/home/$olduser/." "$data/home/" >/dev/null 2>&1; then
-    log "copied $name's home (/home/$olduser) to $data/home"
-  else
-    warn "couldn't copy $name's home — it starts empty"
-  fi
-}
-
 # ---------------------------------------------------------- volumes, mounts --
-# docs/specs/node-volumes.md. Three kinds of mount on khaos nodes (never
-# on ctl or the node manager): managed volumes ($VOL_DIR/<V>/data, at /workspace/data
-# with --workspace or at /mounts/<name> with --volume), tmpfs, and host folders under
-# MOUNT_ROOTS (host only). The node's labels are the only record of them:
-#   khaos.workspace=V  khaos.volumes=V:DST:MODE,...  khaos.mounts=SRC:DST:MODE,...
-#   khaos.tmpfs=DST:SIZE,...
-# The character rules keep ',' and ':' out of every name and path, so they're safe there.
-
-MOUNT_MAX=16                               # every kind together, per node
-WS_DST=/workspace/data                     # the workspace volume's fixed target
+# docs/specs/node-volumes.md. A node's mounts are khaos's (internal/node, in the node
+# manager); here only what 'manager start' checks MOUNT_ROOTS with, on the host.
 MOUNT_DENY=(/ /etc /usr /bin /sbin /lib /lib32 /lib64 /libx32 /boot /dev /proc /sys
-            /run /var/run /var/lib/docker /root)   # + $STATE_DIR and khaos.conf's folder
+            /run /var/run /var/lib/docker /root)   # + $STATE_DIR and khaos.conf's folder,
+                                                   # as internal/node's mountDeny
 
 path_nests() {   # path_nests A B — the same path, or one inside the other (by component)
   [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]
-}
-
-valid_vol() {
-  [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
-    || die "invalid volume name '${1:-}' (lowercase letters, digits and '-')"
-}
-vol_ok() {   # vol_ok V — V exists: its data/ is a real folder, nothing on the way a symlink
-  valid_vol "$1"
-  [[ ! -L $VOL_DIR && ! -L $VOL_DIR/$1 && ! -L $VOL_DIR/$1/data && -d $VOL_DIR/$1/data ]] \
-    || die "no volume '$1' — create it first: volume create $1"
-}
-# node add takes it from its checks until docker run has returned; khaos's volume create
-# and remove (internal/volume, in the node manager) take the same flock
-vol_lock() {
-  mkdir -p "$VOL_DIR"; chmod 700 "$VOL_DIR"
-  exec 8>"$VOL_DIR/.lock"; flock 8
-}
-
-check_target() {   # check_target OPTION DST — mounts land only in /mounts/<name>
-  local n=""
-  [[ $2 != "$WS_DST" ]] || die "$1: target '$2' is the workspace volume's — use --workspace V"
-  if [[ $2 =~ ^/mounts/([A-Za-z0-9._@+-]{1,64})$ ]]; then n=${BASH_REMATCH[1]}; fi
-  [[ -n $n && $n != . && $n != .. ]] \
-    || die "$1: bad target '$2' — only /mounts/<name> (name: 1-64 of A-Z a-z 0-9 . _ @ + -, not . or ..)"
-}
-check_mode() { [[ $2 == ro || $2 == rw ]] || die "$1: bad mode '$2' — ro or rw"; }
-check_src() {   # host folder syntax: absolute, plain characters, no . / .. / '//' / trailing /
-  local c parts=()
-  [[ $1 =~ ^/[A-Za-z0-9._/@+-]+$ && $1 != *//* && $1 != */ ]] \
-    || die "--mount: bad host folder '$1' — an absolute path of A-Z a-z 0-9 . _ / @ + -, no '//', no trailing /"
-  IFS=/ read -ra parts <<<"${1#/}"
-  for c in "${parts[@]}"; do
-    [[ $c != . && $c != .. ]] || die "--mount: bad host folder '$1' — no . or .. in it"
-  done
-}
-size_bytes() {   # size_bytes WHAT SIZE -> bytes (SIZE like 64m); call as $(...) || exit 1
-  [[ $2 =~ ^([1-9][0-9]{0,5})([kmg])$ ]] || die "$1: bad size '$2' — 1-999999 and k, m or g, e.g. 64m"
-  local n=${BASH_REMATCH[1]}
-  case ${BASH_REMATCH[2]} in
-    k) echo $(( n << 10 )) ;;
-    m) echo $(( n << 20 )) ;;
-    g) echo $(( n << 30 )) ;;
-  esac
-}
-colons() { local c=${1//[^:]/}; echo "${#c}"; }
-ro_opt() { if [[ $1 == ro ]]; then echo ,readonly; fi; }   # the --mount option for MODE
-
-TAG_MAX=16                                 # tags per node
-valid_tag() {
-  [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
-    || die "invalid tag '${1:-}' (lowercase letters, digits and '-')"
-}
-norm_tags() {   # norm_tags "a,b" "a" -> "a,b": each checked; sorted, no duplicates
-  local a t parts tl=()
-  for a in "$@"; do
-    IFS=, read -ra parts <<<"$a,"
-    for t in "${parts[@]}"; do valid_tag "$t"; tl+=("$t"); done
-  done
-  (( ${#tl[@]} )) || return 0
-  mapfile -t tl < <(printf '%s\n' "${tl[@]}" | sort -u)
-  (( ${#tl[@]} <= TAG_MAX )) || die "${#tl[@]} tags — at most $TAG_MAX per node"
-  (IFS=,; echo "${tl[*]}")
 }
 
 conf_host() {   # khaos.conf's real path on the host (in the manager: from its label)
@@ -523,285 +438,28 @@ deny_hit() {   # deny_hit PATH — prints the protected path PATH is, is under, 
   return 1
 }
 
-node_mounts() {   # every khaos node (running or stopped): NAME|WORKSPACE|VOLUMES|MOUNTS
-  local ids
-  ids=$(docker ps -aq --filter label=khaos.node=khaos)
-  [[ -n $ids ]] || return 0
-  # shellcheck disable=SC2086 # one ID per word
-  { docker inspect -f '{{.Name}}|{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}' $ids || true; } \
-    | sed 's,^/,,' | sort
-}
-# ws_guard DATA die|move — Docker makes the workspace volume's mount point in the node's
-# own workspace folder, DATA/workspace/data, which the node controls. It must be a real
-# folder (or absent). Before anything changed: die. After the old container is gone (it
-# could have changed it in between): move it aside and go on, so the node doesn't stay down.
-ws_guard() {
-  local p=$1/workspace/data moved
-  [[ -L $p || ( -e $p && ! -d $p ) ]] || return 0
-  [[ $2 == move ]] || die "$p is a symlink or not a folder — the workspace volume's mount point must be a folder; fix it in the node (rm /workspace/data) or on the host"
-  moved=$p.moved-$(date +%Y%m%d%H%M%S)
-  mv -T -- "$p" "$moved"
-  warn "$p was a symlink or not a folder: moved it to $moved"
-}
-
-host_roots() {   # the host folders the manager actually has (its label), one per line
-  local r; r=$(label "$MGR" khaos.mount-roots 2>/dev/null || true)
-  [[ -z $r ]] || tr , '\n' <<<"$r"
-}
-
-# host_folder_ok NODE SRC MODE NODE_MOUNTS — may NODE mount host folder SRC (MODE)? In the
-# manager, before anything changes; also for host mounts kept on --replace.
-host_folder_ok() {
-  local node=$1 src=$2 mode=$3 roots=() r under=0 real hit n ws vols mn e osrc omode
-  check_src "$src"
-  mapfile -t roots < <(host_roots)
-  (( ${#roots[@]} )) || die "--mount: no host folders on this host (MOUNT_ROOTS in khaos.conf is empty, or the node manager hasn't been restarted since)"
-  real=$(realpath -e -- "$src" 2>/dev/null || true)
-  [[ $real == "$src" ]] || die "--mount: '$src' doesn't exist, or there's a symlink in its path — give the real path"
-  for r in "${roots[@]}"; do
-    if [[ $src == "$r" || $src == "$r"/* ]]; then under=1; fi
-  done
-  (( under )) || die "--mount: '$src' isn't under MOUNT_ROOTS (${roots[*]})"
-  [[ -d $src && ! -L $src ]] || die "--mount: '$src' isn't a folder (only folders: no files, sockets, devices or FIFOs)"
-  if hit=$(deny_hit "$src"); then die "--mount: '$src' is, is under or contains $hit — never mounted"; fi
-  # no node may write into a folder above (or below) another node's mount
-  while IFS='|' read -r n ws vols mn; do
-    [[ -n $n && $n != "$node" ]] || continue
-    for e in ${mn//,/ }; do
-      osrc=${e%%:*} omode=${e##*:}
-      if path_nests "$src" "$osrc" && [[ $omode == rw || $mode == rw ]]; then
-        die "--mount: '$src' ($mode) nests with $n's host folder $osrc ($omode) — a folder that's mounted rw can't be inside or above another mount"
-      fi
-    done
-  done <<<"$4"
-}
-
-# Per kind, from 'node add': what was given (raw), whether it was cleared (--no-X)
-M_WS="" M_VOLS=() M_MNTS=() M_TMPS=()
-M_SET_WS=0 M_SET_VOLS=0 M_SET_MNTS=0 M_SET_TMPS=0     # 1 = given, 2 = cleared
-MOUNT_ARGS=() MOUNT_LABELS=() MOUNT_WS=""
-
-mount_kind() {   # mount_kind KIND -> its options: "--workspace --no-workspace", ...
-  case $1 in
-    WS)   echo "--workspace --no-workspace" ;;
-    VOLS) echo "--volume --no-volumes" ;;
-    MNTS) echo "--mount --no-mounts" ;;
-    TMPS) echo "--tmpfs --no-tmpfs" ;;
-  esac
-}
-mount_opt() {   # mount_opt KIND(WS|VOLS|MNTS|TMPS) given|clear — one option of that kind seen
-  local var=M_SET_$1 want=1 opts
-  [[ $2 == clear ]] && want=2
-  opts=$(mount_kind "$1")
-  if [[ ${!var} != 0 && ${!var} != "$want" ]]; then
-    die "${opts% *} and ${opts#* } can't be used together"
-  fi
-  [[ $1 != WS || $want != 1 || ${!var} == 0 ]] || die "--workspace: at most once"
-  printf -v "$var" %s "$want"
-}
-
-# mount_plan NAME EXISTS REPLACE — the node's resulting mounts (new, cleared, or kept from
-# the old container's labels), all checked here, before anything changes. Sets
-# MOUNT_ARGS (docker run), MOUNT_LABELS, MOUNT_WS; holds the volume lock if volumes are used.
-mount_plan() {
-  local name=$1 exists=$2 replace=$3 k
-  MOUNT_ARGS=() MOUNT_LABELS=() MOUNT_WS=""
-  for k in WS VOLS MNTS TMPS; do
-    k=M_SET_$k
-    [[ ${!k} != 2 || $replace == 1 ]] || { k=$(mount_kind "${k#M_SET_}"); die "${k#* } only with --replace"; }
-  done
-  [[ $M_SET_MNTS != 1 || $TRUST == host ]] || die "--mount (host folders) only from the host itself"
-
-  local ws=$M_WS vols=("${M_VOLS[@]}") mnts=("${M_MNTS[@]}") tmps=("${M_TMPS[@]}") old
-  if [[ $exists == 1 ]]; then   # --replace: what isn't given or cleared is kept
-    if [[ $M_SET_WS == 0 ]]; then ws=$(label "$name" khaos.workspace); fi
-    if [[ $M_SET_VOLS == 0 ]]; then old=$(label "$name" khaos.volumes); IFS=, read -ra vols <<<"$old"; fi
-    if [[ $M_SET_MNTS == 0 ]]; then old=$(label "$name" khaos.mounts);  IFS=, read -ra mnts <<<"$old"; fi
-    if [[ $M_SET_TMPS == 0 ]]; then old=$(label "$name" khaos.tmpfs);   IFS=, read -ra tmps <<<"$old"; fi
-  fi
-  [[ $M_SET_WS != 2 ]] || ws=""
-
-  local total=$(( ${#vols[@]} + ${#mnts[@]} + ${#tmps[@]} )) dsts=() e v dst mode src size bytes max nm
-  [[ -z $ws ]] || total=$(( total + 1 ))
-  (( total <= MOUNT_MAX )) || die "$total mounts — at most $MOUNT_MAX per node"
-  if [[ -n $ws || ${#vols[@]} != 0 ]]; then vol_lock; fi   # until docker run has returned
-  local lv=() lm=() lt=()
-
-  if [[ -n $ws ]]; then
-    vol_ok "$ws"
-    MOUNT_WS=$ws
-    MOUNT_ARGS+=(--mount "type=bind,src=$VOL_DIR/$ws/data,dst=$WS_DST,bind-propagation=rprivate")
-    MOUNT_LABELS+=(--label "khaos.workspace=$ws")
-  fi
-  for e in "${vols[@]}"; do
-    [[ $(colons "$e") =~ ^[12]$ ]] || die "--volume: '$e' — V:DST or V:DST:ro|rw"
-    IFS=: read -r v dst mode <<<"$e"; mode=${mode:-rw}
-    vol_ok "$v"; check_target --volume "$dst"; check_mode --volume "$mode"
-    [[ " ${dsts[*]} " != *" $dst "* ]] || die "--volume: target $dst is used twice"
-    dsts+=("$dst"); lv+=("$v:$dst:$mode")
-    MOUNT_ARGS+=(--mount "type=bind,src=$VOL_DIR/$v/data,dst=$dst$(ro_opt "$mode"),bind-propagation=rprivate")
-  done
-  if (( ${#tmps[@]} )); then max=$(size_bytes TMPFS_MAX "$TMPFS_MAX") || exit 1; fi
-  for e in "${tmps[@]}"; do
-    [[ $(colons "$e") =~ ^[01]$ ]] || die "--tmpfs: '$e' — DST or DST:SIZE"
-    IFS=: read -r dst size <<<"$e"; size=${size:-64m}
-    check_target --tmpfs "$dst"
-    bytes=$(size_bytes --tmpfs "$size") || exit 1
-    (( bytes <= max )) || die "--tmpfs: $size is more than TMPFS_MAX ($TMPFS_MAX)"
-    [[ " ${dsts[*]} " != *" $dst "* ]] || die "--tmpfs: target $dst is used twice"
-    dsts+=("$dst"); lt+=("$dst:$size")
-    MOUNT_ARGS+=(--mount "type=tmpfs,dst=$dst,tmpfs-size=$bytes,tmpfs-mode=1777")
-  done
-  if (( ${#mnts[@]} )); then nm=$(node_mounts); fi
-  for e in "${mnts[@]}"; do
-    [[ $(colons "$e") =~ ^[12]$ ]] || die "--mount: '$e' — SRC:DST or SRC:DST:ro|rw"
-    IFS=: read -r src dst mode <<<"$e"; mode=${mode:-ro}
-    check_src "$src"; check_target --mount "$dst"; check_mode --mount "$mode"
-    [[ " ${dsts[*]} " != *" $dst "* ]] || die "--mount: target $dst is used twice"
-    if [[ $M_SET_MNTS == 0 ]]; then   # kept from the old container: checked again, all of it
-      ( host_folder_ok "$name" "$src" "$mode" "$nm" ) \
-        || die "$name's host folder $src (kept on --replace) doesn't pass the checks any more — --replace with --no-mounts, or fix it on the host"
-    else
-      host_folder_ok "$name" "$src" "$mode" "$nm"
-    fi
-    dsts+=("$dst"); lm+=("$src:$dst:$mode")
-    MOUNT_ARGS+=(--mount "type=bind,src=$src,dst=$dst$(ro_opt "$mode"),bind-propagation=rprivate,bind-recursive=disabled")
-  done
-  if (( ${#lv[@]} )); then MOUNT_LABELS+=(--label "khaos.volumes=$(IFS=,; echo "${lv[*]}")"); fi
-  if (( ${#lm[@]} )); then MOUNT_LABELS+=(--label "khaos.mounts=$(IFS=,; echo "${lm[*]}")"); fi
-  if (( ${#lt[@]} )); then MOUNT_LABELS+=(--label "khaos.tmpfs=$(IFS=,; echo "${lt[*]}")"); fi
-  return 0
-}
-
 # ----------------------------------------------------------- credentials --
 # docs/specs/credentials.md. 'cred set|remove|list|push|clear' are khaos's (internal/cred,
-# in the node manager); node add still gives a new node its credentials here, and the
-# login container is still made here. A store per host, in the manager:
-# $CRED_DIR/<provider> ("VAR=value"), <provider>.meta (set=, by=, and its scope: tag=,
-# nodes= — which nodes get it), and what each node was given, $CRED_DIR/nodes/<node>
-# ("provider fingerprint" lines). A node gets a provider when it's stored, the node's
-# khaos.creds label wants it, and the node is in its scope.
-# Long-lived credentials only (tokens, API keys): nothing in a node refreshes them, so
-# copies on many nodes and hosts can't invalidate each other. A node gets them as
-# ~/.config/khaos/creds.env (export lines, sourced by login shells), written with
-# 'docker exec' as its login user from stdin: a secret is never in any argv or a
+# in the node manager, node add's too); here only the login container, and on the host
+# 'cred share'. A store per host, in the manager: $CRED_DIR/<provider> ("VAR=value"),
+# <provider>.meta, and what each node was given, $CRED_DIR/nodes/<node>.
+# Long-lived credentials only (tokens, API keys): a secret is never in any argv or a
 # container's environment.
 
 CRED_PROVIDERS=(claude copilot codex gemini github)
-# in the node, as its login user: the file from stdin, replaced in one step; or removed
-# shellcheck disable=SC2016 # expanded by the node's sh
-CRED_WRITE='set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); d=$h/.config/khaos
-mkdir -p "$d"; cat >"$d/.creds.env.new"; mv -f "$d/.creds.env.new" "$d/creds.env"'
-# Codex takes an API key only from its own login (~/.codex/auth.json), not from the
-# environment: 'codex login --with-api-key' (the key on stdin) when a node gets it,
-# 'codex logout' when it no longer does (only a login khaos made: the node's record says
-# so). Only where there is a codex. umask: 'docker exec' starts with 0000.
-CODEX_LOGIN='command -v codex >/dev/null 2>&1 || exit 0; umask 077; codex login --with-api-key >/dev/null 2>&1'
-CODEX_LOGOUT='command -v codex >/dev/null 2>&1 || exit 0; codex logout >/dev/null 2>&1 || true'
-# shellcheck disable=SC2016 # expanded by the node's sh
-CRED_CLEAR='h=$(getent passwd "$(id -u)" | cut -d: -f6); rm -f "$h/.config/khaos/creds.env"'
 
 valid_provider() {
   [[ " ${CRED_PROVIDERS[*]} " == *" ${1:-} "* && -n ${1:-} ]] \
     || die "unknown provider '${1:-}' — one of: ${CRED_PROVIDERS[*]}"
 }
-cred_stored() {   # is anything in the store?
-  local p
-  for p in "${CRED_PROVIDERS[@]}"; do [[ -f $CRED_DIR/$p ]] && return 0; done
-  return 1
-}
 fingerprint() { printf '%s' "$1" | sha256sum | cut -c1-12; }
-
-norm_creds() {   # norm_creds all|none|P[,P...] -> all, none, or the providers sorted
-  local p parts pl=()
-  case $1 in all|none) echo "$1"; return ;; esac
-  IFS=, read -ra parts <<<"$1,"
-  for p in "${parts[@]}"; do
-    [[ -n $p && " ${CRED_PROVIDERS[*]} " == *" $p "* ]] \
-      || die "--creds: all, none, or providers from: $(IFS=,; echo "${CRED_PROVIDERS[*]}") (got '$1')"
-    pl+=("$p")
-  done
-  mapfile -t pl < <(printf '%s\n' "${pl[@]}" | sort -u)
-  (IFS=,; echo "${pl[*]}")
-}
-cred_wants() {   # cred_wants LABEL PROVIDER — does a node with khaos.creds=LABEL get it?
-  case ${1:-all} in
-    all)  return 0 ;;
-    none) return 1 ;;
-    *)    [[ ,$1, == *,$2,* ]] ;;
-  esac
-}
-
-cred_lock() {
-  mkdir -p "$CRED_DIR/nodes"; chmod 700 "$CRED_DIR"
-  [[ ! -L $CRED_DIR && ! -L $CRED_DIR/nodes ]] || die "$CRED_DIR: a symlink — not using it"
-  exec 7>"$CRED_DIR/.lock"; flock 7
-}
-
-in_scope() {   # in_scope NAME TAGS TAG NODES — is the node (with TAGS) picked by TAG and NODES?
-  if [[ -n $3 && ,$2, != *,"$3",* ]]; then return 1; fi
-  [[ -n $4 ]] || return 0
-  local g gs; IFS=, read -ra gs <<<"$4"
-  # shellcheck disable=SC2053 # a glob, on purpose
-  for g in "${gs[@]}"; do [[ $1 == $g ]] && return 0; done
-  return 1
-}
-# scope_nodes P -> P's stored --nodes. A scope that can't be read (no P.meta, or a line
-# khaos doesn't write there, such as the old --applies-to's re=) matches no node — never
-# every node — until P is set again; as internal/grant reads it
-SCOPE_STALE='!unreadable'
-scope_nodes() {
-  local f=$CRED_DIR/$1.meta
-  if [[ ! -f $f || -L $f ]] || grep -qvE '^(set|by|tag|nodes)=' "$f"; then echo "$SCOPE_STALE"; else meta_get "$1" nodes; fi
-}
 # cred_read FILE — sets the caller's var and val from "VAR=value": the whole value ('IFS==
 # read' would drop a trailing '=')
 cred_read() {
   local line; IFS= read -r line <"$1" || true
   var=${line%%=*} val=${line#*=}
 }
-meta_get() { sed -n "s/^$2=//p" "$CRED_DIR/$1.meta" 2>/dev/null || true; }   # meta_get PROVIDER KEY
 
-# cred_push_node NAME — give a running khaos node the stored credentials it gets (its
-# khaos.creds label, each provider's scope); with none, its file is removed. Prints one
-# line; fails if the node is stopped or 'docker exec' fails. The caller holds the lock.
-had_codex() { awk '$1 == "codex" {f=1} END {exit !f}' "$CRED_DIR/nodes/$1" 2>/dev/null; }
-cred_push_node() {
-  local name=$1 user want tags p var val fp content="" got=() rec="" codex=""
-  if [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) != true ]]; then
-    echo "  $name: not running — skipped"; return 1
-  fi
-  user=$(label "$name" khaos.ssh-user); want=$(label "$name" khaos.creds); tags=$(label "$name" khaos.tags)
-  for p in "${CRED_PROVIDERS[@]}"; do
-    cred_wants "$want" "$p" && [[ -f $CRED_DIR/$p ]] || continue
-    in_scope "$name" "$tags" "$(meta_get "$p" tag)" "$(scope_nodes "$p")" || continue
-    cred_read "$CRED_DIR/$p"
-    content+="export $var='$val'"$'\n'
-    fp=$(fingerprint "$val"); got+=("$p"); rec+="$p $fp"$'\n'
-    [[ $p != codex ]] || codex=$val
-  done
-  if (( ${#got[@]} )); then
-    printf '# khaos: credentials, written by the node manager (cred push) — changes here are overwritten\n%s' "$content" \
-      | docker exec -i -u "$user" -w / "$name" sh -c "$CRED_WRITE" \
-      || { echo "  $name: failed to write ~/.config/khaos/creds.env"; return 1; }
-  else
-    docker exec -u "$user" -w / "$name" sh -c "$CRED_CLEAR" \
-      || { echo "  $name: failed to remove ~/.config/khaos/creds.env"; return 1; }
-  fi
-  if [[ -n $codex ]]; then
-    printf '%s\n' "$codex" | docker exec -i -u "$user" -w / "$name" sh -c "$CODEX_LOGIN" \
-      || { echo "  $name: 'codex login --with-api-key' failed"; return 1; }
-  elif had_codex "$name"; then
-    docker exec -u "$user" -w / "$name" sh -c "$CODEX_LOGOUT" || true
-  fi
-  if (( ${#got[@]} )); then
-    printf '%s' "$rec" >"$CRED_DIR/nodes/$name"
-    echo "  $name: ${got[*]}"
-  else
-    rm -f "$CRED_DIR/nodes/$name"
-    if [[ $want == none ]]; then echo "  $name: none (--creds none)"; else echo "  $name: none"; fi
-  fi
-}
 # The login container (cred login, host only): khaos-node's claude, nothing else — no
 # mounts, read-only, no capabilities, an unprivileged user, on khaos with the proxy like
 # a node. The manager creates it; the host's khaos-nodes.sh attaches your terminal
@@ -861,214 +519,11 @@ cmd_cred() {   # in the node manager, only the login container is still here
 }
 
 # ---------------------------------------------------------------- trust groups --
-# Members of a trust group may drive each other's hc terminals over SSH
-# (hc machine add / hc run --on). Each member has a key of its own, made in the node as
-# its login user (~/.ssh/khaos_trust_ed25519); only the public key leaves it, to
-# $NODES_DIR/<n>/trust-key.pub. Per member the manager renders $NODES_DIR/<n>/trust/,
-# mounted read-only at /etc/ssh/trust:
-#   <user>       the trust keys it accepts, each from="<that member's host's khaos /24>",
-#                restrict,command="herdr-core connect" — never the user's own authorized_keys
-#   known_hosts  the host keys of the members it reaches (pinned: no trust on first use)
-#   ssh_config   their Host entries, <name>.h<ID>, with the trust key
-#   peers        their names (khaos-hc-peers in the node adds them as hc machines)
-# Roles: a member reaches every other member; a lead reaches every member, and nobody
-# reaches a lead. khaos.trust-group=G[:lead] on the node is the only record of its
-# membership. Members on other hosts come from snapshots, $TRUST_DIR/<G>/h<ID>, that a
-# caller with access to both node managers made ('trust-group link', on the client).
-# No node may gain credentials through trust: a node must get every credential the
-# nodes it reaches get (members: the same ones; a lead: at least theirs) — refused
-# otherwise, here on every change, across hosts when linking.
-TRUST_DIR=$STATE_DIR/trust
-TRUST_MAX=64                               # members per group, linked ones included
-TRUST_KEY_RE='^ssh-ed25519 [A-Za-z0-9+/]{68}$'
-# in the node, as its login user: its trust key (made once; 'new': a new one), public half out
-# shellcheck disable=SC2016 # expanded by the node's sh
-TRUST_KEYGEN='set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); k=$h/.ssh/khaos_trust_ed25519
-mkdir -p "$h/.ssh"; if [ "${1:-}" = new ]; then rm -f "$k" "$k.pub"; fi
-[ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C khaos-trust -f "$k" </dev/null >/dev/null
-[ -f "$k.pub" ] || ssh-keygen -y -f "$k" >"$k.pub"
-cut -d" " -f1,2 "$k.pub"'
-
+# docs/specs/trust-groups.md: khaos's (internal/trust, in the node manager); the client
+# links groups across hosts (trust_link).
 valid_group() {
   [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]] \
     || die "invalid trust group '${1:-}' (1-32 lowercase letters, digits and '-')"
-}
-trust_label() {   # trust_label G[:lead] -> the label value, checked
-  local g=${1%%:*} r=member
-  [[ $1 != *:* ]] || r=${1#*:}
-  valid_group "$g"
-  case $r in
-    member) echo "$g" ;;
-    lead)   echo "$g:lead" ;;
-    *)      die "invalid trust group role in '$1' (--trust-group G or G:lead)" ;;
-  esac
-}
-trust_lock() {
-  mkdir -p "$TRUST_DIR"; chmod 700 "$TRUST_DIR"
-  [[ ! -L $TRUST_DIR ]] || die "$TRUST_DIR: a symlink — not using it"
-  exec 5>"$TRUST_DIR/.lock"; flock 5
-}
-
-# node_creds NAME TAGS CREDS -> "p:fp,..." — the stored credentials a node with these
-# labels gets (as cred_push_node gives them), or "-"
-node_creds() {
-  local p var val out=()
-  for p in "${CRED_PROVIDERS[@]}"; do
-    [[ -f $CRED_DIR/$p ]] && cred_wants "$3" "$p" || continue
-    in_scope "$1" "$2" "$(meta_get "$p" tag)" "$(scope_nodes "$p")" || continue
-    cred_read "$CRED_DIR/$p"
-    out+=("$p:$(fingerprint "$val")")
-  done
-  if (( ${#out[@]} )); then (IFS=,; echo "${out[*]}"); else echo -; fi
-}
-
-# A group's members, one per line: NAME|HOST|ROLE|USER|KEY|HOSTKEY|CREDS|ORIGIN
-# (KEY, HOSTKEY "type base64" or empty; ORIGIN local or linked)
-trust_local() {   # trust_local G [EXCEPT] — this host's members (running or stopped)
-  local n lv user tags creds key hk pub
-  while IFS='|' read -r n lv user tags creds; do
-    [[ -n $n && ${lv%%:*} == "$1" && $n != "${2:-}" ]] || continue
-    key=""; [[ ! -f $NODES_DIR/$n/trust-key.pub ]] || key=$(<"$NODES_DIR/$n/trust-key.pub")
-    [[ $key =~ $TRUST_KEY_RE ]] || key=""
-    pub=$NODES_DIR/$n/hostkeys/ssh_host_ed25519_key.pub hk=""
-    [[ ! -f $pub ]] || hk=$(cut -d' ' -f1,2 "$pub")
-    [[ $hk =~ $TRUST_KEY_RE ]] || hk=""
-    printf '%s|%s|%s|%s|%s|%s|%s|local\n' "$n" "$HOST_ID" "$([[ $lv == *:lead ]] && echo lead || echo member)" \
-      "$user" "$key" "$hk" "$(node_creds "$n" "$tags" "${creds:-all}")"
-  done < <(docker ps -a --filter label=khaos.node=khaos --filter label=khaos.trust-group \
-             --format '{{.Names}}|{{.Label "khaos.trust-group"}}|{{.Label "khaos.ssh-user"}}|{{.Label "khaos.tags"}}|{{.Label "khaos.creds"}}' \
-             | LC_ALL=C sort -t'|' -k1,1)
-}
-trust_linked() {   # trust_linked G [EXCEPT-HOST] — members on other hosts, from the snapshots
-  local f id n r u kt kb ht hb c LC_ALL=C   # the files in byte order, as Go reads them
-  for f in "$TRUST_DIR/$1"/h*; do
-    [[ -f $f ]] || continue
-    id=${f##*/h}; [[ $id =~ ^[0-9]+$ && $id != "${2:-}" ]] || continue
-    while read -r n r u kt kb ht hb c; do
-      [[ -n $n && $n != \#* ]] || continue
-      printf '%s|%s|%s|%s|%s|%s|%s|linked\n' "$n" "$id" "$r" "$u" "$kt $kb" "$ht $hb" "$c"
-    done <"$f"
-  done
-}
-trust_members() { trust_local "$1"; trust_linked "$1"; }
-# trust_creds_ok G MEMBERS — no member reaches one that gets credentials it doesn't;
-# says which on stderr
-trust_creds_ok() {
-  local g=$1 x y xn xh xr xc yn yh yr yc c bad=0 miss
-  while IFS='|' read -r xn xh xr _ _ _ xc _; do
-    [[ -n $xn ]] || continue
-    while IFS='|' read -r yn yh yr _ _ _ yc _; do
-      [[ -n $yn && $yr == member && "$xn.h$xh" != "$yn.h$yh" ]] || continue
-      miss=()
-      for c in ${yc//,/ }; do
-        [[ $c != - && ,$xc, != *,"$c",* ]] && miss+=("${c%%:*}")
-      done
-      (( ${#miss[@]} )) || continue
-      x="$xn.h$xh"; y="$yn.h$yh"; bad=1
-      printf '\e[1;31mxx\e[0m trust group %s: %s (%s) reaches %s, which gets credentials it does not: %s\n' \
-        "$g" "$x" "$xr" "$y" "${miss[*]}" >&2
-    done <<<"$2"
-  done <<<"$2"
-  (( ! bad )) || { printf '   members of a group must get the same credentials, a lead at least theirs\n' >&2; return 1; }
-}
-# trust_files NAME MEMBERS -> the node's rendered files, as "FILE<TAB>line" lines
-trust_files() {
-  local me=$1 n h r u k hk c o mr="" mu="" fq g
-  while IFS='|' read -r n h r u k hk c o; do
-    [[ $n == "$me" && $h == "$HOST_ID" ]] && { mr=$r; mu=$u; }
-  done <<<"$2"
-  [[ -n $mu ]] || return 0
-  g=$(label "$me" khaos.trust-group); g=${g%%:*}
-  local head="# khaos trust group $g — written by the node manager (trust-group apply); changes here are overwritten"
-  printf '%s\t%s\n' "$mu" "$head" known_hosts "$head" ssh_config "$head" peers "$head"
-  while IFS='|' read -r n h r u k hk c o; do
-    [[ -n $n && "$n.h$h" != "$me.h$HOST_ID" ]] || continue
-    # it accepts the trust keys of those who reach it: everyone, if it's a member
-    if [[ $mr == member && -n $k ]]; then
-      printf '%s\tfrom="%s.%s.0/24",restrict,command="herdr-core connect" %s khaos-trust:%s.h%s\n' \
-        "$mu" "$KHAOS_PREFIX" "$h" "$k" "$n" "$h"
-    fi
-    # it reaches the members (a lead too), never a lead
-    if [[ $r == member && -n $hk ]]; then
-      fq=$n.h$h.$DNS_DOMAIN
-      printf 'known_hosts\t%s %s\n' "$fq" "$hk"
-      printf 'ssh_config\t%s\n' "Host $n.h$h" "  HostName $fq" "  User $u" "  HostKeyAlias $fq" \
-        "  IdentityFile ~/.ssh/khaos_trust_ed25519" "  IdentitiesOnly yes" \
-        "  GlobalKnownHostsFile /etc/ssh/trust/known_hosts" "  UserKnownHostsFile /dev/null" \
-        "  StrictHostKeyChecking yes" "  BatchMode yes" "  ConnectTimeout 5"
-      printf 'peers\t%s.h%s\n' "$n" "$h"
-    fi
-  done <<<"$2"
-}
-# trust_render NAME MEMBERS — write the node's files where they differ (0644, replaced
-# in one step; nothing else in the folder)
-trust_render() {
-  local name=$1 dir=$NODES_DIR/$1/trust all f want tmp
-  all=$(trust_files "$name" "$2")
-  [[ -n $all ]] || return 0
-  mkdir -p "$dir"; chmod 755 "$NODES_DIR/$name" "$dir"
-  local files; files=$(cut -f1 <<<"$all" | awk '!seen[$0]++')
-  for f in $files; do
-    want=$(awk -F'\t' -v f="$f" '$1 == f {sub(/^[^\t]*\t/, ""); print}' <<<"$all")
-    if [[ -f $dir/$f && ! -L $dir/$f ]] && [[ $(<"$dir/$f") == "$want" ]]; then continue; fi
-    tmp=$(mktemp "$dir/.$f.XXXXXX"); printf '%s\n' "$want" >"$tmp"; chmod 644 "$tmp"; mv -f "$tmp" "$dir/$f"
-  done
-  # what isn't rendered: a renamed user's file, a temp file left behind (the lock is held)
-  for f in "$dir"/* "$dir"/.[!.]*; do
-    [[ -e $f || -L $f ]] || continue
-    grep -qxF "${f##*/}" <<<"$files" || rm -f -- "$f"
-  done
-}
-trust_apply() {   # trust_apply G — render every local member's files (the caller holds the lock)
-  local members n o
-  members=$(trust_members "$1")
-  while IFS='|' read -r n _ _ _ _ _ _ o; do
-    [[ -n $n && $o == local ]] || continue
-    trust_render "$n" "$members"
-  done <<<"$members"
-}
-trust_forget() {   # trust_forget NAME — a node that left its group (or is gone): no records, no files
-  rm -f -- "$NODES_DIR/$1/trust-key.pub"
-  rm -rf -- "${NODES_DIR:?}/$1/trust"
-}
-
-# trust_collect NAME [new] — the node's public trust key, made in it, into its record
-trust_collect() {
-  local name=$1 user out
-  user=$(label "$name" khaos.ssh-user)
-  out=$(docker exec -u "$user" -w / "$name" sh -c "$TRUST_KEYGEN" sh "${2:-}" 2>/dev/null) \
-    || { warn "$name: couldn't make or read its trust key — 'trust-group rekey $name' once it runs"; return 1; }
-  [[ $out =~ $TRUST_KEY_RE ]] || { warn "$name: its trust key isn't one ed25519 public key — not using it"; return 1; }
-  printf '%s\n' "$out" >"$NODES_DIR/$name/.trust-key.pub.new"; chmod 644 "$NODES_DIR/$name/.trust-key.pub.new"
-  mv -f "$NODES_DIR/$name/.trust-key.pub.new" "$NODES_DIR/$name/trust-key.pub"
-}
-
-# trust_image_check IMAGE — can it be a member? Its sshd must read /etc/ssh/trust/%u
-# and its ssh the trust Host entries (built FROM khaos-node, docs/adr/0001); hc is needed
-# for anything to use them
-trust_image_check() {
-  local out
-  # shellcheck disable=SC2016 # expanded by the image's sh
-  out=$(docker run --rm --network none --user 0 --entrypoint /bin/sh "$1" -c \
-    'k=$(mktemp -u); ssh-keygen -q -t ed25519 -N "" -f "$k" >/dev/null 2>&1 || exit 0
-     /usr/sbin/sshd -T -h "$k" 2>/dev/null | grep -i "^authorizedkeysfile "
-     grep -qx "Include /etc/ssh/trust/ssh_config" /etc/ssh/ssh_config.d/khaos-trust.conf 2>/dev/null && echo ssh-include
-     command -v herdr-core >/dev/null && echo hc' 2>/dev/null || true)
-  grep -qiE '^authorizedkeysfile .* /etc/ssh/trust/%u( |$)' <<<"$out" && grep -qx ssh-include <<<"$out" \
-    || die "image '$1' can't be in a trust group: its sshd doesn't read /etc/ssh/trust/%u, or its ssh doesn't include /etc/ssh/trust/ssh_config — rebuild it (FROM khaos-node)"
-  grep -qx hc <<<"$out" || warn "image '$1' has no hc (herdr-core): the trust group's keys only work with hc"
-}
-
-# trust_join_check NAME LABEL TAGS CREDS — may NAME (with these labels) be in the group?
-# Before 'node add' changes anything; the caller holds the lock
-trust_join_check() {
-  local g=${2%%:*} role=member others total
-  [[ $2 != *:lead ]] || role=lead
-  others=$(trust_members "$g" | grep -v "^$1|$HOST_ID|" || true)
-  total=$(( $(grep -c . <<<"$others" || true) + 1 ))
-  (( total <= TRUST_MAX )) || die "trust group $g would have $total members — at most $TRUST_MAX"
-  trust_creds_ok "$g" "$(grep '|local$' <<<"$others" || true)"$'\n'"$1|$HOST_ID|$role||||$(node_creds "$1" "$3" "$4")|local" \
-    || die "$1 can't be in trust group $g with these credentials (--creds, --tag, or the scopes in 'cred list')"
 }
 
 cmd_trust() {   # list, apply, rekey, export and import are khaos's (internal/trust)
@@ -1076,165 +531,6 @@ cmd_trust() {   # list, apply, rekey, export and import are khaos's (internal/tr
 }
 
 # ------------------------------------------------------------------ commands --
-cmd_add() {   # khaos nodes only: the controller is 'controller start', the manager 'manager start'
-  local name=${1:-}; valid_name "$name"; shift
-  local user=admin sudo=1 ip="" aliases="" proxy=$NODE_PROXY run_as="" image=$NODE_IMAGE
-  local replace=0 from="" envs=() app=() data=$NODES_DIR/$name/data
-  local tags="" tag_args=() set_tags=0   # 1 = --tag given, 2 = --no-tags
-  local creds=""                         # --creds: kept on --replace unless given
-  local trust="" set_trust=0             # --trust-group: 1 = given, 2 = --no-trust-group
-  while (( $# )); do
-    case $1 in
-      --key)        add_keys_from "${2:?--key needs a value}"; shift 2 ;;
-      --key-file)   [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
-      --github)     fetch_github_keys "${2:?}"; shift 2 ;;
-      --from)       from=${2:?}; shift 2 ;;
-      --user)       user=${2:?}; shift 2 ;;
-      --no-sudo)    sudo=0; shift ;;
-      --ip)         ip=${2:?}; shift 2 ;;
-      --alias)      aliases=${2:?}; shift 2 ;;
-      --proxy)      proxy=${2:?}; shift 2 ;;
-      --env)        envs+=(-e "${2:?}"); shift 2 ;;
-      --run-as)     run_as=${2:?}; shift 2 ;;
-      --image)      image=${2:?}; shift 2 ;;
-      --replace)    replace=1; shift ;;
-      --tag)        [[ $set_tags != 2 ]] || die "--tag and --no-tags can't be used together"
-                    set_tags=1; tag_args+=("${2?--tag needs NAME[,NAME...]}"); shift 2 ;;
-      --no-tags)    [[ $set_tags != 1 ]] || die "--tag and --no-tags can't be used together"
-                    set_tags=2; shift ;;
-      --creds)     creds=$(norm_creds "${2?--creds needs all, none or PROVIDER[,PROVIDER...]}") || exit 1
-                    shift 2 ;;
-      --trust-group) [[ $set_trust != 2 ]] || die "--trust-group and --no-trust-group can't be used together"
-                    [[ $set_trust != 1 ]] || die "--trust-group: once (a node is in at most one trust group)"
-                    trust=$(trust_label "${2?--trust-group needs G or G:lead}") || exit 1
-                    set_trust=1; shift 2 ;;
-      --no-trust-group) [[ $set_trust != 1 ]] || die "--trust-group and --no-trust-group can't be used together"
-                    set_trust=2; shift ;;
-      --workspace)  mount_opt WS given;   M_WS=${2:?--workspace needs a volume}; shift 2 ;;
-      --volume)     mount_opt VOLS given; M_VOLS+=("${2:?--volume needs V:DST[:ro|rw]}"); shift 2 ;;
-      --mount)      mount_opt MNTS given; M_MNTS+=("${2:?--mount needs SRC:DST[:ro|rw]}"); shift 2 ;;
-      --tmpfs)      mount_opt TMPS given; M_TMPS+=("${2:?--tmpfs needs DST[:SIZE]}"); shift 2 ;;
-      --no-workspace) mount_opt WS clear; shift ;;
-      --no-volumes) mount_opt VOLS clear; shift ;;
-      --no-mounts)  mount_opt MNTS clear; shift ;;
-      --no-tmpfs)   mount_opt TMPS clear; shift ;;
-      --)           shift; app=("$@"); break ;;
-      *)            die "unknown option '$1' (see '$0 help')" ;;
-    esac
-  done
-  [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name '$user'"
-  [[ $set_tags != 2 || $replace == 1 ]] || die "--no-tags only with --replace"
-  [[ $set_trust != 2 || $replace == 1 ]] || die "--no-trust-group only with --replace"
-  tags=$(norm_tags "${tag_args[@]}") || exit 1
-
-  [[ $name != "$MGR" ]] || die "'$MGR' is reserved for the node manager — use '$0 manager start'"
-  [[ $name != "$CTRL" ]] || die "'$CTRL' is this host's controller — use '$0 controller start'"
-  local a
-  for a in ${aliases//,/ }; do
-    valid_name "$a"
-    [[ $a != "$CTRL" && $a != "$MGR" ]] || die "--alias: '$a' is reserved"
-  done
-  if [[ $image == "$CONTROLLER_IMAGE" || $image == "$NODE_MGR_IMAGE" ]]; then
-    die "$image is for the controller or the node manager only — never run it on khaos"
-  fi
-
-  if [[ -n $ip ]]; then
-    local re="^${KHAOS_PREFIX//./\\.}\\.${HOST_ID}\\.([0-9]+)$"
-    [[ $ip =~ $re ]] && (( BASH_REMATCH[1] >= 3 && BASH_REMATCH[1] <= 127 )) \
-      || die "--ip must be $KHAOS_PREFIX.$HOST_ID.3 - $KHAOS_PREFIX.$HOST_ID.127 on this host's khaos network"
-  fi
-
-  docker network inspect "$KHAOS_NET" >/dev/null 2>&1 || die "network '$KHAOS_NET' missing — run 'khaos-setup.sh up' first"
-  # never khaos nodes without the controller
-  docker container inspect "$CTRL" >/dev/null 2>&1 \
-    || die "this host has no controller yet — create it first, on the host: khaos-nodes.sh controller start --key-file <admin key.pub>"
-  docker image inspect "$image" >/dev/null 2>&1 \
-    || die "image '$image' not found — build it: docker build -t $image images/khaos-node/"
-
-  local exists=0
-  if docker container inspect "$name" >/dev/null 2>&1; then
-    [[ $replace == 1 ]] || die "container '$name' exists — use --replace to recreate it"
-    is_node "$name" || die "'$name' exists but wasn't created by this script; not touching it"
-    local oldrole; oldrole=$(label "$name" khaos.node)
-    [[ $oldrole == khaos ]] || die "'$name' is a $oldrole node, not a khaos node"
-    exists=1
-  fi
-  # volumes, tmpfs, host folders: all checked before the old container goes
-  mount_plan "$name" "$exists" "$replace"
-  # tags: kept on --replace unless given or cleared
-  if [[ $exists == 1 && $set_tags == 0 ]]; then tags=$(label "$name" khaos.tags); fi
-  if [[ -z $creds ]]; then
-    creds=all
-    if [[ $exists == 1 ]]; then creds=$(label "$name" khaos.creds); creds=${creds:-all}; fi
-  fi
-  # trust group: kept on --replace unless given or cleared; checked
-  # (image, size, credentials) before the old container goes
-  local old_trust=""
-  [[ $exists == 0 ]] || old_trust=$(label "$name" khaos.trust-group)
-  [[ $set_trust != 0 || $exists == 0 ]] || trust=$old_trust
-  if [[ -n $trust || -n $old_trust ]]; then trust_lock; fi
-  if [[ -n $trust ]]; then
-    trust_image_check "$image"
-    trust_join_check "$name" "$trust" "$tags" "$creds"
-  fi
-  [[ -z $MOUNT_WS ]] || ws_guard "$data" die
-  if [[ $exists == 1 ]]; then
-    [[ -d $data ]] || copy_home "$name" "$data"
-    log "removing existing $name"
-    docker rm -f "$name" >/dev/null
-  fi
-
-  prepare_keys "$name" "$user" "$from"
-  # home and /workspace live on the host, so they survive --replace and image updates;
-  # root-only there (the files inside belong to the node's user, usually UID 1000)
-  mkdir -p "$data/home" "$data/workspace"; chmod 700 "$data"
-  RUN_ARGS=(-d --name "$name" --hostname "$name" --restart unless-stopped
-            --network "$KHAOS_NET" --dns "$KHAOS_PREFIX.$HOST_ID.2"
-            --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN"
-            --label khaos.node=khaos --label "khaos.ssh-user=$user"
-            -e "SSH_USER=$user" -e "SSH_SUDO=$sudo"
-            -v "$NODES_DIR/$name/hostkeys:/etc/ssh/keys"
-            -v "$NODES_DIR/$name/authorized_keys:/etc/ssh/authorized_keys:ro"
-            -v "$data/home:/home/$user" -v "$data/workspace:/workspace")
-  [[ -n $ip ]]      && RUN_ARGS+=(--ip "$ip")
-  [[ -n $aliases ]] && RUN_ARGS+=(--label "khaos.dns=$aliases")
-  [[ -n $tags ]]    && RUN_ARGS+=(--label "khaos.tags=$tags")
-  RUN_ARGS+=(--label "khaos.creds=$creds")
-  if [[ -n $trust ]]; then
-    mkdir -p "$NODES_DIR/$name/trust"; chmod 755 "$NODES_DIR/$name" "$NODES_DIR/$name/trust"
-    RUN_ARGS+=(--label "khaos.trust-group=$trust" -v "$NODES_DIR/$name/trust:/etc/ssh/trust:ro")
-  else
-    trust_forget "$name"   # left its group (or never was in one): nothing of it stays
-  fi
-  [[ -n $run_as ]]  && RUN_ARGS+=(-e "RUN_AS=$run_as")
-  [[ -n $proxy ]]   && proxy_env "$proxy"
-  RUN_ARGS+=("${envs[@]}")
-  # after the node's own /workspace (Docker mounts parents first): the workspace volume
-  # over /workspace/data, then /mounts/*. The old node is gone now, so its mount point
-  # can't change any more: check it once more.
-  [[ -z $MOUNT_WS ]] || ws_guard "$data" move
-  RUN_ARGS+=("${MOUNT_LABELS[@]}" "${MOUNT_ARGS[@]}")
-
-  log "starting khaos node $name"
-  start_node "$name" "$image" "${app[@]}"
-  # its trust key (made in it), then every member's files, here; the old group's too
-  if [[ -n $trust ]]; then
-    echo; log "trust group ${trust%%:*}$([[ $trust == *:lead ]] && echo ' (as its lead)'):"
-    trust_collect "$name" || true
-    trust_apply "${trust%%:*}"
-    trust_members "${trust%%:*}" | awk -F'|' -v me="$name|$HOST_ID|" 'index($0, me) != 1 {printf "  %s.h%s (%s)\n", $1, $2, $3}'
-  fi
-  if [[ -n $old_trust && ${old_trust%%:*} != "${trust%%:*}" ]]; then
-    trust_apply "${old_trust%%:*}"; log "$name left trust group ${old_trust%%:*}"
-  fi
-  # the stored credentials it asks for, or none any more
-  cred_lock
-  if cred_stored || [[ -f $CRED_DIR/nodes/$name ]]; then
-    echo; log "credentials:"
-    cred_push_node "$name" || warn "$name: credentials not updated — 'cred push --nodes $name'"
-  fi
-}
-
 # ---------------------------------------------------------------- controller --
 # Exactly one per host: ctl at <CTRL_PREFIX>.<ID>.3. The host's
 # khaos-nodes.sh reads CONTROLLER_* from khaos.conf and passes every setting explicitly,
@@ -1515,7 +811,7 @@ valid_jump() {   # [user@]host[:port] — it ends up in ~/.ssh/config, so nothin
     || die "jump host must be [user@]host[:port], got '$1'"
 }
 
-cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-config)
+cmd_info() {   # info NAME [--machine] — ctl or the node manager (khaos's 'node info' shows khaos nodes)
   local name=${1:-} machine=0; valid_name "$name"
   [[ ${2:-} == --machine ]] && machine=1
   docker container inspect "$name" >/dev/null 2>&1 || die "no container named $name"
@@ -1526,7 +822,7 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   case $role in
     controller) net=$CTRL_NET  zone=h$HOST_ID ;;       # ctl.h<ID>
     manager)    net=$CTRL_NET  zone=ctl.h$HOST_ID ;;
-    *)          net=$KHAOS_NET zone=h$HOST_ID ;;
+    *)          die "$name: a $role node — the node manager's khaos shows it: node info $name" ;;
   esac
   ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$net\"}}{{.IPAddress}}{{end}}" "$name")
   [[ $role != controller ]] || ip=$(ctl_ip "$HOST_ID")   # fixed, also while it's stopped
@@ -1541,18 +837,12 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
   local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
 
-  local ws vols mnts tmps tags creds trust
-  IFS='|' read -r ws vols mnts tmps tags creds trust < <(docker inspect -f \
-    '{{index .Config.Labels "khaos.workspace"}}|{{index .Config.Labels "khaos.volumes"}}|{{index .Config.Labels "khaos.mounts"}}|{{index .Config.Labels "khaos.tmpfs"}}|{{index .Config.Labels "khaos.tags"}}|{{index .Config.Labels "khaos.creds"}}|{{index .Config.Labels "khaos.trust-group"}}' "$name")
-  [[ $role != khaos || -n $creds ]] || creds=all
-
   # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
   local hostname=$fqdn; [[ $role != controller ]] || hostname=$ip
-  if [[ $machine == 1 ]]; then
+  if [[ $machine == 1 ]]; then   # as khaos's: no mounts, tags, credentials or group here
     printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
       "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status" \
-      "workspace=$ws" "volumes=$vols" "mounts=$mnts" "tmpfs=$tmps" "tags=$tags" "creds=$creds" \
-      "trust_group=$trust"
+      "workspace=" "volumes=" "mounts=" "tmpfs=" "tags=" "creds=" "trust_group="
     return
   fi
 
@@ -1560,26 +850,6 @@ cmd_info() {   # info NAME [--machine]   (--machine: key=value lines, for --ssh-
   echo "ip:        ${ip:-?}"
   echo "dns:       $fqdn$names"
   echo "login:     $user  ($(key_count "$keyfile") key(s) in $keyfile)"
-  if [[ $role == khaos && -d $NODES_DIR/$name/data ]]; then
-    echo "data:      $NODES_DIR/$name/data  (home and /workspace, kept on --replace)"
-  fi
-  [[ -z $tags ]] || echo "tags:      ${tags//,/, }"
-  [[ -z $creds ]] || echo "creds:     ${creds//,/, }  (credentials it gets: 'cred list')"
-  if [[ -n $trust ]]; then
-    local peers; peers=$(trust_members "${trust%%:*}" 2>/dev/null \
-      | awk -F'|' -v me="$name|$HOST_ID|" 'index($0, me) != 1 {printf "%s%s.h%s%s", s, $1, $2, ($3 == "lead" ? " (lead)" : ""); s=", "}')
-    echo "trust:     ${trust%%:*}, as $([[ $trust == *:lead ]] && echo its lead || echo a member) — with ${peers:-no others yet}  ('trust-group list')"
-  fi
-  [[ -z $ws ]] || echo "workspace: $ws  ($WS_DST, rw)"
-  local e w=0 a b c
-  for e in ${vols//,/ } ${mnts//,/ } ${tmps//,/ }; do
-    IFS=: read -r a b c <<<"$e"
-    [[ $b == /* ]] || b=$a          # tmpfs: DST:SIZE
-    (( ${#b} <= w )) || w=${#b}
-  done
-  for e in ${vols//,/ }; do IFS=: read -r a b c <<<"$e"; printf 'mount:     %-*s  volume %s, %s\n' "$w" "$b" "$a" "$c"; done
-  for e in ${mnts//,/ }; do IFS=: read -r a b c <<<"$e"; printf 'mount:     %-*s  host %s, %s\n' "$w" "$b" "$a" "$c"; done
-  for e in ${tmps//,/ }; do IFS=: read -r a b <<<"$e"; printf 'mount:     %-*s  tmpfs %s\n' "$w" "$a" "$b"; done
   if [[ $(label "$name" khaos.tailscale) == 1 ]]; then
     local ts_ip ts_state
     ts_state=$(docker exec "$name" sh -c 'tailscale status --json 2>/dev/null | jq -r .BackendState' 2>/dev/null || true)
@@ -1816,10 +1086,10 @@ manager_status() {   # on the host
 }
 
 peer_gateways() {   # "ID 100.x" per WireGuard peer: its gateway's tailnet address (its endpoint)
-  local s id key ep
+  local s id ep
   { for s in "${WG_PEERS[@]}"; do echo "$s"; done
     if [[ -f $STATE_DIR/peers ]]; then grep -v '^#' "$STATE_DIR/peers" || true; fi
-  } | while IFS='|' read -r id key ep _; do
+  } | while IFS='|' read -r id _ ep _; do
     [[ -n $id ]] && echo "$id ${ep%:*}"
   done | sort -un
 }
@@ -2781,9 +2051,8 @@ if [[ -z ${NODEMGR:-} ]]; then
 fi
 
 case "$cmd" in
-  add)    need_root; need_docker; cmd_add "$@" ;;
-  info)   need_root; need_docker; cmd_info "$@" ;;   # node add and controller start show it
-  remove|keys|list|status) die "node $cmd: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
+  info)   need_root; need_docker; cmd_info "$@" ;;   # controller start shows it
+  add|remove|keys|list|status) die "node $cmd: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
   manager) need_root; need_docker; cmd_manager "$@" ;;
   controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy)   need_root; need_docker; cmd_proxy "$@" ;;

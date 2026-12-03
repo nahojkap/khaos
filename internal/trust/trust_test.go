@@ -156,8 +156,8 @@ func what(err error) string {
 	return err.Error()
 }
 
-// The files, byte for byte as khaos-nodes.sh's trust_files writes them: a member accepts
-// every member and the lead, and reaches the members; a lead accepts nobody.
+// The files, byte for byte as the spec has them: a member accepts every member and the
+// lead, and reaches the members; a lead accepts nobody.
 func TestFiles(t *testing.T) {
 	f := setup(t, ctr("ua", "dev"), ctr("ub", "dev"), ctr("ul", "dev:lead"), ctr("un", ""))
 	f.snapshot(t, "dev", "2", c2line("-")+"\n")

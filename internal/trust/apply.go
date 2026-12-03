@@ -20,7 +20,7 @@ import (
 
 // keygen runs in the node as its login user: it makes the node's trust key once ($1
 // "new": a new one) and prints the public half. Constant: nothing of the caller's is in
-// it. khaos-nodes.sh's TRUST_KEYGEN is the same, until node add is ported.
+// it.
 const keygen = `set -e; umask 077; h=$(getent passwd "$(id -u)" | cut -d: -f6); k=$h/.ssh/khaos_trust_ed25519
 mkdir -p "$h/.ssh"; if [ "${1:-}" = new ]; then rm -f "$k" "$k.pub"; fi
 [ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C khaos-trust -f "$k" </dev/null >/dev/null
