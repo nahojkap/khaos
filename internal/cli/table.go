@@ -8,8 +8,9 @@ import (
 	"github.com/nahojkap/khaos/internal/gate"
 )
 
-// Option is one option of a command. The same option has the same Value and Summary in
-// every command that has it.
+// Option is one option of a command. The same option has the same Value in every command
+// that has it, and the same Summary where it means the same (--tag on node add tags the
+// node; on cred, it picks nodes).
 type Option struct {
 	Name    string // "--tag", "-H"
 	Value   string // "T"; empty for a flag
@@ -39,6 +40,7 @@ type Command struct {
 // Input is a parsed command line.
 type Input struct {
 	Args    []string
+	Tail    []string            // the arguments after "--" (the end of Args); nil without one
 	Options map[string]string   // by name; a flag's value is ""
 	All     map[string][]string // the values of the Many options, by name
 	Global  Globals
@@ -68,6 +70,45 @@ var globalOptions = []Option{
 func Table() []*Command {
 	return []*Command{
 		{Path: "node", Summary: "khaos nodes: add, remove, keys, info, list, status"},
+		{
+			Path: "node add", Args: "NAME [-- CMD...]", MinArgs: 1, MaxArgs: maxCmd, Manager: runNodeAdd,
+			Summary: "Create a khaos node (or with --replace, recreate it); CMD is its app.",
+			Options: []Option{
+				{"--key", "KEY", "a public key (one or more lines)"},
+				{"--key-file", "FILE", "public keys from FILE"},
+				{"--github", "USER", "USER's public keys on GitHub"},
+				{"--from", "PATTERNS", "only from these addresses (authorized_keys from=)"},
+				{"--user", "NAME", "its login user (default admin)"},
+				{"--no-sudo", "", "no passwordless sudo for it"},
+				{"--ip", "IP", "its address on khaos, .3 to .127 (default: Docker's)"},
+				{"--alias", "NAMES", "more DNS names, comma-separated"},
+				{"--proxy", "URL", "its HTTP(S) proxy (default NODE_PROXY)"},
+				{"--env", "NAME=VALUE", "an environment variable"},
+				{"--run-as", "USER", "the user CMD runs as (default root)"},
+				{"--image", "IMAGE", "its image (default NODE_IMAGE)"},
+				{"--replace", "", "recreate it: its host key, home, keys stay"},
+				{"--tag", "T", "its tags, comma-separated; kept on --replace"},
+				{"--no-tags", "", "with --replace: no tags"},
+				{"--creds", "LIST", "the credentials it gets: all, none, or providers"},
+				{"--trust-group", "G", "in trust group G (G:lead: as its lead)"},
+				{"--no-trust-group", "", "with --replace: in no trust group"},
+				{"--workspace", "V", "volume V at /workspace/data"},
+				{"--no-workspace", "", "with --replace: no workspace volume"},
+				{"--volume", "V:DST[:MODE]", "volume V at DST, /mounts/NAME (rw or ro)"},
+				{"--no-volumes", "", "with --replace: no volumes"},
+				{"--mount", "SRC:DST[:MODE]", "host folder SRC at DST (from the host only)"},
+				{"--no-mounts", "", "with --replace: no host folders"},
+				{"--tmpfs", "DST[:SIZE]", "scratch space in RAM at DST (default 64m)"},
+				{"--no-tmpfs", "", "with --replace: no tmpfs"},
+			},
+			Many: []string{"--key", "--key-file", "--github", "--tag", "--env", "--volume", "--mount", "--tmpfs"},
+			Examples: []string{
+				"khaos node add web1 --key-file ~/.ssh/id_ed25519.pub",
+				"khaos node add web1 --replace --workspace shared",
+				"khaos node add api --tag dev --creds claude -- my-app",
+			},
+			Topic: "node",
+		},
 		{
 			Path: "node list", Manager: runNodeList,
 			Summary:  "Every node khaos made on the host: role, address, user, mounts, tags, state.",

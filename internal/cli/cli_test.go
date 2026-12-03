@@ -184,6 +184,9 @@ func TestHelp(t *testing.T) {
 	}
 }
 
+// ownSummary are the options that mean something else in some commands.
+var ownSummary = map[string]bool{"--tag": true}
+
 // The rules every entry of the table keeps.
 func TestTable(t *testing.T) {
 	described := map[string]Option{}
@@ -206,7 +209,7 @@ func TestTable(t *testing.T) {
 			}
 		}
 		for _, o := range c.Options {
-			if d, ok := described[o.Name]; o.Summary == "" || ok && d != o {
+			if d, ok := described[o.Name]; o.Summary == "" || ok && d.Value != o.Value || ok && d.Summary != o.Summary && !ownSummary[o.Name] {
 				t.Errorf("%s %s: no description, or not the same as elsewhere", c.Path, o.Name)
 			}
 			described[o.Name] = o

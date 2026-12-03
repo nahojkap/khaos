@@ -177,7 +177,7 @@ func TestVolumeOutsideTheManager(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 	a := &App{Table: Table()}
-	for _, args := range [][]string{{"node", "add", "x"}, {"proxy", "start"}, {"proxy", "stop"}, {"proxy", "logs", "5"}, {"cred", "login-create", "claude"}, {"cred", "login-done"}, {}, {"volumes"}} {
+	for _, args := range [][]string{{"proxy", "start"}, {"proxy", "stop"}, {"proxy", "logs", "5"}, {"cred", "login-create", "claude"}, {"cred", "login-done"}, {}, {"volumes"}} {
 		if a.Ported(args) != nil {
 			t.Errorf("%q: ported", args)
 		}
