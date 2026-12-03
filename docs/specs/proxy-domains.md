@@ -25,7 +25,13 @@ start|stop|logs` until they're ported.
 | `proxy state` | node manager; the only thing a sync key may run | the merged state |
 | `proxy sync` | node manager (`-H` works) | reads every peer's state now, merges, applies |
 | `khaos sync` | the node manager's main process | `proxy sync` every `SYNC_INTERVAL` seconds, quietly |
-| `proxy start\|stop\|logs` | host (`logs` also remote) | still `khaos-nodes.sh` |
+| `proxy start [--ip IP] [--mode allowlist\|open] [--image IMAGE] [--update-nodes]` | host only | writes the effective list and (re)starts the proxy with it, under the lock; the old proxy goes only once the lists are read; `--update-nodes`: khaos nodes without a proxy get `/etc/profile.d/khaos-proxy.sh` |
+| `proxy stop` | host only | removes the proxy (only a container labelled `khaos.node=proxy`) |
+| `proxy logs [N]` | node manager (`-H` works) | the last N lines (default 50), control characters escaped |
+
+On the host, `khaos-nodes.sh proxy start` first puts the proxy's lines into
+`khaos.conf` (`KHAOS_TO_EDGE`, `CTRL_TO_EDGE`, `NODE_PROXY`) and applies the firewall;
+then it goes to the node manager like the rest.
 
 `proxy domains` without a subcommand is a usage error (it listed before).
 
@@ -40,9 +46,6 @@ In `$STATE_DIR/proxy/` (0755; the proxy has it read-only at `/etc/squid/allow`),
 | `local-domains` | one entry per line |
 | `allowed-domains` | the effective list, sorted bytewise |
 | `.lock` | `flock(2)`: every change and every sync |
-
-`khaos-nodes.sh`'s `proxy start` writes `allowed-domains` too, until it's ported: the
-same bytes (`tests/proxy.sh` step 8).
 
 ## 4. Rules
 
@@ -82,7 +85,10 @@ same bytes (`tests/proxy.sh` step 8).
 5. Remote from ctl: list, add, remove, state, sync; never start or stop.
 6. A sync key reads the state, and nothing else.
 7. Sync: no peers; an unreachable peer, its warning, and since when.
-8. The proxy stopped: the list still changes; `proxy start` writes the same list.
+8. The proxy stopped: the list still changes; `proxy start` writes the effective list
+   and the proxy has it; its container (label, restart policy, address, the read-only
+   mount); `--mode` and a missing image refused; a foreign container named like the
+   proxy is left alone by start and stop; `proxy logs N`, remotely too.
 
 Not tested in one container: reading another host's state over the tunnel (the merge
 and the checks are unit-tested).
