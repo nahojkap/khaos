@@ -767,3 +767,135 @@ func TestOthers(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func gnode(name, group string, lead bool, wants string, tags ...string) *grant.Node {
+	n := &grant.Node{Group: group, Lead: lead, Running: true}
+	n.Name, _ = model.ParseNodeName(name)
+	n.User, _ = model.ParseUserName("admin")
+	n.Wants, _ = model.ParseWants(wants)
+	n.Tags, _ = model.ParseTags(tags)
+	return n
+}
+
+// CheckJoin: what the joining node would get, against this host's members (not the
+// linked ones: their host checks on import); and the group's size.
+func TestCheckJoin(t *testing.T) {
+	f := setup(t, ctr("ua", "dev"), ctr("ub", "dev"))
+	f.store(t, "claude", "sk-ant-oat01-SECRET", model.Scope{})
+	f.snapshot(t, "dev", "2", c2line("github:0123456789ab")+"\n")
+	ctx := context.Background()
+	if err := f.t.CheckJoin(ctx, gnode("un", "dev", false, "all")); err != nil {
+		t.Errorf("same credentials: %v", err)
+	}
+	// with none, ua and ub would reach it with claude, and it them without: refused
+	err := f.t.CheckJoin(ctx, gnode("un", "dev", false, "none"))
+	var e *errs.Error
+	if !errors.As(err, &e) || e.What != "un can't be in trust group dev with these credentials (--creds, --tag, or the scopes in 'cred list')" ||
+		!strings.Contains(e.Why, "un.h1 (member) reaches ua.h1, which gets credentials it does not: claude") || e.Fix[0] != sameCreds {
+		t.Errorf("%+v", err)
+	}
+	if strings.Contains(err.Error(), "SECRET") {
+		t.Error("a value in the error")
+	}
+	// a lead with fewer than the members: refused; with more: fine (nobody reaches it)
+	if err := f.t.CheckJoin(ctx, gnode("ul", "dev", true, "none")); err == nil {
+		t.Error("a lead with fewer credentials")
+	}
+	f2 := setup(t, ctr("ua", "dev", model.LabelCreds, "none"))
+	f2.store(t, "claude", "sk-ant-oat01-SECRET", model.Scope{})
+	if err := f2.t.CheckJoin(ctx, gnode("ul", "dev", true, "all")); err != nil {
+		t.Errorf("a lead with more: %v", err)
+	}
+	if err := f2.t.CheckJoin(ctx, gnode("un", "dev", false, "all")); err == nil {
+		t.Error("a member with more")
+	}
+	// replacing a member: itself isn't another member
+	if err := f2.t.CheckJoin(ctx, gnode("ua", "dev", false, "none")); err != nil {
+		t.Errorf("replacing ua: %v", err)
+	}
+	// the size: TrustMax with it
+	var lines []string
+	for i := range model.TrustMax - 2 {
+		lines = append(lines, fmt.Sprintf("n%d member admin %s %s -", i, key("x"), key("X")))
+	}
+	f.snapshot(t, "dev", "2", strings.Join(lines, "\n")+"\n")
+	if err := f.t.CheckJoin(ctx, gnode("ua", "dev", false, "all")); err != nil {
+		t.Errorf("TrustMax: %v", err)
+	}
+	if err := f.t.CheckJoin(ctx, gnode("un", "dev", false, "all")); what(err) != fmt.Sprintf("trust group dev would have %d members — at most %d", model.TrustMax+1, model.TrustMax) {
+		t.Errorf("TrustMax+1: %v", err)
+	}
+}
+
+func TestJoined(t *testing.T) {
+	f := setup(t, ctr("ua", "dev"), ctr("ul", "dev:lead"))
+	f.snapshot(t, "dev", "2", c2line("-")+"\n")
+	ctx := context.Background()
+	// un just started: no trust key yet; it's made in it
+	f.engine.All = append(f.engine.All, ctr("un", "dev"))
+	f.node(t, "un", "", key("N"))
+	f.keygen["un"] = key("n") + "\n"
+	if err := f.t.Joined(ctx, model.NodeName{}); err == nil {
+		t.Error("no such node")
+	}
+	un, _ := model.ParseNodeName("un")
+	if err := f.t.Joined(ctx, un); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.state, "nodes", "un", "trust-key.pub")); string(b) != key("n")+"\n" {
+		t.Errorf("its key: %q", b)
+	}
+	if c := f.engine.Calls[len(f.engine.Calls)-1]; c.Container != "un" || c.User != "admin" || c.Argv[4] != "" {
+		t.Errorf("keygen: %+v", c)
+	}
+	if got := f.read(t, "ua", "admin"); !strings.Contains(got, key("n")+" khaos-trust:un.h1") {
+		t.Errorf("ua doesn't accept un:\n%s", got)
+	}
+	if got := f.read(t, "un", "peers"); !strings.Contains(got, "ua.h1\n") {
+		t.Errorf("un's peers:\n%s", got)
+	}
+	if l := f.ui.Texts(uitest.Log); !slices.Equal(l, []string{"trust group dev:"}) {
+		t.Errorf("%q", l)
+	}
+	if p := strings.Join(f.ui.Texts(uitest.Print), ""); p != "  ua.h1 (member)\n  ul.h1 (lead)\n  c2.h2 (member)\n" {
+		t.Errorf("%q", p)
+	}
+	// a lead, whose key can't be made: said, and the files are still written
+	f.ui = &uitest.Recorder{}
+	f.t.UI = f.ui
+	ul, _ := model.ParseNodeName("ul")
+	f.node(t, "ul", "", key("L"))
+	if err := f.t.Joined(ctx, ul); err != nil {
+		t.Fatal(err)
+	}
+	if l := f.ui.Texts(uitest.Log); !slices.Equal(l, []string{"trust group dev (as its lead):"}) {
+		t.Errorf("%q", l)
+	}
+	if w := f.ui.Texts(uitest.Warn); len(w) != 1 || !strings.Contains(w[0], "ul: couldn't make or read its trust key") || !strings.Contains(w[0], "'trust-group rekey ul' once it runs") {
+		t.Errorf("%q", w)
+	}
+	// not in a group
+	f.engine.All = append(f.engine.All, ctr("uz", ""))
+	uz, _ := model.ParseNodeName("uz")
+	if err := f.t.Joined(ctx, uz); err == nil {
+		t.Error("uz isn't in a group")
+	}
+}
+
+func TestRewrite(t *testing.T) {
+	f := setup(t, ctr("ua", "dev"), ctr("ub", "dev"))
+	ctx := context.Background()
+	if err := f.t.Rewrite(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.read(t, "ua", "peers"), "ub.h1") {
+		t.Error("ua doesn't reach ub")
+	}
+	f.engine.All[1].Labels[model.LabelTrustGroup] = "ops" // ub moved to ops
+	if err := f.t.Rewrite(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.read(t, "ua", "peers"), "ub.h1") {
+		t.Error("ua still reaches ub")
+	}
+}
