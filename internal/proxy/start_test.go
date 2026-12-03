@@ -147,10 +147,18 @@ func TestStartRefused(t *testing.T) {
 		{"the mode", StartSpec{Mode: "closed"}, nil, "--mode must be allowlist or open"},
 		{"no network", StartSpec{}, func(f *fixture) { f.engine.Networks = nil }, "network 'khaos-edge' missing"},
 		{"no image", StartSpec{Image: "none:1"}, nil, "image 'none:1' not found"},
-		{"not the proxy", StartSpec{}, func(f *fixture) { f.engine.All[0].Labels = map[string]string{model.LabelNode: model.KindKhaos} },
-			"a container named edge-proxy exists and isn't the proxy; not touching it"},
-		{"not ours", StartSpec{}, func(f *fixture) { f.engine.All[0].Labels = nil },
-			"a container named edge-proxy exists and isn't the proxy; not touching it"},
+		{
+			"not the proxy",
+			StartSpec{},
+			func(f *fixture) { f.engine.All[0].Labels = map[string]string{model.LabelNode: model.KindKhaos} },
+			"a container named edge-proxy exists and isn't the proxy; not touching it",
+		},
+		{
+			"not ours",
+			StartSpec{},
+			func(f *fixture) { f.engine.All[0].Labels = nil },
+			"a container named edge-proxy exists and isn't the proxy; not touching it",
+		},
 	} {
 		f := starting(t)
 		f.put(t, "allowed-domains", "stale.com\n")
@@ -166,8 +174,20 @@ func TestStartRefused(t *testing.T) {
 		}
 	}
 
-	// Docker fails to start it: an error, the list written
+	// lists that can't be read: the running proxy stays
 	f := starting(t)
+	if err := os.MkdirAll(filepath.Join(f.state, "proxy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", filepath.Join(f.state, "proxy", "local-domains")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.p.Start(ctx, StartSpec{}); what(err) != "can't use "+filepath.Join(f.state, "proxy") || f.engine.Removed != nil || f.engine.Ran != nil {
+		t.Errorf("%v %+v", err, f.engine.Removed)
+	}
+
+	// Docker fails to start it: an error, the list written
+	f = starting(t)
 	f.engine.OnRun = func(docker.Spec) error { return errors.New("port taken") }
 	if err := f.p.Start(ctx, StartSpec{}); what(err) != "can't start the proxy" || !strings.Contains(err.Error(), "port taken") {
 		t.Errorf("%v", err)

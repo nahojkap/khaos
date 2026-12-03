@@ -80,8 +80,11 @@ func TestLoginProxyWarnings(t *testing.T) {
 		want    string
 	}{
 		{nil, false, "the edge proxy isn't running on this host — the login can't reach claude.ai"},
-		{[]string{"claude.ai", "api.anthropic.com"}, true,
-			"the proxy doesn't allow claude.ai api.anthropic.com — the login needs them: proxy domains add claude.ai api.anthropic.com"},
+		{
+			[]string{"claude.ai", "api.anthropic.com"},
+			true,
+			"the proxy doesn't allow claude.ai api.anthropic.com — the login needs them: proxy domains add claude.ai api.anthropic.com",
+		},
 	} {
 		f := setup(t)
 		l, _ := login(c.missing, c.up)
@@ -110,8 +113,12 @@ func TestLoginRefused(t *testing.T) {
 		{"the image", "claude", nil, func(l *Login) {
 			l.Image = func(context.Context, string) (string, error) { return "", &errs.Error{What: "reserved"} }
 		}, "reserved"},
-		{"not ours", "claude", []docker.Container{notLogin}, nil,
-			"a container named khaos-cred-login exists that isn't the login container; not touching it"},
+		{
+			"not ours", "claude",
+			[]docker.Container{notLogin},
+			nil,
+			"a container named khaos-cred-login exists that isn't the login container; not touching it",
+		},
 		{"the proxy can't be read", "claude", nil, func(l *Login) {
 			l.Lets = func(context.Context, []string) ([]string, bool, error) { return nil, true, errors.New("unreadable") }
 		}, "unreadable"},
@@ -128,7 +135,6 @@ func TestLoginRefused(t *testing.T) {
 			t.Errorf("%s: something done", c.name)
 		}
 	}
-
 }
 
 func TestLoginDone(t *testing.T) {

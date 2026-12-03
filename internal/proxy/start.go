@@ -70,35 +70,10 @@ func (p *Proxy) Start(ctx context.Context, s StartSpec) error {
 	} else if err != nil {
 		return docker.Explain("can't look at image "+image, err)
 	}
-	if err := p.removeOld(ctx); err != nil {
-		return err
-	}
-
-	lock, err := p.lock()
+	eff, err := p.launch(ctx, ip, mode, image)
 	if err != nil {
 		return err
 	}
-	defer lock.Release()
-	l, err := p.read()
-	if err != nil {
-		return err
-	}
-	eff := l.effective()
-	if err := store.Write(p.path(listFile), []byte(lines(eff)), 0o644); err != nil {
-		return p.unusable(err)
-	}
-	p.UI.Logf("starting proxy at %s:%s (mode: %s)", ip, port, mode)
-	err = p.Docker.Run(ctx, docker.Spec{
-		Name: p.Container, Hostname: p.Container, Image: image, Restart: "unless-stopped",
-		Network: st.EdgeNet, IP: ip,
-		Labels: map[string]string{model.LabelNode: model.KindProxy},
-		Env:    []string{"PROXY_MODE=" + mode, "PROXY_CLIENTS=" + st.KhaosPrefix + ".0.0/16 " + p.CtrlPrefix + ".0.0/16"},
-		Mounts: []docker.Mount{{Source: p.dir(), Target: "/etc/squid/allow", ReadOnly: true}},
-	})
-	if err != nil {
-		return docker.Explain("can't start the proxy", err)
-	}
-	lock.Release()
 
 	if !allows("tcp", ip, port, st.KhaosToEdge) {
 		p.UI.Warnf("khaos can't reach the proxy yet: add \"tcp:%s:%s\" to KHAOS_TO_EDGE in the host's khaos.conf, then 'khaos-setup.sh apply'", ip, port)
@@ -112,6 +87,40 @@ func (p *Proxy) Start(ctx context.Context, s StartSpec) error {
 		return p.updateNodes(ctx, url)
 	}
 	return nil
+}
+
+// launch replaces the proxy: under the lists' lock, so a change meanwhile waits and then
+// reaches the new one; once the lists have been read, so a proxy whose files can't be
+// read stays as it is. The list it started with.
+func (p *Proxy) launch(ctx context.Context, ip, mode, image string) (eff []string, err error) {
+	l, err := p.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, l.Release()) }()
+	ls, err := p.read()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.removeOld(ctx); err != nil {
+		return nil, err
+	}
+	eff = ls.effective()
+	if err := store.Write(p.path(listFile), []byte(lines(eff)), 0o644); err != nil {
+		return nil, p.unusable(err)
+	}
+	p.UI.Logf("starting proxy at %s:%s (mode: %s)", ip, port, mode)
+	err = p.Docker.Run(ctx, docker.Spec{
+		Name: p.Container, Hostname: p.Container, Image: image, Restart: "unless-stopped",
+		Network: p.Settings.EdgeNet, IP: ip,
+		Labels: map[string]string{model.LabelNode: model.KindProxy},
+		Env:    []string{"PROXY_MODE=" + mode, "PROXY_CLIENTS=" + p.Settings.KhaosPrefix + ".0.0/16 " + p.CtrlPrefix + ".0.0/16"},
+		Mounts: []docker.Mount{{Source: p.dir(), Target: "/etc/squid/allow", ReadOnly: true}},
+	})
+	if err != nil {
+		return nil, docker.Explain("can't start the proxy", err)
+	}
+	return eff, nil
 }
 
 func cmpOr(a, b string) string {
