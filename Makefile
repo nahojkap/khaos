@@ -304,10 +304,10 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	[ "$$(docker exec old stat -c %U /home/admin/oldfile)" = admin ]
 	docker exec old grep -qx o /home/admin/oldfile && docker exec old test -f /home/admin/.bashrc
 	@echo "--- node remove keeps home and /workspace; --purge deletes them"
-	out=$$($(SUDO) ./khaos-nodes.sh node remove old); rc=$$?; \
+	out=$$($(SUDO) ./khaos-nodes.sh node remove old 2>&1); rc=$$?; \
 	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'kept .*/nodes/old/data'
 	sudo test -f $(STATE)/nodes/old/data/home/oldfile
-	out=$$($(SUDO) ./khaos-nodes.sh node remove old --purge 2>/dev/null); rc=$$?; \
+	out=$$($(SUDO) ./khaos-nodes.sh node remove old --purge 2>&1); rc=$$?; \
 	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'home and /workspace'
 	! sudo test -e $(STATE)/nodes/old
 	@echo "--- refused: the controller's name, through the node manager (DENIED in its log)"
