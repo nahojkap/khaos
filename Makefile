@@ -117,8 +117,8 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
 	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
 	    || { echo "$$i: $$v"; exit 1; }; done
-	out=$$(docker exec nodemgr khaos cred login-done 2>&1); echo "$$out" | grep -q "cred login: only on the host itself" && \
-	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh cred login-done 2>&1)" ]
+	out=$$(docker exec nodemgr khaos node info nodemgr --machine 2>&1); echo "$$out" | grep -qx "short=nodemgr.ctl.h1" && \
+	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node info nodemgr --machine 2>&1)" ]
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'

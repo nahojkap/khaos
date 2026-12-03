@@ -239,7 +239,7 @@ refused "cred: --value more than once" raw cred set gemini --value "$GEMINI" --v
 refused "cred: set, remove, list, push or clear" raw cred share gemini --to 2
 refused "cred set: missing provider" raw cred set --value "$GEMINI"
 refused "cred list takes no arguments" raw cred list x
-refused "the rest is khaos's" mgr_fn 'cmd_cred set gemini'   # the script has only the login container
+refused "cred set: not in khaos-nodes.sh" mgr_script cred set gemini   # the script has no cred at all
 refused "'cred login' runs on the host itself" ckn cred login claude
 
 step "15. node remove --purge drops the node's record"
@@ -255,7 +255,7 @@ refused "--to: host ids" kn cred login claude --to 2,x
 refused "unknown option '--value'" kn cred login claude --value "$CLAUDE"
 refused "cred: set, remove, list, push or clear" raw cred login-create claude
 refused "cred: set, remove, list, push or clear" raw cred login-done
-refused "cred login: only on the host itself" mgr_fn 'cmd_cred login-create claude'
+refused "cred login-create: not in khaos-nodes.sh" mgr_script cred login-create claude
 refused "'cred share' runs on the host itself" ckn cred share claude --to 2
 refused "cred share: --to ID" kn cred share claude
 refused "--to: 1 is this host" kn cred share claude --to 1
@@ -266,8 +266,10 @@ kn cred login-create claude >/dev/null
 eq "$(docker inspect -f '{{.Config.User}}|{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{.Config.Tty}}|{{.Config.OpenStdin}}|{{index .Config.Labels "khaos.node"}}|{{.HostConfig.Privileged}}' khaos-cred-login)" \
   '1000:1000|["/usr/local/bin/claude"]|["setup-token"]|true|["ALL"]|["no-new-privileges"]|true|true|login|false' "its settings"
 eq "$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}|{{json .HostConfig.Binds}}|{{range .Mounts}}{{.Type}}:{{.Destination}} {{end}}' khaos-cred-login)" \
-  'khaos |null|volume:/etc/ssh/keys ' "network and mounts (only the image's own anonymous volume)"
+  'khaos |null|tmpfs:/tmp volume:/etc/ssh/keys ' "network and mounts (a tmpfs, and the image's own anonymous volume)"
 docker inspect -f '{{json .Config.Env}}' khaos-cred-login | matches -F '"HTTPS_PROXY=http://10.20.0.10:3128"' || fail "no proxy"
+eq "$(docker inspect -f '{{.Config.WorkingDir}}|{{.HostConfig.PidsLimit}}|{{(index .HostConfig.Mounts 0).TmpfsOptions.SizeBytes}}|{{.State.Status}}' khaos-cred-login)" \
+   '/tmp|256|67108864|created' "its working folder, its limits, not started"
 kn cred login-done
 gone khaos-cred-login
 docker run -d --name khaos-cred-login alpine:3 sleep 60 >/dev/null

@@ -42,6 +42,8 @@ mgr_fn() {
   docker exec -e CONF=/opt/khaos/khaos.conf -e NODEMGR=1 nodemgr bash -c \
     'set -euo pipefail; eval "$(sed "/^# -* main --\$/,\$d" /opt/khaos/khaos-nodes.sh)"; '"$1" _ "${@:2}"
 }
+# mgr_script ARGS... — khaos-nodes.sh itself in the node manager, as the gate falls back to it
+mgr_script() { docker exec nodemgr /opt/khaos/khaos-nodes.sh "$@"; }
 conf_with() {   # conf_with LINE — a copy of the dev conf in /tmp, with LINE added (path on stdout)
   local t; t=$(mktemp /tmp/khaos-conf.XXXXXX)
   { cat "$CONF"; echo "$1"; } >"$t"

@@ -98,7 +98,7 @@ for bad in nope 'exa mple.com' 'a-.com' 'a..com' '.com' 'ex/ample.com'; do
   refused "not a domain: '$bad'" kn proxy domains add ok.example.net "$bad"
 done
 refused "--global" kn proxy domains add --global x.com
-refused "proxy: domains list, domains add, domains remove, state, sync" kn proxy domains
+refused "proxy: domains list, domains add, domains remove, start, stop, logs, state, sync" kn proxy domains
 eq "$(sums)" "$s" "the lists"
 
 step "5. remote, from ctl: list, add, remove, state, sync; never start or stop"
@@ -141,7 +141,7 @@ put_back "$STATE/peers" "$saved_peers"; saved_peers=""
 sudo rm -f "$STATE/sync/.down-7"
 if (( made_key )); then sudo rm -f "$STATE/sync_key" "$STATE/sync_key.pub"; made_key=0; fi
 
-step "8. the proxy stopped: lists still change; 'proxy start' (still the script's) writes the same list"
+step "8. the proxy stopped: lists still change; 'proxy start' writes the effective list; refusals; logs"
 before=$(files)
 kn proxy stop >/dev/null 2>&1
 kn proxy domains add stopped.example.net 2>&1 | matches -F "proxy not running on this host — the list is used when it starts" \
@@ -149,10 +149,24 @@ kn proxy domains add stopped.example.net 2>&1 | matches -F "proxy not running on
 listed | matches -x '# host 1 proxy: \? mode, not running' -E || { listed; fail "list: not running"; }
 kn proxy domains add --local zz.example.org >/dev/null 2>&1
 go=$(files)
-kn proxy start >/dev/null 2>&1
-eq "$(files)" "$go" "the script's list and khaos's"
+sudo sh -c "echo stale.example >'$P/allowed-domains'"
+refused "--mode must be allowlist or open (got 'x')" kn proxy start --mode x
+refused "image 'khaos-none:x' not found" kn proxy start --image khaos-none:x
+docker run -d --name edge-proxy alpine:3 sleep 300 >/dev/null
+refused "a container named edge-proxy exists and isn't the proxy; not touching it" kn proxy start
+refused "edge-proxy isn't the proxy; not touching it" kn proxy stop
+eq "$(docker inspect -f '{{.State.Running}}' edge-proxy)" true "the other container"
+docker rm -f edge-proxy >/dev/null
+eq "$(files)" stale.example "the list after refusals"
+kn proxy start 2>&1 | matches -F "starting proxy at 10.20.0.10:3128 (mode: allowlist)" || fail "start: message"
+eq "$(files)" "$go" "the effective list, written by start"
 eq "$(docker exec edge-proxy cat /etc/squid/allow/allowed-domains)" "$go" "what the proxy has after start"
+eq "$(lbl edge-proxy khaos.node)|$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}|{{(index .NetworkSettings.Networks "khaos-edge").IPAddress}}|{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}:{{.Propagation}} {{end}}' edge-proxy)" \
+   "proxy|unless-stopped|10.20.0.10|$P:/etc/squid/allow:false:rprivate " "the proxy's container"
 [[ $go != "$before" ]] || fail "nothing changed"
-kn proxy logs 5 >/dev/null || fail "proxy logs (the script's)"
+for _ in $(seq 1 20); do [[ -n $(kn proxy logs 2>/dev/null) ]] && break; sleep 0.5; done
+eq "$(kn proxy logs 2)" "$(docker logs --tail 2 edge-proxy 2>&1)" "proxy logs 2"
+eq "$(ckn proxy logs 1)" "$(docker logs --tail 1 edge-proxy 2>&1)" "proxy logs, remotely"
+refused "the number of lines, N, is 0-99999 (got 'x')" kn proxy logs x
 
 echo "proxy: all checks passed"
