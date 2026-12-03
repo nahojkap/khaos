@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,5 +138,39 @@ func TestLockExcludesFlock(t *testing.T) {
 	}
 	if err := exec.Command("flock", "-n", p, "true").Run(); err != nil {
 		t.Error("a released lock is still held:", err)
+	}
+}
+
+func TestPrivateDir(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "d")
+	for range 2 { // made, then kept
+		if err := PrivateDir(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrivateDir(p); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Lstat(p); err != nil || st.Mode() != fs.ModeDir|0o700 {
+		t.Errorf("%v %v", st.Mode(), err)
+	}
+	link, file := filepath.Join(dir, "link"), filepath.Join(dir, "file")
+	if err := os.Symlink(p, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{link, file, filepath.Join(dir, "missing", "d")} {
+		if err := PrivateDir(bad); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+	if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0o700 {
+		t.Errorf("the link's target changed: %v %v", st.Mode(), err)
 	}
 }

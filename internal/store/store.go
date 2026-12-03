@@ -116,3 +116,22 @@ func Acquire(path string) (*Lock, error) {
 
 // Release gives the lock up.
 func (l *Lock) Release() error { return l.f.Close() }
+
+// PrivateDir makes path a folder only its owner may use (0700) if it's missing; its
+// parent must exist. A symlink, or anything but a folder, is refused: what's in it would
+// then be somewhere else.
+func PrivateDir(path string) error {
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	st, err := os.Lstat(path)
+	switch {
+	case err != nil:
+		return err
+	case st.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("%s is a symlink", path)
+	case !st.IsDir():
+		return fmt.Errorf("%s isn't a folder", path)
+	}
+	return unix.Chmod(path, 0o700)
+}
