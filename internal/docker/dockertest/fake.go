@@ -16,6 +16,7 @@ import (
 type Call struct {
 	Container string
 	User      string
+	Dir       string
 	Argv      []string
 	Env       []string
 	Stdin     string
@@ -71,7 +72,7 @@ func (f *Engine) Exec(ctx context.Context, name string, e docker.Exec) (int, err
 	if _, err := f.Container(ctx, name); err != nil {
 		return 0, err
 	}
-	call := Call{Container: name, User: e.User, Argv: e.Argv, Env: e.Env}
+	call := Call{Container: name, User: e.User, Dir: e.Dir, Argv: e.Argv, Env: e.Env}
 	if e.Stdin != nil {
 		in, err := io.ReadAll(e.Stdin)
 		if err != nil {
