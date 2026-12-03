@@ -72,7 +72,7 @@ func (e *engine) Container(ctx context.Context, name string) (Container, error) 
 
 func (e *engine) Exec(ctx context.Context, name string, x Exec) (int, error) {
 	created, err := e.c.ExecCreate(ctx, name, client.ExecCreateOptions{
-		User: x.User, Cmd: x.Argv, Env: x.Env,
+		User: x.User, WorkingDir: x.Dir, Cmd: x.Argv, Env: x.Env,
 		AttachStdin: x.Stdin != nil, AttachStdout: true, AttachStderr: true,
 	})
 	if err != nil {

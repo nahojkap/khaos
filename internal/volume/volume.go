@@ -2,14 +2,11 @@ package volume
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/errs"
@@ -34,9 +31,10 @@ const lockName = ".lock"
 // path is a volume's folder; data is what gets mounted.
 func (v *Volumes) path(name model.VolumeName) string { return filepath.Join(v.Dir, name.String()) }
 
-// lock makes Dir if it's missing, then takes the lock.
+// lock makes Dir if it's missing (root-only, never a symlink), then takes the lock.
 func (v *Volumes) lock() (*store.Lock, error) {
-	if err := v.prepare(); err != nil {
+	// $STATE_DIR, its parent, is the host's, mounted into the node manager: never made here
+	if err := store.PrivateDir(v.Dir); err != nil {
 		return nil, &errs.Error{
 			What:  "can't use " + v.Dir,
 			Why:   util.Printable(err.Error()),
@@ -49,19 +47,6 @@ func (v *Volumes) lock() (*store.Lock, error) {
 		return nil, &errs.Error{What: "can't lock " + v.Dir, Why: util.Printable(err.Error()), Cause: err}
 	}
 	return l, nil
-}
-
-// prepare makes Dir a root-only folder if it's missing. Its parent, $STATE_DIR, is the
-// host's, mounted into the node manager: never made here. Dir mustn't be a symlink:
-// everything in it would then be somewhere else.
-func (v *Volumes) prepare() error {
-	if err := os.Mkdir(v.Dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	if err := isDir(v.Dir); err != nil {
-		return err
-	}
-	return unix.Chmod(v.Dir, 0o700)
 }
 
 // isDir: a real folder, not a symlink to one.

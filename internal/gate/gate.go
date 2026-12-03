@@ -57,6 +57,7 @@ type Request struct {
 	Trust    string                  // TrustHost or TrustRemote
 	Client   string                  // the caller, as the audit log has it
 	StateDir string                  // the host's $STATE_DIR, from khaos.conf
+	HostID   string                  // its HOST_ID, as khaos.conf has it: unchecked, maybe ""
 	Secrets  map[string]model.Secret // by the variable the script would get: EnvCredValue, …
 }
 
@@ -65,7 +66,7 @@ func (g *Gate) Run(ctx context.Context) error {
 	g.Umask(0o022) // docker exec (the host's calls) starts with 0000: no world-writable files
 	env := environ(g.Env)
 	c := identify(env, store.Read)
-	stateDir, err := stateDir(g.Conf)
+	cf, stateDir, err := loadConf(g.Conf)
 	if err != nil {
 		return err
 	}
@@ -93,7 +94,9 @@ func (g *Gate) Run(ctx context.Context) error {
 	}
 	if g.Ported != nil {
 		if h := g.Ported(d.Args); h != nil {
-			return h(ctx, d.request(c, stateDir))
+			r := d.request(c, stateDir)
+			r.HostID, _ = cf.Scalar("HOST_ID")
+			return h(ctx, r)
 		}
 	}
 	err = g.Exec(g.Script, append([]string{g.Script}, d.Args...), d.environ(g.Env, c))
@@ -116,15 +119,16 @@ func refuse(a *auditor, msg string, args []string) error {
 	return &errs.Error{What: msg, Exit: errs.ExitUsage}
 }
 
-func stateDir(path string) (string, error) {
+// loadConf is the host's khaos.conf, and the $STATE_DIR it names.
+func loadConf(path string) (*conf.Conf, string, error) {
 	c, err := conf.Load(path)
 	if err == nil {
 		var dir string
 		if dir, err = c.StateDir(); err == nil {
-			return dir, nil
+			return c, dir, nil
 		}
 	}
-	return "", &errs.Error{
+	return nil, "", &errs.Error{
 		What:  "the node manager can't read the host's khaos.conf",
 		Why:   util.Printable(err.Error()),
 		Fix:   []string{"keep khaos.conf to plain NAME=VALUE and NAME=( … ) lines, then on its host: khaos-nodes.sh manager start"},

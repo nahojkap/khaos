@@ -10,6 +10,8 @@ const (
 	LabelTmpfs      = "khaos.tmpfs"
 	LabelWorkspace  = "khaos.workspace"
 	LabelSSHUser    = "khaos.ssh-user"
+	LabelTags       = "khaos.tags"  // comma-separated, sorted
+	LabelCreds      = "khaos.creds" // #nosec G101 -- a label's name; which credentials it takes: all, none, or providers
 )
 
 // The values of LabelNode.

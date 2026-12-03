@@ -119,4 +119,8 @@ func TestRealEngine(t *testing.T) {
 	if n, err := e.Exec(ctx, name, docker.Exec{Argv: []string{"false"}}); err != nil || n != 1 {
 		t.Errorf("false: %d %v", n, err)
 	}
+	out.Reset()
+	if n, err := e.Exec(ctx, name, docker.Exec{Dir: "/tmp", Argv: []string{"pwd"}, Stdout: &out}); err != nil || n != 0 || out.String() != "/tmp\n" {
+		t.Errorf("pwd in /tmp: %d %v %q", n, err, out.String())
+	}
 }

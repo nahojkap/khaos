@@ -279,7 +279,7 @@ func TestConf(t *testing.T) {
 	if err := os.Remove(w.g.Conf); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := stateDir(w.g.Conf); err != nil || d != "/etc/khaos" {
+	if _, d, err := loadConf(w.g.Conf); err != nil || d != "/etc/khaos" {
 		t.Errorf("%q %v", d, err)
 	}
 }
@@ -430,7 +430,7 @@ func TestPorted(t *testing.T) {
 	}
 	want := &Request{
 		Args: []string{"volume", "create", "v", "--mode", "750"}, Trust: TrustRemote,
-		Client: "10.21.2.3 " + testFP, StateDir: w.state,
+		Client: "10.21.2.3 " + testFP, StateDir: w.state, HostID: "1",
 	}
 	if !reflect.DeepEqual(got, want) || logged != 1 || w.execs != nil {
 		t.Errorf("request %+v (want %+v), %d log lines when it ran, execs %q", got, want, logged, w.execs)

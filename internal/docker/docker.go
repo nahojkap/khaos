@@ -25,6 +25,7 @@ type Container struct {
 // Exec is a command to run in a container.
 type Exec struct {
 	User   string
+	Dir    string // the working directory; "" the image's
 	Argv   []string
 	Env    []string
 	Stdin  io.Reader // nil: none

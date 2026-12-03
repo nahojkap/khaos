@@ -7,8 +7,8 @@ Tests: `tests/creds.sh`
 
 - **Provider:** `claude`, `copilot`, `codex`, `gemini`, `github`.
 - **Store:** `$STATE_DIR/creds/` on a host, written only by its node manager.
-- **Scope:** which nodes a stored provider is meant for: a tag and/or a regular
-  expression, kept with it.
+- **Scope:** which nodes a stored provider is meant for: a tag and/or node names or
+  globs, kept with it.
 - **Selection:** `--tag T` / `--nodes LIST` on `cred push|clear`: the nodes acted
   on now.
 
@@ -36,6 +36,10 @@ Tests: `tests/creds.sh`
 | `cred clear [--tag T] [--nodes LIST]` | host, `-H` | delete the file from the picked nodes |
 | `cred login claude [--to IDS] [--tag T] [--nodes LIST]` | host only | login container, paste, `cred set claude`; then the `--to` hosts |
 | `cred share P --to IDS [--tag T] [--nodes LIST]` | host only | this host's value as `cred set P` on the `--to` hosts |
+
+`set`, `remove`, `list`, `push` and `clear` run in the node manager as `khaos`
+(`internal/cred`, `internal/grant`); `login`, `share` and the prompt are still
+`khaos-nodes.sh`'s on the host, and so is the login container in the node manager.
 
 - `--tag` and `--nodes` at most once each; both given: both must match.
 - `--nodes`: comma-separated node names or globs, each `^[a-z0-9*?-]{1,63}$` (`*` any
@@ -65,8 +69,11 @@ Tests: `tests/creds.sh`
 - `creds/P`: `VAR=value\n`, 0600; written to `.P.new`, then renamed.
 - `creds/P.meta`: lines `set=<date -Is>`, `by=<caller>` (`host:<user> -`, or the SSH
   caller's `IP SHA256:…` — `KHAOS_CLIENT`, set by the gate), `tag=`, `nodes=`.
-- A `P.meta` with a non-empty `re=` (the earlier `--applies-to`) matches no node
-  — never every node — and `cred list` says so, until P is set again.
+- A scope that can't be read — no `P.meta`, a key there other than `set`, `by`, `tag`
+  and `nodes` (such as the old `--applies-to`'s `re=`), a key twice, or a bad tag or
+  glob — matches no node, never every node, and `cred list` says so, until P is set
+  again. A `P` that isn't one `VAR=value` line valid for P is given to no node either.
+- A value is the whole rest of its line, a trailing `=` too.
 - `creds/nodes/<node>`: `P <fingerprint>` lines, what the node was last given;
   deleted on `node remove --purge` and when the node gets nothing.
 - Fingerprint: the first 12 hex digits of the value's sha256. No command prints a value.
@@ -86,7 +93,8 @@ P's scope. For a running node:
    `none (--creds none)`.
 
 A stopped node: `  <node>: not running — skipped`, and the command exits non-zero (the
-store change, if any, stays). `cred clear` also runs `codex logout` where the record
+store change, if any, stays) and names the nodes that aren't up to date. A node whose
+labels can't be read is skipped the same way (when every node is picked). `cred clear` also runs `codex logout` where the record
 had codex.
 
 ## 6. The node manager's gate (`khaos gate`)
@@ -97,8 +105,8 @@ had codex.
   `--value-file` refused (resolved on the client); anything else denied.
 - The audit line shows `--value <redacted>`; then `--value V` is taken off the
   arguments into `KHAOS_CRED_VALUE` (more than one `--value`: denied).
-- `khaos-nodes.sh cred set` takes the value only from `KHAOS_CRED_VALUE`; a `--value`
-  reaching it is refused.
+- The value reaches `khaos cred set` as the gate's secret, never as an argument; a
+  `--value-file` reaching the node manager is refused.
 
 ## 7. Login container
 
@@ -156,8 +164,8 @@ had codex.
 13. `cred clear`: only the picked nodes; `cred list` shows `missing`; store unchanged.
 14. Remote (ctl): set (with scope), list (`by` = ctl's address and key), push; the gate
     refuses `--value-file`, two `--value`s, `share`, `login-create`, missing provider,
-    `list` with arguments; a `--value` reaching `khaos-nodes.sh` refused; `cred login`
-    from ctl refused.
+    `list` with arguments; `khaos-nodes.sh` in the node manager has only the login
+    container; `cred login` from ctl refused.
 15. `node remove --purge` drops the node's record.
 16. `cred login`: other providers, no terminal, `--to` this host or not digits,
     `--value`: refused; `login-create`/`login-done` refused remotely and for remote
@@ -176,6 +184,9 @@ had codex.
 20. A meta with `re=` (the old `--applies-to`): a push gives it to no node, `cred list`
     says to set it again; set again, it's back and `re=` is gone; `cred remove` takes
     it away from git too.
+21. A value ending in `=` arrives whole, through `cred set` and `node add` (the same
+    fingerprint in `cred list`, not `old`); without its meta, a push and `node add` give
+    it to no node, and `cred list` says so.
 
 `make demo` also checks that `codex` and `gemini` run in a node (not in `ctl` or the
 node manager, nor Node.js), Gemini's update checks are off, and neither binary is
