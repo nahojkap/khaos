@@ -265,8 +265,10 @@ step "17. the login container: khaos-node's claude, on khaos with the proxy; no 
 kn cred login-create claude >/dev/null
 eq "$(docker inspect -f '{{.Config.User}}|{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{.Config.Tty}}|{{.Config.OpenStdin}}|{{index .Config.Labels "khaos.node"}}|{{.HostConfig.Privileged}}' khaos-cred-login)" \
   '1000:1000|["/usr/local/bin/claude"]|["setup-token"]|true|["ALL"]|["no-new-privileges"]|true|true|login|false' "its settings"
-eq "$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}|{{json .HostConfig.Binds}}|{{range .Mounts}}{{.Type}}:{{.Destination}} {{end}}' khaos-cred-login)" \
-  'khaos |null|tmpfs:/tmp volume:/etc/ssh/keys ' "network and mounts (a tmpfs, and the image's own anonymous volume)"
+eq "$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}|{{json .HostConfig.Binds}}' khaos-cred-login)" \
+  'khaos |null' "network, no binds"
+eq "$(docker inspect -f '{{range .Mounts}}{{.Type}}:{{.Destination}}{{"\n"}}{{end}}' khaos-cred-login | grep . | sort | tr '\n' ' ')" \
+  'tmpfs:/tmp volume:/etc/ssh/keys ' "mounts (a tmpfs, and the image's own anonymous volume; in any order)"
 docker inspect -f '{{json .Config.Env}}' khaos-cred-login | matches -F '"HTTPS_PROXY=http://10.20.0.10:3128"' || fail "no proxy"
 eq "$(docker inspect -f '{{.Config.WorkingDir}}|{{.HostConfig.PidsLimit}}|{{(index .HostConfig.Mounts 0).TmpfsOptions.SizeBytes}}|{{.State.Status}}' khaos-cred-login)" \
    '/tmp|256|67108864|created' "its working folder, its limits, not started"
