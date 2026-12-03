@@ -32,6 +32,8 @@ type Proxy struct {
 	Now        func() time.Time
 	// SSH sends a command to another host's node manager: ssh.Runner.Run.
 	SSH func(ctx context.Context, c ssh.Call) error
+	// Settings are for proxy start only.
+	Settings Settings
 }
 
 // The files, in $STATE_DIR/proxy (mounted read-only in the proxy at /etc/squid/allow).
