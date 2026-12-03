@@ -361,3 +361,28 @@ func TestLock(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestData(t *testing.T) {
+	f := setup(t)
+	n := name(t, "shared")
+	if _, err := f.v.Data(n); err == nil || err.Error() != "no volume 'shared' — create it first: volume create shared" {
+		t.Errorf("%v", err)
+	}
+	if err := f.v.Create(n, DefaultOwner, DefaultMode); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := f.v.Data(n); err != nil || d != filepath.Join(f.v.Dir, "shared", "data") {
+		t.Errorf("%q %v", d, err)
+	}
+	// its data a symlink: not there
+	data := filepath.Join(f.v.Dir, "shared", "data")
+	if err := os.Rename(data, data+".x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(data+".x", data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.v.Data(n); err == nil {
+		t.Error("a symlink")
+	}
+}

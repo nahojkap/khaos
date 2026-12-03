@@ -65,7 +65,47 @@ type Engine interface {
 	Remove(ctx context.Context, name string, volumes bool) error
 	// Image is an image, by reference or ID.
 	Image(ctx context.Context, ref string) (Image, error)
+	// Run creates a container and starts it ('docker run -d'). One that can't start is
+	// removed again.
+	Run(ctx context.Context, s Spec) error
+	// Output runs a container to its end and gives what it wrote to stdout (at most
+	// maxOutput bytes) and its exit status; the container is removed after.
+	Output(ctx context.Context, s Spec) (stdout string, exit int, err error)
+	// Logs are a container's last lines of output, stdout and stderr together.
+	Logs(ctx context.Context, name string, tail int) (string, error)
 }
+
+// Spec is a container to create.
+type Spec struct {
+	Name       string // "": Docker picks one
+	Hostname   string
+	Image      string
+	Entrypoint []string // nil: the image's
+	Cmd        []string // nil: the image's
+	User       string   // "": the image's
+	Env        []string // "NAME=value"
+	Labels     map[string]string
+	Network    string // its one network; "none" for none
+	IP         string // its address there; "": Docker picks one
+	DNS        []string
+	DNSSearch  []string
+	Mounts     []Mount
+	Restart    string // a restart policy, e.g. "unless-stopped"; "": none
+}
+
+// Mount is a bind mount (Source a host path) or, with Tmpfs, a tmpfs.
+type Mount struct {
+	Source, Target string
+	ReadOnly       bool
+	// NonRecursive: the bind doesn't bring the mounts under Source (bind-recursive=disabled).
+	NonRecursive bool
+	// Tmpfs is a tmpfs of TmpfsSize bytes, mode 1777; Source is unused.
+	Tmpfs     bool
+	TmpfsSize int64
+}
+
+// maxOutput is the most of a container's output Output keeps.
+const maxOutput = 1 << 20
 
 // ErrNotFound is a container or image that doesn't exist.
 var ErrNotFound = errors.New("not found")

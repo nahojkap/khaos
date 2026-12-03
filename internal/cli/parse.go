@@ -60,6 +60,7 @@ func parse(c *Command, args []string) (*Input, error) {
 		args = args[1:]
 		if a == "--" {
 			in.Args = append(in.Args, args...)
+			in.Tail = args
 			break
 		}
 		if !strings.HasPrefix(a, "-") || a == "-" {

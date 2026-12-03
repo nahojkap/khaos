@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/docker/dockertest"
@@ -144,5 +146,113 @@ func TestRealEngine(t *testing.T) {
 	out.Reset()
 	if n, err := e.Exec(ctx, name, docker.Exec{Dir: "/tmp", Argv: []string{"pwd"}, Stdout: &out}); err != nil || n != 0 || out.String() != "/tmp\n" {
 		t.Errorf("pwd in /tmp: %d %v %q", n, err, out.String())
+	}
+	realRun(ctx, t, e, c.ImageRef)
+}
+
+// realRun: Run, Output and Logs, with containers of its own (khaos-unit-*).
+func realRun(ctx context.Context, t *testing.T, e docker.Engine, image string) {
+	t.Helper()
+	// Output: stdout only, the exit status; nothing left behind
+	got, code, err := e.Output(ctx, docker.Spec{
+		Image: image, Network: "none", User: "0", Labels: map[string]string{"khaos.test": "3"},
+		Entrypoint: []string{"/bin/sh"}, Cmd: []string{"-c", "echo out; echo err >&2; exit 3"},
+	})
+	if err != nil || code != 3 || got != "out\n" {
+		t.Errorf("output: %q %d %v", got, code, err)
+	}
+	if left, err := e.Containers(ctx, "khaos.test=3"); err != nil || len(left) != 0 {
+		t.Errorf("output left %v %v", left, err)
+	}
+	if _, _, err := e.Output(ctx, docker.Spec{Image: "khaos-none:latest", Network: "none"}); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("output, no image: %v", err)
+	}
+
+	// Run: its settings and mounts, in the running container
+	const name = "khaos-unit-run"
+	t.Cleanup(func() { _ = e.Remove(context.WithoutCancel(ctx), name, true) })
+	err = e.Run(ctx, docker.Spec{
+		Name: name, Hostname: "h1", Image: image, Network: "none", Restart: "unless-stopped",
+		Env: []string{"X=a b"}, Labels: map[string]string{"khaos.test": "4"},
+		Cmd: []string{"sh", "-c", "echo hello; exec sleep 120"},
+		Mounts: []docker.Mount{
+			{Source: "/tmp", Target: "/mnt/b", ReadOnly: true, NonRecursive: true},
+			{Target: "/mnt/t", Tmpfs: true, TmpfsSize: 1 << 20},
+		},
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	c, err := e.Container(ctx, name)
+	if err != nil || c.State != "running" || c.Labels["khaos.test"] != "4" || !slices.Contains(c.Env, "X=a b") || c.ImageRef != image {
+		t.Errorf("run: %+v %v", c, err)
+	}
+	var out bytes.Buffer
+	if _, err := e.Exec(ctx, name, docker.Exec{Argv: []string{"sh", "-c", "hostname; stat -c %a /mnt/t; grep -E ' /mnt/(b|t) ' /proc/mounts"}, Stdout: &out}); err != nil {
+		t.Error(err)
+	}
+	m := out.String()
+	if !strings.HasPrefix(m, "h1\n1777\n") || !regexp.MustCompile(`(?m)^\S+ /mnt/b \S+ ro[, ]`).MatchString(m) ||
+		!regexp.MustCompile(`(?m)^tmpfs /mnt/t tmpfs \S*size=1024k`).MatchString(m) {
+		t.Errorf("mounts:\n%s", m)
+	}
+	var logs string
+	for range 50 {
+		if logs, err = e.Logs(ctx, name, 5); err != nil || logs != "" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil || logs != "hello\n" {
+		t.Errorf("logs: %q %v", logs, err)
+	}
+	if _, err := e.Logs(ctx, "khaos-none", 5); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("logs, no container: %v", err)
+	}
+	if err := e.Run(ctx, docker.Spec{Name: name, Image: image, Network: "none"}); err == nil {
+		t.Error("run: the name twice")
+	}
+
+	// one that can't start isn't left behind
+	const bad = "khaos-unit-bad"
+	t.Cleanup(func() { _ = e.Remove(context.WithoutCancel(ctx), bad, true) })
+	if err := e.Run(ctx, docker.Spec{Name: bad, Image: image, Network: "none", Cmd: []string{"/nonexistent"}}); err == nil {
+		t.Error("run: /nonexistent started")
+	}
+	if _, err := e.Container(ctx, bad); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("a failed start left %s: %v", bad, err)
+	}
+	if err := e.Run(ctx, docker.Spec{Name: bad, Image: "khaos-none:latest", Network: "none"}); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("run, no image: %v", err)
+	}
+}
+
+func TestFakeRun(t *testing.T) {
+	ctx := context.Background()
+	f := &dockertest.Engine{Images: map[string]docker.Image{"img": {ID: "sha256:1"}}, Logged: map[string]string{"web": "x\n"}}
+	s := docker.Spec{Name: "web", Image: "img", Network: "khaos", IP: "10.20.1.5", Labels: map[string]string{"k": "v"}, Env: []string{"A=1"}}
+	if err := f.Run(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.Container(ctx, "web")
+	if err != nil || c.State != "running" || c.Image != "sha256:1" || c.ImageRef != "img" || c.IPs["khaos"] != "10.20.1.5" || c.Labels["k"] != "v" {
+		t.Errorf("%+v %v", c, err)
+	}
+	if err := f.Run(ctx, s); err == nil {
+		t.Error("the name twice")
+	}
+	if l, err := f.Logs(ctx, "web", 5); err != nil || l != "x\n" {
+		t.Errorf("logs %q %v", l, err)
+	}
+	f.OnRun = func(docker.Spec) error { return errors.New("no") }
+	if err := f.Run(ctx, docker.Spec{Name: "api"}); err == nil || len(f.Ran) != 3 {
+		t.Errorf("%v %d", err, len(f.Ran))
+	}
+	if _, err := f.Container(ctx, "api"); !errors.Is(err, docker.ErrNotFound) {
+		t.Error("a failed run is there")
+	}
+	f.OnOutput = func(s docker.Spec) (string, int, error) { return s.Image, 2, nil }
+	if out, code, err := f.Output(ctx, docker.Spec{Image: "i"}); out != "i" || code != 2 || err != nil || len(f.Outputs) != 1 {
+		t.Errorf("%q %d %v", out, code, err)
 	}
 }

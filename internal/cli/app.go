@@ -174,9 +174,8 @@ func (a *App) Ported(args []string) gate.Handler {
 }
 
 // stillScript are the commands of a ported group that khaos-nodes.sh still runs in the
-// node manager: those that create, remove or read containers ('docker run', 'rm',
-// 'logs'), until node add is ported.
-var stillScript = []string{"node add", "cred login-create", "cred login-done", "proxy start", "proxy stop", "proxy logs"}
+// node manager: the proxy's container and the login container, until they're ported.
+var stillScript = []string{"cred login-create", "cred login-done", "proxy start", "proxy stop", "proxy logs"}
 
 // printable is err with control characters escaped in what the caller sees: messages
 // quote the caller's arguments, and a remote caller's text mustn't reach the host's

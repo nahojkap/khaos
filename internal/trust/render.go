@@ -22,7 +22,6 @@ type file struct{ name, body string }
 var fileNames = []string{"known_hosts", "ssh_config", "peers"}
 
 // files are me's rendered files, in order, from all of g's members (me among them).
-// khaos-nodes.sh's trust_files writes the same bytes, until node add is ported.
 func (t *Trust) files(g string, me *member, all []*member) ([]file, error) {
 	if slices.Contains(fileNames, me.User) {
 		return nil, fmt.Errorf("its user %s has the name of one of the trust files", me.User)

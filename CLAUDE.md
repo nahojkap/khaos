@@ -38,7 +38,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   (`$STATE_DIR` mounted at the same path).
 - Mounts: host folders only from the host (`KHAOS_TRUST=host`, set only
   by `khaos gate`), only under `MOUNT_ROOTS`, and mount options are always built by
-  khaos-nodes.sh (never passed through). Targets only `/mounts/<name>` and the workspace
+  khaos (`internal/node`; never passed through). Targets only `/mounts/<name>` and the workspace
   volume's `/workspace/data`. Volume data lives only in `$STATE_DIR/volumes`; `--purge`
   never deletes volumes. Never mounts on `ctl` or the node manager (except the manager's
   read-only `MOUNT_ROOTS`). Labels on the node are the only record of its mounts.
@@ -73,15 +73,14 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   manager's gate is `khaos gate` (`internal/gate`: a rule changes with its row in
   `rules_test.go`); it reads khaos.conf with `internal/conf`, never a shell. A ported
   group runs in the gate's process (`Command.Manager` in the table: `volume`,
-  `trust-group` but link/unlink (the client's), `proxy` but start/stop/logs, `node` but
-  add, and `cred` but its login container); on the host it still goes through
+  `trust-group` but link/unlink (the client's), `proxy` but start/stop/logs, `node`, and
+  `cred` but its login container); on the host it still goes through
   `khaos-nodes.sh`'s `manager_run`. The node manager's main process is `khaos sync` (the
   proxy domains). Which credentials a node gets is `internal/grant` (cred, trust and node
   share it; a command group imports no other: `internal/cli` composes them, e.g. node
-  remove with trust). Until node add is ported, `internal/trust` and khaos-nodes.sh's
-  `trust_files` both render the trust files, `cmd_info` and `node info` both show a node,
-  and until `proxy start` is, both write the proxy's effective list: keep them
-  byte-identical. Go runs in
+  add and remove with trust, volume and cred). `cmd_info` (for `controller start`) and
+  `node info` both show ctl and the node manager, and until `proxy start` is ported,
+  both write the proxy's effective list: keep them byte-identical. Go runs in
   Docker only: `make unit`, `make bin`; versions are pinned in `images/khaos-bin/Dockerfile`
   (Go) and the Makefile (golangci-lint).
 - Before finishing a change: `make lint` (and `make unit` for Go), for networking changes `make test`

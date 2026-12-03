@@ -95,7 +95,7 @@ unit: ## Go's unit tests; the docker package's also against this Docker, with a 
 	$(GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock -e KHAOS_TEST_CONTAINER=khaos-unit \
 	  -e KHAOS_TEST_IMAGE=$(GO_IMAGE) -e KHAOS_TEST_REMOVE=khaos-unit-rm \
 	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; \
-	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm >/dev/null 2>&1; exit $$rc
+	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad >/dev/null 2>&1; exit $$rc
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh up
@@ -117,8 +117,8 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
 	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
 	    || { echo "$$i: $$v"; exit 1; }; done
-	out=$$(docker exec nodemgr khaos node add 2>&1); echo "$$out" | grep -q "invalid node name ''" && \
-	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node add 2>&1)" ]
+	out=$$(docker exec nodemgr khaos cred login-done 2>&1); echo "$$out" | grep -q "cred login: only on the host itself" && \
+	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh cred login-done 2>&1)" ]
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
@@ -296,14 +296,9 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	[ "$$(docker exec web stat -c %U /home/dev /home/dev/.claude/m /home/dev/.bashrc /workspace /workspace/m | sort -u)" = dev ]
 	$(SUDO) ./khaos-nodes.sh node add web --replace
 	docker exec -u admin ctl ssh web.h1 'test -O ~/.claude/m && test -O /workspace/m'
-	@echo "--- a node from before persistent homes: its home is copied out on the first --replace"
-	docker run -d --name old --label khaos.node=khaos --label khaos.ssh-user=admin --network khaos khaos-node >/dev/null
-	docker exec old sh -c 'echo o >/home/admin/oldfile && chown admin: /home/admin/oldfile'
-	out=$$($(SUDO) ./khaos-nodes.sh node add old --replace --key-file $(KEY).pub); rc=$$?; \
-	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q "copied old's home"
-	[ "$$(docker exec old stat -c %U /home/admin/oldfile)" = admin ]
-	docker exec old grep -qx o /home/admin/oldfile && docker exec old test -f /home/admin/.bashrc
 	@echo "--- node remove keeps home and /workspace; --purge deletes them"
+	$(SUDO) ./khaos-nodes.sh node add old --key-file $(KEY).pub >/dev/null
+	docker exec old sh -c 'echo o >/home/admin/oldfile'
 	out=$$($(SUDO) ./khaos-nodes.sh node remove old 2>&1); rc=$$?; \
 	  echo "$$out"; [ $$rc = 0 ] && echo "$$out" | grep -q 'kept .*/nodes/old/data'
 	sudo test -f $(STATE)/nodes/old/data/home/oldfile

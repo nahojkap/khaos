@@ -3,14 +3,14 @@
 # stays after a remove, and what a remote caller may do.
 #
 # For the dev container's sandbox only (run by 'make demo' and 'make suite'): it
-# restarts the node manager, starts the controller, adds and removes the nodes ka and
-# kb. Needs CONF (the dev conf) and KEY (a private SSH key with KEY.pub next to it).
+# restarts the node manager, starts the controller, adds and removes the nodes ka, kb
+# and kc. Needs CONF (the dev conf) and KEY (a private SSH key with KEY.pub next to it).
 # Every check fails loudly.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${CONF:?CONF must point at the dev conf}" "${KEY:?KEY must be an SSH private key}"
 STATE=$(bash -c '. "$1" && echo "$STATE_DIR"' _ "$CONF")
-NODES=(ka kb)
+NODES=(ka kb kc)
 
 # shellcheck source=tests/lib.sh
 . tests/lib.sh
@@ -18,6 +18,7 @@ cleanup() {
   local n
   for n in "${NODES[@]}"; do kn node remove "$n" --purge >/dev/null 2>&1 || true; done
   docker exec ctl rm -f /tmp/k2 /tmp/k2.pub >/dev/null 2>&1 || true
+  docker rmi khaos-test-ctl:x >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 # login NODE [KEY-IN-CTL] — log in from ctl as admin, with ctl's key or the one given
@@ -102,5 +103,24 @@ sudo test ! -e "$STATE/nodes/kb" || fail "--purge kept kb's folder"
 kn node remove kb 2>&1 | matches -F "no container named kb" || fail "remove again: no warning"
 refused "the node manager is stopped with 'khaos-nodes.sh manager stop'" kn node remove nodemgr
 refused "ctl is the host's controller" raw node remove ctl
+
+step "7. add: its address, names, app and its user; refusals before anything changes"
+kn node add kc --key-file "$KEY.pub" --ip 10.20.1.77 --alias kc-www --run-as admin -- sleep 4242 >/dev/null
+eq "$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos").IPAddress}}' kc)" 10.20.1.77 "--ip"
+docker exec ctl getent hosts kc-www.h1.khaos.internal | matches '^10\.20\.1\.77 ' || fail "--alias doesn't resolve"
+# shellcheck disable=SC2016 # expanded in the node
+eq "$(docker exec kc bash -c 'for p in /proc/[0-9]*; do [[ $(tr "\0" " " <"$p/cmdline" 2>/dev/null) == "sleep 4242 " ]] && stat -c %U "$p"; done')" \
+   admin "the app's user (--run-as)"
+for _ in $(seq 1 20); do login kc && break; sleep 1; done
+login kc || fail "kc: sshd alongside the app"
+refused "--ip must be 10.20.1.3 - 10.20.1.127" kn node add kd --key-file "$KEY.pub" --ip 10.20.1.200
+refused "--env: SSH_USER is set by khaos — use --user" kn node add kd --key-file "$KEY.pub" --env SSH_USER=root
+refused "--env: 'X' — NAME=VALUE" kn node add kd --key-file "$KEY.pub" --env X
+docker tag khaos-controller:latest khaos-test-ctl:x
+refused "khaos-test-ctl:x is for the controller or the node manager only" kn node add kd --key-file "$KEY.pub" --image khaos-test-ctl:x
+refused "image 'khaos-none:x' not found" kn node add kd --key-file "$KEY.pub" --image khaos-none:x
+refused "container 'kc' exists — use --replace to recreate it" kn node add kc --key-file "$KEY.pub"
+gone kd
+sudo test ! -e "$STATE/nodes/kd" || fail "a refused add left kd's folder"
 
 echo "nodes: all checks passed"

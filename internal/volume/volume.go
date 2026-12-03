@@ -31,8 +31,10 @@ const lockName = ".lock"
 // path is a volume's folder; data is what gets mounted.
 func (v *Volumes) path(name model.VolumeName) string { return filepath.Join(v.Dir, name.String()) }
 
-// lock makes Dir if it's missing (root-only, never a symlink), then takes the lock.
-func (v *Volumes) lock() (*store.Lock, error) {
+// Lock makes Dir if it's missing (root-only, never a symlink), then takes the lock. node
+// add holds it from its checks until its container runs: a volume it mounts can't go in
+// between.
+func (v *Volumes) Lock() (*store.Lock, error) {
 	// $STATE_DIR, its parent, is the host's, mounted into the node manager: never made here
 	if err := store.PrivateDir(v.Dir); err != nil {
 		return nil, &errs.Error{
@@ -66,6 +68,14 @@ func isDir(path string) error {
 // exists: the volume's folder and its data are real folders, as node add checks.
 func (v *Volumes) exists(name model.VolumeName) bool {
 	return isDir(v.Dir) == nil && isDir(v.path(name)) == nil && isDir(filepath.Join(v.path(name), "data")) == nil
+}
+
+// Data is the folder a node mounts for the volume; an error if the volume doesn't exist.
+func (v *Volumes) Data(name model.VolumeName) (string, error) {
+	if !v.exists(name) {
+		return "", fmt.Errorf("no volume '%s' — create it first: volume create %s", name, name)
+	}
+	return filepath.Join(v.path(name), "data"), nil
 }
 
 // nodes are all khaos nodes, stopped ones too: their labels say which volumes they use.

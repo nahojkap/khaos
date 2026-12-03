@@ -14,6 +14,8 @@ const (
 	LabelCreds      = "khaos.creds" // #nosec G101 -- a label's name; which credentials it takes: all, none, or providers
 	LabelDNS        = "khaos.dns"   // a node's DNS aliases, comma-separated
 	LabelTailscale  = "khaos.tailscale"
+	LabelMountRoots = "khaos.mount-roots" // the node manager's: MOUNT_ROOTS it has, comma-separated
+	LabelConf       = "khaos.conf"        // the node manager's: khaos.conf's path on the host
 )
 
 // The values of LabelNode.

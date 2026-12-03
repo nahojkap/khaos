@@ -38,8 +38,9 @@ Tests: `tests/creds.sh`
 | `cred share P --to IDS [--tag T] [--nodes LIST]` | host only | this host's value as `cred set P` on the `--to` hosts |
 
 `set`, `remove`, `list`, `push` and `clear` run in the node manager as `khaos`
-(`internal/cred`, `internal/grant`); `login`, `share` and the prompt are still
-`khaos-nodes.sh`'s on the host, and so is the login container in the node manager.
+(`internal/cred`, `internal/grant`), and so does what `node add` gives a new node;
+`login`, `share` and the prompt are still `khaos-nodes.sh`'s on the host, and so is the
+login container in the node manager.
 
 - `--tag` and `--nodes` at most once each; both given: both must match.
 - `--nodes`: comma-separated node names or globs, each `^[a-z0-9*?-]{1,63}$` (`*` any

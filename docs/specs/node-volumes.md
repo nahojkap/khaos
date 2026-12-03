@@ -97,12 +97,14 @@ with the offending value and the rule it broke.
 - The gate (`khaos gate`) sets `KHAOS_TRUST=host` for the host's own calls and
   `KHAOS_TRUST=remote` for everyone else, unconditionally, before every `exec`. It never
   passes on a value from its own environment.
-- khaos-nodes.sh reads `KHAOS_TRUST` only when `NODEMGR=1`. If it's missing or has any
-  other value, it uses `remote` (fail closed).
+- khaos (`internal/node`'s `node add`) takes the caller's trust from the gate, never
+  from the environment: only the gate's `host` is the host.
 - The gate, for remote callers: `--mount` anywhere before `--` in a `node add` →
   refused with "--mount (host folders) only from the host itself", which is logged as
   `DENIED`. `--no-mounts` is allowed.
-- `cmd_add` with `--mount` and trust `remote` → `die`. This is the second check.
+- `node add` with `--mount` from a `remote` caller → refused, before any other option is
+  read. This is the second check, and the one that holds where the gate's scan stops at
+  a `--` that is an option's value (`--env -- --mount …`).
 - The client side refuses `--mount` with `-H` (`remote=1`) before connecting: "a host
   folder only means something on its own host; run it there without -H". This is only
   for a better message; the two checks above enforce it.
