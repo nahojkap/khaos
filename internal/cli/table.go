@@ -227,12 +227,14 @@ func Table() []*Command {
 	}
 }
 
-// usage is a command's one usage line.
+// usage is a command's one usage line; its options as [OPTIONS] if they'd make it
+// longer than a terminal's 80 columns (the help lists them).
 func (c *Command) usage() string {
 	parts := []string{"khaos", c.Path}
 	if c.Args != "" {
 		parts = append(parts, c.Args)
 	}
+	short := strings.Join(append(parts, "[OPTIONS]"), " ")
 	for _, o := range c.Options {
 		p := "[" + o.label() + "]"
 		if slices.Contains(c.Many, o.Name) {
@@ -240,7 +242,10 @@ func (c *Command) usage() string {
 		}
 		parts = append(parts, p)
 	}
-	return strings.Join(parts, " ")
+	if long := strings.Join(parts, " "); len("Usage: "+long) <= 80 {
+		return long
+	}
+	return short
 }
 
 func (o Option) label() string {
