@@ -50,10 +50,20 @@ func nodes(in *Input) (*node.Nodes, error) {
 	}
 	n.Peers, n.Left = t.Others, t.Left
 	n.TrustCheck, n.TrustJoined, n.TrustRewrite = t.CheckJoin, t.Joined, t.Rewrite
+	return n, nil
+}
+
+// adder is nodes, with what node add needs besides: the host's settings for it, the
+// volumes, and the credentials.
+func adder(in *Input) (*node.Nodes, error) {
+	n, err := nodes(in)
+	if err != nil {
+		return nil, err
+	}
 	if err := addSettings(in, n); err != nil {
 		return nil, err
 	}
-	v := &volume.Volumes{Dir: filepath.Join(in.Request.StateDir, "volumes"), Docker: n.Docker, UI: a.UI, Chown: a.Chown}
+	v := &volume.Volumes{Dir: filepath.Join(in.Request.StateDir, "volumes"), Docker: n.Docker, UI: in.App.UI, Chown: in.App.Chown}
 	n.VolumeLock, n.VolumeData = v.Lock, v.Data
 	cr, err := creds(in)
 	if err != nil {
@@ -204,16 +214,18 @@ func runNodeAdd(ctx context.Context, in *Input) error {
 			return usage(c, in, errors.New(o+" is read where you run khaos, not in the node manager"))
 		}
 	}
+	// before anything else is read: the gate's own check stops at a "--" that's an
+	// option's value (--env --), where the parser goes on
+	host := in.Request.Trust == gate.TrustHost
+	if in.All["--mount"] != nil && !host {
+		return usage(c, in, errors.New("--mount (host folders) only from the host itself"))
+	}
 	a, err := addSpec(in)
 	if err != nil {
 		return usage(c, in, err)
 	}
-	a.Name = name
-	a.Host = in.Request.Trust == gate.TrustHost
-	if a.Mounts != nil && len(*a.Mounts) > 0 && !a.Host {
-		return usage(c, in, errors.New("--mount (host folders) only from the host itself"))
-	}
-	n, err := nodes(in)
+	a.Name, a.Host = name, host
+	n, err := adder(in)
 	if err != nil {
 		return err
 	}

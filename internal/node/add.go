@@ -230,10 +230,7 @@ func (n *Nodes) addChecks(ctx context.Context, a *AddSpec) error {
 	}
 	// never khaos nodes without the controller
 	if _, err := n.Docker.Container(ctx, Controller); errors.Is(err, docker.ErrNotFound) {
-		return &errs.Error{
-			What: "this host has no controller yet",
-			Fix:  []string{"create it first, on the host: khaos-nodes.sh controller start --key-file <admin key.pub>"},
-		}
+		return &errs.Error{What: "this host has no controller yet — create it first, on the host: khaos-nodes.sh controller start --key-file <admin key.pub>"}
 	} else if err != nil {
 		return docker.Explain("can't look at "+Controller, err)
 	}

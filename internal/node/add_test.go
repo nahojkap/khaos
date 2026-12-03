@@ -378,7 +378,7 @@ func TestAddRefused(t *testing.T) {
 	// no controller; ours, but not a khaos node; not ours
 	a := setupAdd(t)
 	a.engine.All = a.engine.All[1:]
-	if err := a.n.Add(context.Background(), spec("web")); what(err) != "this host has no controller yet" {
+	if err := a.n.Add(context.Background(), spec("web")); !strings.HasPrefix(what(err), "this host has no controller yet — create it first") {
 		t.Errorf("%v", err)
 	}
 	for role, want := range map[string]string{
@@ -410,6 +410,9 @@ func TestAddHostFolders(t *testing.T) {
 	if err := os.Symlink(share, filepath.Join(a.roots, "link")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(a.roots+"2", 0o755); err != nil { // by component: srv2 isn't under srv
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	s := spec("web")
 	s.Host, s.Mounts = true, hm(share+":/mounts/s:rw")
@@ -426,6 +429,7 @@ func TestAddHostFolders(t *testing.T) {
 		a.roots + "/link/sub": "doesn't exist, or there's a symlink in its path",
 		a.roots + "/file":     "--mount: '" + a.roots + "/file' isn't a folder",
 		filepath.Dir(a.roots): "isn't under MOUNT_ROOTS (" + a.roots + ")",
+		a.roots + "2":         "isn't under MOUNT_ROOTS (" + a.roots + ")",
 		share + "/sub":        "--mount: '" + share + "/sub' (ro) nests with web's host folder " + share + " (rw) — a folder that's mounted rw",
 		a.roots:               "nests with web's host folder",
 	} {
@@ -487,23 +491,32 @@ func TestAddWorkspaceGuard(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	// moved aside if it turns up after the old container is gone
-	a.n.Now = func() time.Time { return time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC) }
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.n.wsGuard(filepath.Dir(filepath.Dir(p)), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, nil, 0o644); err != nil {
-		t.Fatal(err)
+	for i, mk := range []func() error{
+		func() error { return os.WriteFile(p, nil, 0o644) },
+		func() error { return os.Symlink("/etc", p) },
+	} {
+		a.n.Now = func() time.Time { return time.Date(2026, 12, 3, 10, 0, i, 0, time.UTC) }
+		if err := mk(); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.n.wsGuard(filepath.Dir(filepath.Dir(p)), true); err != nil {
+			t.Fatal(err)
+		}
+		// moved aside, not deleted (nor followed)
+		if st, err := os.Lstat(p + ".moved-2026120310000" + strconv.Itoa(i)); err != nil || i == 1 && st.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%d: %v %v", i, st, err)
+		}
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%d: still there: %v", i, err)
+		}
 	}
-	if err := a.n.wsGuard(filepath.Dir(filepath.Dir(p)), true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(p + ".moved-20261203100000"); err != nil {
-		t.Error(err)
-	}
-	if w := a.ui.Texts(uitest.Warn); len(w) != 1 || !strings.Contains(w[0], "moved it to") {
+	if w := a.ui.Texts(uitest.Warn); len(w) != 2 || !strings.Contains(w[0], p+" was a symlink or not a folder: moved it to "+p+".moved-20261203100000") {
 		t.Errorf("%q", w)
 	}
 }

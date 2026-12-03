@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/docker/dockertest"
+	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/model"
 )
 
@@ -172,5 +174,49 @@ func TestNodeHelp(t *testing.T) {
 	r := run(t, nil, "help", "node", "keys")
 	if r.exit != 0 || !strings.HasPrefix(r.out, "Usage: khaos node keys NAME [OPTIONS]\n") || !strings.Contains(r.out, "  --key KEY ") {
 		t.Errorf("%+v", r)
+	}
+}
+
+// node add's settings from khaos.conf: a bad one stops node add, not the other commands
+func TestNodeAddSettings(t *testing.T) {
+	for line, msg := range map[string]string{
+		"TMPFS_MAX=lots":             "the host's khaos.conf has an invalid TMPFS_MAX: 'lots'",
+		"NODE_IMAGE='a b'":           "the host's khaos.conf has an invalid NODE_IMAGE: 'a b'",
+		"CONTROLLER_IMAGE=-x":        "the host's khaos.conf has an invalid CONTROLLER_IMAGE: '-x'",
+		"NODE_MGR_IMAGE=';x'":        "the host's khaos.conf has an invalid NODE_MGR_IMAGE: ';x'",
+		"NODE_PROXY=10.20.0.10:3128": "the host's khaos.conf has an invalid NODE_PROXY: '10.20.0.10:3128'",
+		"DNS_CONTAINER='a b'":        "the host's khaos.conf has an invalid DNS_CONTAINER: 'a b'",
+	} {
+		m := trustManager(t, line)
+		if code := m.gate("node", "add", "uc", "--key", k1); code != 1 || !strings.Contains(m.err.String(), msg) {
+			t.Errorf("%s: exit %d, %s", line, code, m.err.String())
+		}
+		if code := m.gate("node", "list"); code != 0 {
+			t.Errorf("%s: list: exit %d, %s", line, code, m.err.String())
+		}
+	}
+}
+
+// --mount from a remote caller: refused here too, also where the gate's check stops (at
+// a "--" that's --env's value), before anything else is read
+func TestNodeAddMountRemote(t *testing.T) {
+	m := trustManager(t)
+	cf, state, err := gate.LoadConf(filepath.Join(filepath.Dir(m.state), "khaos.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"node", "add", "uc", "--key", k1, "--mount", "/srv:/mounts/s"},
+		{"node", "add", "uc", "--key", k1, "--env", "--", "--mount", "/srv:/mounts/s"},
+		{"node", "add", "uc", "--key", "bad", "--mount", "/srv:/mounts/s"},
+	} {
+		h := m.a.Ported(args)
+		err := h(context.Background(), &gate.Request{Args: args, Trust: gate.TrustRemote, StateDir: state, Conf: cf})
+		if !strings.Contains(fmt.Sprint(err), "--mount (host folders) only from the host itself") {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	if m.engine.Ran != nil {
+		t.Error("it ran")
 	}
 }
