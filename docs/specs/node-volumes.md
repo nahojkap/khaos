@@ -187,6 +187,8 @@ Under the lock: refuse if it's in use (name the nodes). Then `rm -rf -- "$STATE_
 
 ### 8.1 `manager start`
 
+On the host (khaos's `internal/manager`), before the old node manager is removed:
+
 1. Read `MOUNT_ROOTS` from the host's khaos.conf. If it's empty, skip the rest.
 2. Each root must pass the SRC syntax (§3), `realpath -e R == R`, and be a directory.
 3. Denylist (§8.3): refuse any root that is in the list, under an entry, or contains an

@@ -31,7 +31,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   `proxy state` (enforced in `khaos gate`). Local list is never synced.
 - All node and proxy changes go through the node manager, the host's own too (via
   `docker exec` into `khaos gate`, caller `KHAOS_CALLER=host:<user>`); only
-  `manager start/stop/logs` act directly. An SSH caller can never pass as the host.
+  `manager start/stop/logs/status` act directly. An SSH caller can never pass as the host.
 - Arguments to the node manager are never parsed by a shell (no eval, no
   SSH_ORIGINAL_COMMAND).
 - Bind-mount paths for node data must be identical on host and in the manager
@@ -75,7 +75,10 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   group runs in the gate's process (`Command.Manager` in the table: `volume`,
   `trust-group` but link/unlink (the client's), `proxy`, `node`, and `cred` but login
   and share (the host's)); on the host it still goes through
-  `khaos-nodes.sh`'s `manager_run`. The node manager's main process is `khaos sync` (the
+  `khaos-nodes.sh`'s `manager_run`, which refuses a node manager whose `khaos version`
+  isn't the host's `bin/khaos`'s (`make images` builds both; `make hostbin`: only
+  `bin/khaos`). `manager` runs on the host (`Command.Run`, `internal/manager`): its
+  `khaos-nodes.sh manager …` runs `bin/khaos`. The node manager's main process is `khaos sync` (the
   proxy domains). Which credentials a node gets is `internal/grant` (cred, trust and node
   share it; a command group imports no other: `internal/cli` composes them, e.g. node
   add and remove with trust, volume and cred; the login container with node and proxy).
