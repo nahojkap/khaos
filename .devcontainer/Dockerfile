@@ -5,7 +5,7 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       iptables iproute2 wireguard-tools \
       openssh-client bind9-dnsutils netcat-openbsd iputils-ping \
-      jq shellcheck make curl ca-certificates \
+      jq shellcheck make curl ca-certificates minisign \
  && rm -rf /var/lib/apt/lists/*
 
 # persistent shell history (volume mounted at /commandhistory)
