@@ -1,0 +1,70 @@
+# Every week: are there newer releases of the tools khaos-node pins (hc, claude, copilot,
+# codex, gemini, gh, aws)? If so, a pull request (branch node-pins) bumping their versions
+# and checksums (images/khaos-node/pins.sh update; the AWS CLI's checked against its
+# signing key). Merging it, and tagging node-YYYY.MM.DD for a release, stay a person's.
+#
+# A pull request opened with the workflow's own token starts no workflows (GitHub's rule),
+# so its CI and the release dry run would wait to be started by hand: with a secret
+# NODE_PINS_TOKEN (a fine-grained token: this repository, contents and pull requests
+# read/write) they start by themselves.
+name: khaos-node pins
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-pins
+  cancel-in-progress: false
+
+jobs:
+  pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.NODE_PINS_TOKEN || github.token }}
+
+      - name: newer releases, into the Dockerfile
+        id: pins
+        env:
+          GH_TOKEN: ${{ github.token }}   # GitHub's API: its rate limit
+        run: |
+          images/khaos-node/pins.sh check
+          out=$(images/khaos-node/pins.sh update)
+          if [ -z "$out" ]; then echo "every pin is current"; exit 0; fi
+          printf '%s\n' "$out"
+          { echo "changes<<EOF"; printf '%s\n' "$out"; echo "EOF"; } >>"$GITHUB_OUTPUT"
+
+      - name: the pull request
+        if: steps.pins.outputs.changes != ''
+        env:
+          GH_TOKEN: ${{ secrets.NODE_PINS_TOKEN || github.token }}
+          CHANGES: ${{ steps.pins.outputs.changes }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C node-pins
+          git commit -q -am "khaos-node: newer pinned tools" -m "$CHANGES" -m "From images/khaos-node/pins.sh update."
+          git push -q -f origin node-pins
+          {
+            echo "Newer releases of the tools khaos-node pins (images/khaos-node/pins.sh update):"
+            echo
+            printf '%s\n' "$CHANGES"
+            echo
+            echo "The checksums are from each tool's own release; the AWS CLI's zips were checked against its signing key. CI builds khaos-node for amd64 and arm64 with them (the khaos-node release dry run)."
+            echo "After merging: tag node-YYYY.MM.DD to release it."
+          } >"$RUNNER_TEMP/body"
+          if [ -n "$(gh pr list --head node-pins --state open --json number --jq '.[].number')" ]; then
+            gh pr edit node-pins --body-file "$RUNNER_TEMP/body"
+          else
+            gh pr create --base main --head node-pins --title "khaos-node: newer pinned tools" --body-file "$RUNNER_TEMP/body"
+          fi

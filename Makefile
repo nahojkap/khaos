@@ -10,8 +10,8 @@ KEY  ?= $(shell getent passwd "$${SUDO_USER:-$$(id -un)}" | cut -d: -f6)/.ssh/id
 
 SCRIPTS     = khaos-setup.sh images/khaos-node/entrypoint.sh images/khaos-node/workspace.sh images/khaos-node/khaos-creds.sh \
               images/controller-node/ts-entrypoint.sh images/controller-node/ts-nat.sh images/edge-proxy/entrypoint.sh \
-              .devcontainer/post-create.sh .devcontainer/docker-nft.sh tests/docker-nft.sh tests/lib.sh tests/volumes.sh tests/creds.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh tests/help.sh \
-              images/khaos-node/khaos-hc-peers.sh
+              .devcontainer/post-create.sh .devcontainer/docker-nft.sh tests/docker-nft.sh tests/lib.sh tests/volumes.sh tests/creds.sh tests/ts-authkey.sh tests/gateway.sh tests/wg-relay.sh tests/status.sh tests/ts-lan.sh tests/trust.sh tests/help.sh tests/pins.sh \
+              images/khaos-node/khaos-hc-peers.sh images/khaos-node/pins.sh
 DOCKERFILES = images/khaos-bin/Dockerfile images/khaos-node/Dockerfile images/controller-node/Dockerfile images/nodemgr/Dockerfile images/edge-proxy/Dockerfile images/wg-tools/Dockerfile
 
 HADOLINT   = hadolint/hadolint:v2.15.1

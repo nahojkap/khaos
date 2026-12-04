@@ -40,7 +40,8 @@ RUN apt-get update \
 # herdr-core (hc): terminal runtime for coding agents (https://herdr.dev/core/, Apache-2.0).
 # Its server starts with the node (entrypoint.sh), new terminals are login shells.
 # Pinned, with the checksums kept here rather than trusting the release manifest at
-# build time. To update: take version and sha256s from
+# build time. To update (or: images/khaos-node/pins.sh update, every week in CI): take
+# version and sha256s from
 # https://releases.herdr.dev/core/<version>/manifest.json (targets linux-x86_64 / linux-aarch64).
 # The binary is static. It lives in /usr/local/bin, so 'hc update' (as the login user)
 # can't replace it: update by rebuilding the image.
@@ -94,7 +95,7 @@ FROM base
 # with the checksums kept here. Both reach the internet only through the edge proxy
 # (HTTPS_PROXY in SSH sessions; see "Coding agents" in the README for the domains).
 # They live in /usr/local/bin and their self-updates are off (/etc/profile.d below):
-# update by rebuilding the image. To update:
+# update by rebuilding the image. To update (or: pins.sh update):
 #   Claude Code: version from https://downloads.claude.ai/claude-code-releases/stable,
 #     sha256s from .../<version>/manifest.json (platforms linux-x64 / linux-arm64)
 #   Copilot CLI: version from https://github.com/github/copilot-cli/releases/latest,
@@ -129,7 +130,7 @@ RUN case "$(dpkg --print-architecture)" in \
 # processes), run by Debian's Node.js. Pinned, checksums kept here; both reach the
 # internet only through the edge proxy. Neither can update itself (root-owned, outside
 # the login user's reach), and Gemini's update checks are off (/etc/gemini-cli below).
-# To update:
+# To update (or: pins.sh update):
 #   Codex: tag rust-v<version> from https://github.com/openai/codex/releases/latest; the
 #     sha256s are the release assets' digests (codex-<arch>-unknown-linux-musl.tar.gz)
 #   Gemini: version from https://registry.npmjs.org/@google/gemini-cli/latest, its
@@ -171,7 +172,8 @@ RUN apt-get update \
 # AWS CLI v2 ('aws'). Pinned, checksums kept here; both reach the internet only through
 # the edge proxy. Neither can update itself (root-owned), and gh's update notices are
 # off (/etc/profile.d below). git over HTTPS to GitHub asks gh for the password (the
-# system gitconfig): GH_TOKEN ('cred set github') or a 'gh auth login'. To update:
+# system gitconfig): GH_TOKEN ('cred set github') or a 'gh auth login'. To update (or:
+# pins.sh update):
 #   gh: version from https://github.com/cli/cli/releases/latest, sha256s from
 #     .../download/v<version>/gh_<version>_checksums.txt (gh_<version>_linux_amd64/arm64.tar.gz)
 #   AWS CLI: version from https://github.com/aws/aws-cli/tags (2.x); fetch

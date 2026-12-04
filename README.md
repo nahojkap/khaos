@@ -1121,7 +1121,12 @@ and arm64, pushes `ghcr.io/nahojkap/khaos-node:YYYY.MM.DD` and `:latest`, signs 
 cosign (keyless) and makes a GitHub release listing the tools' versions (never marked
 "latest": that's khaos's). Its labels say what's in it: `khaos.tool.claude`, … and
 `khaos.node-interface`, the version of what khaos relies on inside a node. Run the
-workflow by hand for a dry run (both built, nothing pushed). Check a release:
+workflow by hand for a dry run (both built, nothing pushed). Every Monday,
+`.github/workflows/node-pins.yml` checks for newer releases of the pinned tools and opens
+a pull request bumping them (`images/khaos-node/pins.sh update`: versions and checksums;
+the AWS CLI's zips checked against its signing key, `images/khaos-node/aws-cli.asc`).
+With a `NODE_PINS_TOKEN` secret (fine-grained: this repository, contents and pull
+requests read/write) its CI starts by itself; without, start it by hand. Check a release:
 
 ```bash
 cosign verify ghcr.io/nahojkap/khaos-node:2026.12.04 \
