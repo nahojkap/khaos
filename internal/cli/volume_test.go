@@ -15,6 +15,7 @@ import (
 	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/ui"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 // manager is khaos in a node manager: the gate, with Docker and chown faked and the
@@ -50,7 +51,7 @@ func newManager(t *testing.T) *manager {
 			Roles: func(context.Context, string) (string, error) { return "", nil },
 			Umask: func(int) int { return 0 }, Now: time.Now,
 			Conf: filepath.Join(dir, "khaos.conf"), SyncKeys: filepath.Join(dir, "sync"), Console: filepath.Join(dir, "console"),
-			Ported: m.a.Ported,
+			Ported: m.a.Ported, Version: version.Version,
 		}
 	}
 	return m
@@ -60,7 +61,7 @@ func newManager(t *testing.T) *manager {
 func (m *manager) gate(args ...string) int {
 	m.out.Reset()
 	m.err.Reset()
-	m.a.Stdin = strings.NewReader(strings.Join(args, "\x00") + "\x00")
+	m.a.Stdin = strings.NewReader(strings.Join(version.Stated(args), "\x00") + "\x00")
 	return m.a.Main(context.Background(), []string{"gate"})
 }
 

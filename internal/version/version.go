@@ -48,3 +48,26 @@ func NodeImage() string {
 	}
 	return Registry + "/khaos-node:latest"
 }
+
+// Arg starts every command sent to a node manager's gate: Arg, then the sender's
+// version. The gate takes both off and refuses a sender it isn't Compatible with.
+const Arg = "--khaos-version"
+
+// Stated is args as a node manager's gate takes them: this khaos's version first.
+func Stated(args []string) []string { return append([]string{Arg, Version}, args...) }
+
+// Compatible says whether khaos a and b may talk to each other: the same X.Y (a patch
+// release changes nothing either relies on). Development builds are 0.0.
+func Compatible(a, b string) bool {
+	x, y := minor(a), minor(b)
+	return x != "" && x == y
+}
+
+// minor is X.Y of "X.Y.Z…"; "" if v isn't a version.
+func minor(v string) string {
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 3 || parts[0] == "" || parts[1] == "" || strings.Trim(parts[0]+parts[1], "0123456789") != "" {
+		return ""
+	}
+	return parts[0] + "." + parts[1]
+}

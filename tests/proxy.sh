@@ -117,7 +117,7 @@ saved_sync=$(keep "$STATE/sync/authorized_keys")
 docker exec -u admin ctl sh -c 'rm -f /tmp/sk /tmp/sk.pub; ssh-keygen -q -t ed25519 -N "" -f /tmp/sk'
 docker exec ctl cat /tmp/sk.pub | sed 's/^/restrict /' | sudo tee -a "$STATE/sync/authorized_keys" >/dev/null
 sudo chmod 644 "$STATE/sync/authorized_keys"
-sk() { docker exec -u admin ctl bash -c 'printf "%s\0" "$@" | ssh -T -i /tmp/sk -o IdentitiesOnly=yes -o BatchMode=yes nodemgr@nodemgr nodemgr' _ "$@"; }
+sk() { docker exec -u admin ctl bash -c 'printf "%s\0" --khaos-version "$(khaos version | cut -d" " -f2)" "$@" | ssh -T -i /tmp/sk -o IdentitiesOnly=yes -o BatchMode=yes nodemgr@nodemgr nodemgr' _ "$@"; }
 eq "$(sk proxy state)" "$(kn proxy state)" "the state, read with a sync key"
 out=$(sk proxy domains list 2>&1) && { echo "$out"; fail "a sync key listed the domains"; }
 grep -qF "sync keys may only read the proxy domain list" <<<"$out" || { echo "$out"; fail "sync key: wrong refusal"; }

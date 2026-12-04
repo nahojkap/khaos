@@ -147,10 +147,17 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	! docker exec nodemgr test -e /usr/local/bin/nodemgr-run
 	! docker exec -u nodemgr nodemgr sudo -n /usr/local/bin/khaos version
 	! docker exec -u nodemgr nodemgr sudo -n /usr/local/bin/khaos gate node
-	[ "$$(printf 'node\0list\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' nodemgr sudo -n /usr/local/bin/khaos gate)" \
-	  = "$$(printf 'node\0list\0' | docker exec -i -e KHAOS_CALLER=host:root nodemgr /usr/local/bin/khaos gate)" ]
-	printf 'manager\0stop\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' -e KHAOS_CALLER=host:root nodemgr \
+	v=$$(./bin/khaos version | cut -d' ' -f2); \
+	  a=$$(printf '%s\0' --khaos-version "$$v" node list | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' nodemgr sudo -n /usr/local/bin/khaos gate) && \
+	  b=$$(printf '%s\0' --khaos-version "$$v" node list | docker exec -i -e KHAOS_CALLER=host:root nodemgr /usr/local/bin/khaos gate) && \
+	  [ -n "$$a" ] && [ "$$a" = "$$b" ]
+	printf '%s\0' --khaos-version "$$(./bin/khaos version | cut -d' ' -f2)" manager stop | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' -e KHAOS_CALLER=host:root nodemgr \
 	  sudo -n /usr/local/bin/khaos gate 2>&1 | grep -qx "khaos: 'manager' is not allowed (.*)"
+	@echo "--- the gate: a caller states its khaos version first; another X.Y, or none, is refused"
+	printf 'node\0list\0' | docker exec -i -e KHAOS_CALLER=host:root nodemgr /usr/local/bin/khaos gate 2>&1 \
+	  | grep -q "the caller didn't say its khaos version"
+	printf '%s\0' --khaos-version 99.1.0 node list | docker exec -i -e KHAOS_CALLER=host:root nodemgr /usr/local/bin/khaos gate 2>&1 \
+	  | grep -q "khaos 99.1.0 can't use this node manager's khaos .*: they must be the same X.Y"
 	@echo "--- the controller: none before 'controller start', then exactly one, ctl at .3"
 	[ -z "$$(docker ps -aq --filter label=khaos.node=controller)" ]
 	@echo "--- refused: a khaos node before the controller exists (never khaos without its controller)"
@@ -220,7 +227,7 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	@echo "--- refused: 'controller' from anywhere but the host (khaos in ctl, and the node manager's gate)"
 	docker exec -u admin ctl khaos controller start 2>&1 | grep -q "'controller start' runs on the host itself, not in a controller"
 	docker exec -u admin ctl khaos -H 1 controller stop 2>&1 | grep -q "'controller stop' runs on the host itself (without -H)"
-	docker exec -u admin ctl sh -c "printf 'controller\0apply\0' | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new nodemgr@nodemgr nodemgr" 2>&1 \
+	docker exec -u admin ctl sh -c "printf '%s\0' --khaos-version \"\$$(khaos version | cut -d' ' -f2)\" controller apply | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new nodemgr@nodemgr nodemgr" 2>&1 \
 	  | grep -q "'controller' is not allowed"
 	@echo "--- the controller's name: ctl.h1.khaos.internal is 10.21.1.3, from the controller and from khaos"
 	docker exec ctl getent hosts ctl.h1.khaos.internal | grep -q '^10\.21\.1\.3 '

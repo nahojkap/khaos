@@ -15,6 +15,7 @@ import (
 	"github.com/nahojkap/khaos/internal/ssh"
 	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 const (
@@ -122,7 +123,7 @@ func (p *Proxy) read1(ctx context.Context, id model.HostID, addr, key, knownHost
 		Target:   ssh.Target{Host: id.String(), Addr: "nodemgr@" + addr},
 		Identity: key,
 		Options:  []string{"BatchMode=yes", "StrictHostKeyChecking=accept-new", "UserKnownHostsFile=" + knownHosts},
-		Args:     []string{"proxy", "state"},
+		Args:     version.Stated([]string{"proxy", "state"}),
 		Stdout:   out,
 	})
 	if err == nil && out.over {
