@@ -17,6 +17,6 @@
 //   - A volume is never removed while a node uses it, running or stopped; node commands
 //     never delete one (--purge neither).
 //   - Nothing here follows a symlink to reach, create or delete a volume.
-//   - The lock is the one khaos-nodes.sh's node add takes ('flock 8' on the same file), so
-//     no remove can slip in between its checks and docker run.
+//   - The lock is the one node add takes (flock(2) on the same file), so no remove can
+//     slip in between its checks and the node's start.
 package volume

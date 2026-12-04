@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -49,6 +50,17 @@ type App struct {
 	ConfPath, LogLink string
 	// RefreshDNS writes the DNS records again after a node change (refreshDNS).
 	RefreshDNS func(ctx context.Context)
+
+	// On the host itself:
+	// Home is the checkout khaos was built in (bin/khaos's folder's parent): its
+	// khaos.conf is the default CONF, and its khaos-setup.sh writes the DNS records.
+	Home string
+	// HostDNS writes the DNS records again, with the host's khaos.conf (hostDNS).
+	HostDNS func(ctx context.Context, conf string)
+	Euid    func() int
+	// OutColor: stdout is a terminal, and NO_COLOR isn't set.
+	OutColor bool
+	Sleep    func(time.Duration)
 }
 
 // New is the real App.
@@ -59,6 +71,10 @@ func New(u ui.UI) *App {
 		ConfPath: gate.ConfPath, LogLink: "/var/log/" + gate.LogName,
 	}
 	a.RefreshDNS = a.refreshDNS
+	a.Home, a.HostDNS, a.Euid, a.Sleep = home(), a.hostDNS, os.Geteuid, time.Sleep
+	if st, err := os.Stdout.Stat(); err == nil && os.Getenv("NO_COLOR") == "" {
+		a.OutColor = st.Mode()&os.ModeCharDevice != 0
+	}
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
 			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Roles: gate.EngineRoles(a.Docker),
@@ -68,6 +84,18 @@ func New(u ui.UI) *App {
 		}
 	}
 	return a
+}
+
+// home is the checkout this khaos is in: its executable is CHECKOUT/bin/khaos.
+func home() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	return filepath.Dir(filepath.Dir(exe))
 }
 
 // Main runs a command line (without the program's name) and gives the exit code.
@@ -90,16 +118,47 @@ func (a *App) run(ctx context.Context, g Globals, rest []string) error {
 	if rest[0] == "-h" || rest[0] == "--help" {
 		g, rest = Globals{Debug: g.Debug}, []string{"help"}
 	}
-	for _, c := range a.Table {
-		if c.Path != rest[0] {
-			continue
-		}
-		if c.Run == nil {
-			return a.fallback(append(g.forScript(), rest...))
-		}
-		return a.runPorted(ctx, c, g, rest[1:])
+	c, n := a.match(rest)
+	switch {
+	case c == nil:
+		return unknown(rest[0])
+	case c.Run != nil:
+		return a.runPorted(ctx, c, g, rest[n:])
 	}
-	return unknown(rest[0])
+	if subs := a.local(rest[0]); subs != nil {
+		// a group whose commands run here: the script has none of it
+		if a.wantsHelp(c, rest[1:]) {
+			return nil
+		}
+		return errs.Usagef(fmt.Sprintf("khaos %s %s …", rest[0], strings.Join(subs, "|")), "%s: %s", rest[0], strings.Join(subs, ", "))
+	}
+	return a.fallback(append(g.forScript(), rest...))
+}
+
+// match is the command of the table that args start with (the longest), and its number
+// of words.
+func (a *App) match(args []string) (*Command, int) {
+	var c *Command
+	n := 0
+	for _, x := range a.Table {
+		words := strings.Fields(x.Path)
+		if len(words) > n && len(args) >= len(words) && slices.Equal(args[:len(words)], words) {
+			c, n = x, len(words)
+		}
+	}
+	return c, n
+}
+
+// local are the commands of a group that run here (Run), by their last words; nil for
+// a group without any.
+func (a *App) local(group string) []string {
+	var out []string
+	for _, x := range a.Table {
+		if words := strings.Fields(x.Path); len(words) > 1 && words[0] == group && x.Run != nil {
+			out = append(out, strings.Join(words[1:], " "))
+		}
+	}
+	return out
 }
 
 func (a *App) runPorted(ctx context.Context, c *Command, g Globals, args []string) error {
@@ -117,18 +176,26 @@ func (a *App) runPorted(ctx context.Context, c *Command, g Globals, args []strin
 	return c.Run(ctx, in)
 }
 
-// wantsHelp prints the command's help if args ask for it.
+// wantsHelp prints the command's help (a group's, for a group) if args ask for it.
 func (a *App) wantsHelp(c *Command, args []string) bool {
 	for _, x := range args {
 		if x == "--" {
 			break
 		}
 		if x == "-h" || x == "--help" {
-			a.UI.Printf("%s", commandHelp(c))
+			a.UI.Printf("%s", a.help(c))
 			return true
 		}
 	}
 	return false
+}
+
+// help is a command's help, or a group's: its commands.
+func (a *App) help(c *Command) string {
+	if c.Run != nil || c.Manager != nil {
+		return commandHelp(c)
+	}
+	return groupHelp(c, a.Table)
 }
 
 // Ported is the gate's question: the Go code for an allowed command, or nil if

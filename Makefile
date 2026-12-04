@@ -28,7 +28,7 @@ $(error usage: make suite SUITE=<one of: $(SUITES)>)
 endif
 endif
 
-.PHONY: help lint go-lint unit bin images up test demo demo-core suite down clean
+.PHONY: help lint go-lint unit bin images hostbin up test demo demo-core suite down clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -54,8 +54,13 @@ lint: go-lint ## golangci-lint, shellcheck, hadolint, actionlint; the dev contai
 	    hadolint --config /.hadolint.yaml - < $$f || exit 1; done
 
 # the version of this build: in the binary and on every infrastructure image (not on
-# khaos-node, which has its own releases)
-VERSION ?= 0.0.0-dev+$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+# khaos-node, which has its own releases). The host's khaos-nodes.sh refuses a node
+# manager of another, so a development build's has what isn't committed too: a hash of it.
+DEV_VERSION := $(shell c=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown); \
+  if [ -n "$$(git status --porcelain 2>/dev/null)" ]; then \
+    c=$$c.dirty.$$({ git diff HEAD; git ls-files -oz --exclude-standard | xargs -0r cat; } 2>/dev/null | sha256sum | cut -c1-12); fi; \
+  echo "$$c")
+VERSION ?= 0.0.0-dev+$(DEV_VERSION)
 INFRA    = --label org.opencontainers.image.version=$(VERSION)
 
 images: ## build khaos-bin, khaos-base, khaos-node, khaos-controller, khaos-nodemgr, khaos-proxy and khaos-wg
@@ -66,6 +71,12 @@ images: ## build khaos-bin, khaos-base, khaos-node, khaos-controller, khaos-node
 	docker build $(INFRA) -f images/nodemgr/Dockerfile -t khaos-nodemgr .
 	docker build $(INFRA) -t khaos-proxy images/edge-proxy/
 	docker build $(INFRA) -t khaos-wg images/wg-tools/
+	@$(MAKE) --no-print-directory hostbin
+
+hostbin: ## bin/khaos for this host's khaos-nodes.sh: the node manager's own, from the khaos-bin image
+	mkdir -p bin
+	id=$$(docker create khaos-bin) && { docker cp -q "$$id:/khaos" bin/khaos; rc=$$?; docker container rm "$$id" >/dev/null; exit $$rc; }
+	chmod 755 bin/khaos
 
 # for another platform: make bin GOOS=darwin GOARCH=arm64
 GOOS   ?= linux
@@ -106,7 +117,7 @@ test: up ## run khaos-setup.sh's isolation/DNS tests
 demo: demo-core ## everything: demo-core, then every suite in tests/ (SUITES)
 	@for s in $(SUITES); do printf '\n=== tests/%s.sh\n' "$$s"; KEY=$(KEY) tests/$$s.sh || exit 1; done
 
-demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, jumps, proxy, teardown
+demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node through them, jumps, proxy, teardown
 	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
 	$(SUDO) ./khaos-nodes.sh manager start --key-file $(KEY).pub
 	@echo "--- the node manager is always at .4 (no --ip)"
@@ -117,8 +128,10 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
 	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
 	    || { echo "$$i: $$v"; exit 1; }; done
-	out=$$(docker exec nodemgr khaos node info nodemgr --machine 2>&1); echo "$$out" | grep -qx "short=nodemgr.ctl.h1" && \
-	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node info nodemgr --machine 2>&1)" ]
+	out=$$(docker exec nodemgr khaos node info nodemgr --machine 2>&1); \
+	  want=$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node info nodemgr --machine 2>&1); \
+	  echo "$$out" | grep -qx "short=nodemgr.ctl.h1" && [ "$$out" = "$$want" ] \
+	    || { printf 'khaos:\n%s\nkhaos-nodes.sh:\n%s\n' "$$out" "$$want"; exit 1; }
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
@@ -420,7 +433,7 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	$(SUDO) ./khaos-nodes.sh controller stop --purge
 	! sudo test -e $(STATE)/nodes/ctl
 
-suite: up $(IMAGES) ## one suite in tests/, from a clean start: make suite SUITE=volumes
+suite: up $(IMAGES) hostbin ## one suite in tests/, from a clean start: make suite SUITE=volumes
 	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
 	KEY=$(KEY) tests/$(SUITE).sh
 

@@ -476,18 +476,17 @@ func (n *Nodes) started(ctx context.Context, name string) error {
 	if n.RefreshDNS != nil {
 		n.RefreshDNS(ctx)
 	}
-	n.waitDNS(ctx, name)
+	n.WaitDNS(ctx, name, name+".h"+n.Host.String()+"."+n.Domain)
 	return nil
 }
 
-// waitDNS waits until the node resolves its own name: CoreDNS reads the records every
-// few seconds, and what runs next (ssh) needs it. Not with DNS off, nor for an image
-// without getent.
-func (n *Nodes) waitDNS(ctx context.Context, name string) {
+// WaitDNS waits until the container name resolves fqdn, its own name: CoreDNS reads
+// the records every few seconds, and what runs next (ssh) needs it. Not with DNS off,
+// nor for an image without getent.
+func (n *Nodes) WaitDNS(ctx context.Context, name, fqdn string) {
 	if c, err := n.Docker.Container(ctx, n.DNSContainer); err != nil || c.State != "running" {
 		return
 	}
-	fqdn := name + ".h" + n.Host.String() + "." + n.Domain
 	for i := time.Duration(0); i < dnsWait; i += tick {
 		code, err := n.Docker.Exec(ctx, name, docker.Exec{Argv: []string{"getent", "hosts", fqdn}, Stdout: &bytes.Buffer{}})
 		if err == nil && code == 0 || code == 126 || code == 127 {

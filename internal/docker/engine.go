@@ -275,6 +275,9 @@ func (e *engine) create(ctx context.Context, s Spec) (string, error) {
 		ReadonlyRootfs: s.ReadOnly,
 		CapDrop:        s.CapDrop,
 		SecurityOpt:    s.SecurityOpt,
+		// {} as the docker CLI sends it: some daemons keep a nil map as null, and
+		// '{{index .HostConfig.PortBindings …}}' on null fails (khaos-nodes.sh's cmd_info)
+		PortBindings: network.PortMap{},
 	}
 	if s.PidsLimit > 0 {
 		hc.PidsLimit = &s.PidsLimit

@@ -331,6 +331,38 @@ func Table() []*Command {
 		{Path: "controller", Summary: "this host's controller, ctl"},
 		{Path: "manager", Summary: "this host's node manager"},
 		{
+			Path: "manager start", Run: runManagerStart,
+			Summary: "Start the node manager (or recreate it), with the keys that may use it.",
+			Options: []Option{
+				{"--key", "KEY", "a public key (one or more lines)"},
+				{"--key-file", "FILE", "public keys from FILE"},
+				{"--github", "USER", "USER's public keys on GitHub"},
+				{"--from", "PATTERNS", "only from these addresses (authorized_keys from=)"},
+				{"--image", "IMAGE", "its image (default NODE_MGR_IMAGE)"},
+			},
+			Many:     []string{"--key", "--key-file"},
+			Examples: []string{"sudo khaos manager start --key-file ~/.ssh/id_ed25519.pub", "sudo khaos manager start"},
+			Topic:    "manager",
+		},
+		{
+			Path: "manager stop", Run: runManagerStop,
+			Summary:  "Remove the node manager; its keys and host key stay.",
+			Examples: []string{"sudo khaos manager stop"},
+			Topic:    "manager",
+		},
+		{
+			Path: "manager logs", Args: "[N]", MaxArgs: 1, Run: runManagerLogs,
+			Summary:  "The last N lines (default 50) of its audit log: who ran what.",
+			Examples: []string{"sudo khaos manager logs", "sudo khaos manager logs 500"},
+			Topic:    "manager",
+		},
+		{
+			Path: "manager status", Run: runManagerStatus,
+			Summary:  "Is it running and current; its keys, sync and log. Fails if broken.",
+			Examples: []string{"sudo khaos manager status"},
+			Topic:    "manager",
+		},
+		{
 			Path: "sync", Run: runSync,
 			Summary: "The node manager's main loop: syncs the proxy domains.",
 		},

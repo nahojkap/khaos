@@ -22,13 +22,6 @@ import (
 // /mounts/<name> with --volume), tmpfs, and host folders under MOUNT_ROOTS (from the
 // host only). The node's labels are the only record of them.
 
-// mountDeny are never mounted, nor anything under them or above them; with $STATE_DIR
-// and the folder of khaos.conf.
-var mountDeny = []string{
-	"/", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/dev",
-	"/proc", "/sys", "/run", "/var/run", "/var/lib/docker", "/root",
-}
-
 // plan is a node's mounts, as they'll be: checked, with their labels.
 type plan struct {
 	mounts    []docker.Mount
@@ -225,13 +218,7 @@ func (n *Nodes) hostFolders(ctx context.Context, name model.NodeName) (*hostFold
 		return nil, docker.Explain("can't look at the node manager", err)
 	}
 	h.roots = split(mgr.Labels[model.LabelMountRoots])
-	h.deny = append(slices.Clone(mountDeny), n.StateDir)
-	if real, err := filepath.EvalSymlinks(n.StateDir); err == nil {
-		h.deny = append(h.deny, real)
-	}
-	if c := mgr.Labels[model.LabelConf]; c != "" {
-		h.deny = append(h.deny, filepath.Dir(c))
-	}
+	h.deny = model.MountDeny(n.StateDir, mgr.Labels[model.LabelConf])
 	cs, err := n.Docker.Containers(ctx, model.LabelNode+"="+model.KindKhaos)
 	if err != nil {
 		return nil, docker.Explain("can't list the khaos nodes", err)
@@ -266,13 +253,8 @@ func (h *hostFolders) ok(m model.HostMount) error {
 	if st, err := os.Lstat(src); err != nil || !st.IsDir() {
 		return &errs.Error{What: fmt.Sprintf("--mount: '%s' isn't a folder (only folders: no files, sockets, devices or FIFOs)", src)}
 	}
-	for _, e := range h.deny {
-		if e != "/" {
-			e = strings.TrimSuffix(e, "/")
-		}
-		if model.Nests(src, e) {
-			return &errs.Error{What: fmt.Sprintf("--mount: '%s' is, is under or contains %s — never mounted", src, e)}
-		}
+	if e, hit := model.DenyHit(src, h.deny); hit {
+		return &errs.Error{What: fmt.Sprintf("--mount: '%s' is, is under or contains %s — never mounted", src, e)}
 	}
 	nodes := make([]string, 0, len(h.others))
 	for o := range h.others {

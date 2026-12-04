@@ -304,11 +304,12 @@ The node manager holds the Docker socket, so it's locked down:
   itself for nodes or the proxy. It hands the command to the node manager with
   `docker exec` (no SSH), into the same gate. As the host's root, that caller
   may also manage the controller (`controller start/stop`) and the proxy. Only
-  `manager start/stop/logs` run directly on the host, so the node manager must be
-  running for anything else. It runs its own copy of `khaos-nodes.sh` and
-  `khaos-setup.sh`, built into its image; after updating them, `make images` and
-  `manager start`. Until then the host's commands are refused (a newer script would
-  pass options the old copy doesn't know), and `manager status` says so.
+  `manager start/stop/logs/status` run directly on the host (khaos itself: the
+  checkout's `bin/khaos`), so the node manager must be running for anything else. Its
+  khaos must be the same version as `bin/khaos`; `make images` builds both. After an
+  update, `make images` and `manager start`. Until then the host's commands are refused
+  (a newer khaos would pass options the old one doesn't know), and `manager status`
+  says so.
 - **Audit log:** every command, allowed or refused, is logged with the caller's IP and
   SSH key fingerprint, or `host:<user>` for the host's own commands. Tailscale auth
   keys are blanked out.
@@ -485,13 +486,8 @@ can jump through another host's `ctl`.
 # 1. configuration
 cp khaos.conf.example khaos.conf        # allow-lists etc.; `up` asks for the HOST_ID
 
-# 2. images
-docker build --target base -t khaos-base images/khaos-node/   # controller + manager base
-docker build -t khaos-node images/khaos-node/                 # + claude, copilot, codex, gemini
-docker build -f images/controller-node/Dockerfile -t khaos-controller .
-docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
-docker build -t khaos-proxy images/edge-proxy/
-docker build -t khaos-wg images/wg-tools/              # only needed without wireguard-tools
+# 2. images, and bin/khaos (the node manager's khaos, for khaos-nodes.sh on the host)
+make images                                     # each image: see 'images:' in the Makefile
 
 # 3. networks, firewall, DNS (as root)
 ./khaos-setup.sh up
@@ -1053,8 +1049,8 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `--ssh-config` on `node add`, `node remove`, `controller start`, `controller stop`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`), else on a host that host's `ctl` (its host key pinned too); none in a controller, and none for `ctl`'s own entry (its fixed address). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
 | `controller start [key options] [--ts-authkey KEY \| --ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
 | `controller stop [--purge]` | remove its container, keeping its keys and host key (`--purge`: those too); `controller start` brings it back (host only; refused while khaos nodes exist) |
-| `manager start [key options]` / `manager stop` | the node manager, always at `.4` (host only) |
-| `controller status` · `manager status` | health checks, one line each: `ok`, `!!` (works, but look at it) or `xx` (broken; exit 1). Read straight from Docker on the host, so they work while the node manager is down (host only). **Controller:** running and healthy; made from `khaos.conf` as it is now (else `controller start`); its keys; as a gateway: logged in, its subnet route approved, the tunnel relayed, and how it reaches each peer's gateway: direct, through Tailscale's relay (slower), offline, missing from the tailnet, or through the khaos tunnel itself (a loop: Tailscale inside the tunnel that runs over Tailscale). **Manager:** running and healthy; current image, `khaos.conf` and `MOUNT_ROOTS` (else `manager start`); its scripts are the host's; its keys; the proxy-domain sync with each peer host; its last log entry |
+| `manager start [key options]` / `manager stop` | the node manager, always at `.4` (host only); its image must be `bin/khaos`'s version |
+| `controller status` · `manager status` | health checks, one line each: `ok`, `!!` (works, but look at it) or `xx` (broken; exit 1). Read straight from Docker on the host, so they work while the node manager is down (host only). **Controller:** running and healthy; made from `khaos.conf` as it is now (else `controller start`); its keys; as a gateway: logged in, its subnet route approved, the tunnel relayed, and how it reaches each peer's gateway: direct, through Tailscale's relay (slower), offline, missing from the tailnet, or through the khaos tunnel itself (a loop: Tailscale inside the tunnel that runs over Tailscale). **Manager:** running and healthy; current image, `khaos.conf` and `MOUNT_ROOTS` (else `manager start`); its khaos is the host's version (`bin/khaos`); its keys; the proxy-domain sync with each peer host; its last log entry |
 | `manager logs [N]` | the node manager's audit log: every node, volume, cred, trust-group and proxy command, the host's own too, secrets redacted (host only; also in `docker logs nodemgr`) |
 | `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |
 | `proxy start --update-nodes` | give existing khaos nodes without a proxy the settings in `/etc/profile.d/khaos-proxy.sh`: new SSH sessions use it. A container's environment can't change, so the node's app gets it only when the node is recreated (`node add NAME --replace`, with `NODE_PROXY` set). Nodes with their own `--proxy` are left alone |
@@ -1086,7 +1082,7 @@ notes it uses.
 make lint      # shellcheck + hadolint + golangci-lint
 make unit      # Go unit tests (in Docker, no Go needed)
 make bin       # the khaos binary, in bin/
-make images    # build the images
+make images    # build the images, and bin/khaos from them (make hostbin: only that)
 make test      # khaos-setup.sh up + isolation/DNS tests
 make demo      # demo-core, then every suite in tests/
 make demo-core # node manager + controller; add/ssh/remove a khaos node through it
