@@ -85,6 +85,11 @@ func newClient(t *testing.T, conf string) *client {
 			return "khaos " + version.Version + "\n", "", 0
 		case nodemgr.Binary + " gate":
 			args := strings.Split(strings.TrimSuffix(x.Stdin, "\x00"), "\x00")
+			if len(args) < 2 || args[0] != version.Arg || args[1] != version.Version {
+				t.Errorf("the gate got no version first: %q", args)
+			} else {
+				args = args[2:]
+			}
 			c.gates = append(c.gates, gateCall{args, x.Env})
 			if c.onGate != nil {
 				return c.onGate(args)
@@ -101,6 +106,11 @@ func newClient(t *testing.T, conf string) *client {
 		Now:    func() time.Time { return time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC) },
 		Euid:   func() int { return 0 }, Home: c.dir, Sleep: func(time.Duration) {},
 		SSH: func(_ context.Context, x ssh.Call) error {
+			if len(x.Args) < 2 || x.Args[0] != version.Arg || x.Args[1] != version.Version {
+				t.Errorf("ssh: no version first: %q", x.Args)
+			} else {
+				x.Args = x.Args[2:] // the command, as the tests check it
+			}
 			c.ssh = append(c.ssh, x)
 			if c.onSSH != nil {
 				return c.onSSH(x)

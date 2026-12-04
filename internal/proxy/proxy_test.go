@@ -18,6 +18,7 @@ import (
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/ssh"
 	"github.com/nahojkap/khaos/internal/ui/uitest"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 var now = time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
@@ -55,6 +56,11 @@ func setup(t *testing.T) *fixture {
 		StateDir: f.state, Host: id("1"), CtrlPrefix: "10.21", Peers: []model.HostID{id("3"), id("2"), id("1"), id("2")},
 		Interval: 30, Container: "edge-proxy", Docker: f.engine, UI: f.ui, Now: func() time.Time { return now },
 		SSH: func(_ context.Context, c ssh.Call) error {
+			if len(c.Args) < 2 || c.Args[0] != version.Arg || c.Args[1] != version.Version {
+				t.Errorf("sync: no version first: %q", c.Args)
+			} else {
+				c.Args = c.Args[2:]
+			}
 			f.sshCalls = append(f.sshCalls, c)
 			out, ok := f.peers[c.Target.Addr]
 			if !ok {

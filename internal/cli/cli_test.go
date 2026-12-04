@@ -238,12 +238,12 @@ func TestGate(t *testing.T) {
 	a := &App{
 		Table: Table(), UI: &ui.Term{Out: &out, Err: &errOut},
 		Env:    []string{"KHAOS_CALLER=host:admin"},
-		Stdin:  strings.NewReader("node\x00list\x00"),
+		Stdin:  strings.NewReader(strings.Join(version.Stated([]string{"node", "list"}), "\x00") + "\x00"),
 		Docker: func() (docker.Engine, error) { return nil, errors.New("no docker here") },
 	}
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
-			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Ported: a.Ported,
+			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Ported: a.Ported, Version: version.Version,
 			Roles: func(context.Context, string) (string, error) { return "", nil },
 			Umask: func(int) int { return 0 }, Now: time.Now,
 			Conf: dir + "/khaos.conf", SyncKeys: dir + "/sync", Console: dir + "/console",
@@ -255,7 +255,7 @@ func TestGate(t *testing.T) {
 	if code := a.Main(context.Background(), []string{"gate"}); code != 1 || !strings.Contains(errOut.String(), "no docker here") {
 		t.Errorf("exit %d, %s", code, errOut.String())
 	}
-	a.Stdin = strings.NewReader("manager\x00stop\x00")
+	a.Stdin = strings.NewReader(strings.Join(version.Stated([]string{"manager", "stop"}), "\x00") + "\x00")
 	errOut.Reset()
 	if code := a.Main(context.Background(), []string{"gate"}); code != 2 ||
 		errOut.String() != "khaos: 'manager' is not a node-manager command\n" {

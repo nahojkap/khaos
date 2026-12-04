@@ -14,6 +14,7 @@ import (
 	"github.com/nahojkap/khaos/internal/docker/dockertest"
 	"github.com/nahojkap/khaos/internal/errs"
 	"github.com/nahojkap/khaos/internal/ui/uitest"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 // a key and its fingerprint, as ssh-keygen -lf shows it
@@ -21,6 +22,8 @@ const (
 	testKey = "AAAAC3NzaC1lZDI1NTE5AAAAICaNSHteD8du/vLpRkQYQlh9LhAjS3oXfBDFwyC6tARq"
 	testFP  = "SHA256:Ern95cOwq7Lc2OXGeU1sHOH4gWGjpeUHv2vWoU0FvPo"
 	stamp   = "2026-12-02T08:00:00+00:00"
+	// the gate's khaos, and its callers'
+	testVersion = "1.4.2"
 )
 
 type world struct {
@@ -52,7 +55,8 @@ func newWorld(t *testing.T, env ...string) *world {
 				return nil
 			}
 		},
-		Umask: func(m int) int { w.umask = m; return 0 },
+		Umask:   func(m int) int { w.umask = m; return 0 },
+		Version: testVersion,
 		Now: func() time.Time {
 			return time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
 		},
@@ -71,7 +75,7 @@ func write(t *testing.T, path, s string) {
 
 func (w *world) run(t *testing.T, args ...string) error {
 	t.Helper()
-	w.g.Stdin = strings.NewReader(nul(args...))
+	w.g.Stdin = strings.NewReader(nul(append([]string{version.Arg, testVersion}, args...)...))
 	return w.g.Run(context.Background())
 }
 
@@ -230,6 +234,10 @@ func TestInput(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 	w.g.Stdin = strings.NewReader("")
+	if err := w.g.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "didn't say its khaos version") {
+		t.Errorf("%v", err)
+	}
+	w.g.Stdin = strings.NewReader(nul(version.Arg, testVersion))
 	if err := w.g.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "no command") {
 		t.Errorf("%v", err)
 	}
@@ -434,5 +442,36 @@ func TestPortedSecrets(t *testing.T) {
 	if !reflect.DeepEqual(got.Args, []string{"cred", "set", "claude"}) || got.Trust != TrustHost ||
 		got.Client != "host:admin -" || got.Secrets[EnvCredValue].Reveal() != "S3CR3T" || len(got.Secrets) != 1 {
 		t.Errorf("%+v", got)
+	}
+}
+
+// a caller says its khaos version first; another X.Y (or none) is refused, logged, and
+// nothing runs
+func TestCallerVersion(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{
+		{[]string{"node", "list"}, "the caller didn't say its khaos version (an older khaos?): it must be the same X.Y as this node manager's khaos 1.4.2"},
+		{[]string{version.Arg}, "didn't say its khaos version"},
+		{[]string{version.Arg, "1.5.0", "node", "list"}, "khaos 1.5.0 can't use this node manager's khaos 1.4.2: they must be the same X.Y"},
+		{[]string{version.Arg, "0.0.0-dev+abc", "node", "list"}, "khaos 0.0.0-dev+abc can't use"},
+		{[]string{version.Arg, "1.3.9\x1b[2J", "node", "list"}, `khaos 1.3.9\x1b[2J can't use`},
+	} {
+		w := newWorld(t, "SSH_CLIENT=10.21.2.3 51000 22")
+		w.g.Stdin = strings.NewReader(nul(c.in...))
+		err := w.g.Run(context.Background())
+		if errs.ExitCode(err) != errs.ExitUsage || !strings.Contains(err.Error(), c.want) || w.reqs != nil {
+			t.Errorf("%q: %v (ran %+v)", c.in, err, w.reqs)
+		}
+		if got := w.log(t); len(got) != 1 || !strings.Contains(got[0], "DENIED: ") {
+			t.Errorf("%q: log %q", c.in, got)
+		}
+	}
+	// a patch release apart: fine
+	w := newWorld(t, "SSH_CLIENT=10.21.2.3 51000 22")
+	w.g.Stdin = strings.NewReader(nul(version.Arg, "1.4.9", "node", "list"))
+	if err := w.g.Run(context.Background()); err != nil || len(w.reqs) != 1 || strings.Join(w.reqs[0].Args, " ") != "node list" {
+		t.Errorf("1.4.9: %v %+v", err, w.reqs)
 	}
 }

@@ -102,7 +102,7 @@ func New(u ui.UI) *App {
 			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Roles: gate.EngineRoles(a.Docker),
 			Umask: unix.Umask, Now: time.Now,
 			Conf: gate.ConfPath, SyncKeys: gate.SyncKeysPath, Console: gate.ConsolePath,
-			Ported: a.Ported,
+			Ported: a.Ported, Version: version.Version,
 		}
 	}
 	return a

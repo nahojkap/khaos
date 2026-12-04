@@ -3,6 +3,7 @@ package gate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 // Where the node manager keeps what the gate reads. They come from the image and the
@@ -38,6 +40,8 @@ type Gate struct {
 	Now   func() time.Time
 	// Conf, SyncKeys and Console are paths; the constants above in the node manager.
 	Conf, SyncKeys, Console string
+	// Version is this khaos's: callers must be Compatible with it.
+	Version string
 	// Ported is the Go code for an allowed command, run in this process; nil for one
 	// khaos doesn't have.
 	Ported func(args []string) Handler
@@ -71,6 +75,15 @@ func (g *Gate) Run(ctx context.Context) error {
 	if err != nil {
 		return refuse(a, err.Error(), nil)
 	}
+	// who sends it: a khaos of this one's X.Y, said first (version.Stated)
+	if len(args) < 2 || args[0] != version.Arg {
+		return refuse(a, "the caller didn't say its khaos version (an older khaos?): it must be the same X.Y as this node manager's khaos "+g.Version, args)
+	}
+	if theirs := args[1]; !version.Compatible(theirs, g.Version) {
+		return refuse(a, fmt.Sprintf("khaos %s can't use this node manager's khaos %s: they must be the same X.Y — update the older one (install.sh, or make images), and on its host: khaos manager start",
+			util.Printable(theirs), g.Version), args[2:])
+	}
+	args = args[2:]
 	keys, err := store.Read(g.SyncKeys)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		g.UI.Warnf("can't read the sync keys (%s): %s", g.SyncKeys, util.Printable(err.Error()))

@@ -402,7 +402,7 @@ func (a *App) toManager(ctx context.Context, h *host, args []string, out io.Writ
 	}
 	code, err := d.Exec(ctx, nodemgr.Name, docker.Exec{
 		Argv: []string{nodemgr.Binary, "gate"}, Env: []string{"KHAOS_CALLER=host:" + a.caller()},
-		Stdin: strings.NewReader(nulJoin(args)), Stdout: out, Stderr: errWriter{a.UI},
+		Stdin: strings.NewReader(nulJoin(version.Stated(args))), Stdout: out, Stderr: errWriter{a.UI},
 	})
 	switch {
 	case err != nil:
@@ -488,7 +488,7 @@ func (a *App) toHosts(ctx context.Context, g Globals, w *where, args, secrets []
 			err = a.SSH(ctx, ssh.Call{
 				Target:   ssh.Target{Host: id.String(), Addr: "nodemgr@" + addr, Sudo: sudo},
 				Identity: g.Identity, Jump: a.jump(g, false, w.onHost), Options: p.options(id),
-				Args: args, Secrets: secrets, Stdout: out, Stderr: errWriter{a.UI},
+				Args: version.Stated(args), Secrets: secrets, Stdout: out, Stderr: errWriter{a.UI},
 			})
 		}
 		if err == nil {

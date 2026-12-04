@@ -1,6 +1,9 @@
 package version
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestImages(t *testing.T) {
 	// a development build: what make images tags
@@ -23,5 +26,31 @@ func TestImages(t *testing.T) {
 	}
 	if !Released() || NodeImage() != "ghcr.io/o/khaos-node:latest" {
 		t.Errorf("release: %v %s", Released(), NodeImage())
+	}
+}
+
+func TestCompatible(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		ok   bool
+	}{
+		{"1.2.3", "1.2.9", true},
+		{"1.2.3", "1.3.0", false},
+		{"2.2.3", "1.2.3", false},
+		{"0.0.0-dev+abc", "0.0.0-dev+def.dirty.123", true},
+		{"0.0.0-dev+abc", "1.0.0", false},
+		{"1.2", "1.2.0", false},
+		{"", "", false},
+		{"x.y.z", "x.y.z", false},
+		{"1.2.3; id", "1.2.3", true}, // X.Y is all it reads: the rest is the sender's business
+	} {
+		if got := Compatible(c.a, c.b); got != c.ok {
+			t.Errorf("Compatible(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+	defer func(v string) { Version = v }(Version)
+	Version = "1.2.3"
+	if got := Stated([]string{"node", "list"}); strings.Join(got, " ") != "--khaos-version 1.2.3 node list" {
+		t.Errorf("%q", got)
 	}
 }
