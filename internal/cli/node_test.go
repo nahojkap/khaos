@@ -66,7 +66,7 @@ func TestNodeAddThroughTheGate(t *testing.T) {
 	m.engine.All = append(m.engine.All, docker.Container{
 		Name: "ctl", State: "running", Labels: map[string]string{model.LabelNode: model.KindController, model.LabelSSHUser: "admin"},
 	})
-	m.engine.Images = map[string]docker.Image{"khaos-node:latest": {ID: "sha256:n"}}
+	m.engine.Images = map[string]docker.Image{"khaos-node:latest": {ID: "sha256:n", Labels: map[string]string{model.LabelNodeInterface: "1"}}}
 	m.engine.OnRun = func(s docker.Spec) error {
 		p := filepath.Join(m.state, "nodes", s.Name, "hostkeys", "ssh_host_ed25519_key.pub")
 		return os.WriteFile(p, []byte(trustKey("C")+" root@uc\n"), 0o644)

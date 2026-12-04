@@ -138,7 +138,7 @@ func TestCredNoHostID(t *testing.T) {
 // the login container: the host's settings; only for the host itself
 func TestCredLoginContainer(t *testing.T) {
 	m := proxyManager(t, nil, "NODE_PROXY=http://10.20.0.10:3128", "NODE_IMAGE=kn:1", "KHAOS_NET=kh", "DNS_DOMAIN=k.test")
-	m.engine.Images = map[string]docker.Image{"kn:1": {ID: "sha256:n"}}
+	m.engine.Images = map[string]docker.Image{"kn:1": {ID: "sha256:n", Labels: map[string]string{model.LabelNodeInterface: "1"}}}
 	m.engine.All = []docker.Container{{Name: "edge-proxy", State: "running", Labels: map[string]string{model.LabelNode: model.KindProxy}, Env: []string{"PROXY_MODE=open"}}}
 	if code := m.gate("cred", "login-create", "claude"); code != 0 || m.out.String() != "khaos-cred-login\n" || m.err.String() != "" {
 		t.Fatalf("exit %d, %q %q", code, m.out.String(), m.err.String())
