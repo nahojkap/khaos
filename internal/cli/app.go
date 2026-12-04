@@ -83,7 +83,7 @@ func New(u ui.UI) *App {
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
 			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Roles: gate.EngineRoles(a.Docker),
-			Script: a.Script, Exec: a.Exec, Umask: unix.Umask, Now: time.Now,
+			Umask: unix.Umask, Now: time.Now,
 			Conf: gate.ConfPath, SyncKeys: gate.SyncKeysPath, Console: gate.ConsolePath,
 			Ported: a.Ported,
 		}

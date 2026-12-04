@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/version"
@@ -222,35 +223,35 @@ func TestTable(t *testing.T) {
 	}
 }
 
-// 'khaos gate' runs the node manager's gate on the App's stdin, environment and exec
+// 'khaos gate' runs the node manager's gate on the App's stdin and environment, and an
+// allowed command in this process
 func TestGate(t *testing.T) {
 	var out, errOut bytes.Buffer
-	var argv []string
 	dir := t.TempDir()
 	a := &App{
-		Table: Table(), UI: &ui.Term{Out: &out, Err: &errOut}, Script: "/s/khaos-nodes.sh",
-		Env:   []string{"KHAOS_CALLER=host:admin"},
-		Stdin: strings.NewReader("node\x00list\x00"),
-		Exec:  func(_ string, a, _ []string) error { argv = a; return errors.New("exec: no such file") },
+		Table: Table(), UI: &ui.Term{Out: &out, Err: &errOut},
+		Env:    []string{"KHAOS_CALLER=host:admin"},
+		Stdin:  strings.NewReader("node\x00list\x00"),
+		Docker: func() (docker.Engine, error) { return nil, errors.New("no docker here") },
 	}
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
-			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Script: a.Script, Exec: a.Exec,
+			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Ported: a.Ported,
 			Roles: func(context.Context, string) (string, error) { return "", nil },
 			Umask: func(int) int { return 0 }, Now: time.Now,
 			Conf: dir + "/khaos.conf", SyncKeys: dir + "/sync", Console: dir + "/console",
 		}
 	}
-	if err := os.WriteFile(dir+"/khaos.conf", []byte("STATE_DIR="+dir+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(dir+"/khaos.conf", []byte("HOST_ID=1\nSTATE_DIR="+dir+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := a.Main(context.Background(), []string{"gate"}); code != 1 || !slices.Equal(argv, []string{"/s/khaos-nodes.sh", "node", "list"}) {
-		t.Errorf("exit %d, exec %q, %s", code, argv, errOut.String())
+	if code := a.Main(context.Background(), []string{"gate"}); code != 1 || !strings.Contains(errOut.String(), "no docker here") {
+		t.Errorf("exit %d, %s", code, errOut.String())
 	}
-	a.Stdin, argv = strings.NewReader("manager\x00stop\x00"), nil
+	a.Stdin = strings.NewReader("manager\x00stop\x00")
 	errOut.Reset()
-	if code := a.Main(context.Background(), []string{"gate"}); code != 2 || argv != nil ||
+	if code := a.Main(context.Background(), []string{"gate"}); code != 2 ||
 		errOut.String() != "khaos: 'manager' is not a node-manager command\n" {
-		t.Errorf("exit %d, exec %q, %q", code, argv, errOut.String())
+		t.Errorf("exit %d, %q", code, errOut.String())
 	}
 }

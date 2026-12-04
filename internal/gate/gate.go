@@ -6,7 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -31,27 +30,23 @@ const (
 
 // Gate is the gate, with the outside world it needs.
 type Gate struct {
-	Env    []string
-	Stdin  io.Reader
-	UI     ui.UI
-	Roles  RoleFunc
-	Script string // what runs an allowed command
-	// Exec replaces this process; it returns only if it fails.
-	Exec  func(path string, argv, env []string) error
+	Env   []string
+	Stdin io.Reader
+	UI    ui.UI
+	Roles RoleFunc
 	Umask func(mask int) int
 	Now   func() time.Time
 	// Conf, SyncKeys and Console are paths; the constants above in the node manager.
 	Conf, SyncKeys, Console string
-	// Ported is the Go code for an allowed command, run in this process; nil (or a nil
-	// Handler) while khaos-nodes.sh still runs it.
+	// Ported is the Go code for an allowed command, run in this process; nil for one
+	// khaos doesn't have.
 	Ported func(args []string) Handler
 }
 
 // Handler runs an allowed command in the gate's process.
 type Handler func(ctx context.Context, r *Request) error
 
-// Request is an allowed command, with what the gate knows about it: what the script
-// gets in its environment.
+// Request is an allowed command, with what the gate knows about it.
 type Request struct {
 	Args     []string                // without the secrets
 	Trust    string                  // TrustHost or TrustRemote
@@ -92,20 +87,13 @@ func (g *Gate) Run(ctx context.Context) error {
 	if d.Audit {
 		a.write(command(args))
 	}
-	if g.Ported != nil {
-		if h := g.Ported(d.Args); h != nil {
-			r := d.request(c, stateDir)
-			r.Conf = cf
-			return h(ctx, r)
-		}
+	h := g.Ported(d.Args)
+	if h == nil {
+		return &errs.Error{What: "'" + util.Printable(d.Args[0]) + "' isn't a command of this node manager", Exit: errs.ExitUsage}
 	}
-	err = g.Exec(g.Script, append([]string{g.Script}, d.Args...), d.environ(g.Env, c))
-	return &errs.Error{
-		What:  "the node manager can't run " + g.Script,
-		Why:   "its image is broken",
-		Fix:   []string{"on its host: khaos-nodes.sh manager start"},
-		Cause: err,
-	}
+	r := d.request(c, stateDir)
+	r.Conf = cf
+	return h(ctx, r)
 }
 
 // refuse logs a denial and is the error the caller sees; args, if known, go in the log.
@@ -131,7 +119,7 @@ func LoadConf(path string) (*conf.Conf, string, error) {
 	return nil, "", &errs.Error{
 		What:  "the node manager can't read the host's khaos.conf",
 		Why:   util.Printable(err.Error()),
-		Fix:   []string{"keep khaos.conf to plain NAME=VALUE and NAME=( … ) lines, then on its host: khaos-nodes.sh manager start"},
+		Fix:   []string{"keep khaos.conf to plain NAME=VALUE and NAME=( … ) lines, then on its host: khaos manager start"},
 		Cause: err,
 	}
 }
@@ -160,30 +148,6 @@ func (d *Decision) request(c Caller, stateDir string) *Request {
 		}
 	}
 	return r
-}
-
-// what the gate sets for the script; never taken from the caller's environment
-var gateEnv = []string{"NODEMGR", "KHAOS_TRUST", "KHAOS_CLIENT", "KHAOS_CALLER", EnvCredValue, EnvTSAuthKey}
-
-// environ is the script's environment: the gate's own, with what the gate decides.
-func (d *Decision) environ(base []string, c Caller) []string {
-	env := make([]string, 0, len(base)+len(gateEnv))
-	for _, e := range base {
-		k, _, _ := strings.Cut(e, "=")
-		if !slices.Contains(gateEnv, k) {
-			env = append(env, e)
-		}
-	}
-	env = append(env, "NODEMGR=1", "KHAOS_TRUST="+d.Trust, "KHAOS_CLIENT="+c.String())
-	if c.Host != "" {
-		env = append(env, "KHAOS_CALLER="+c.Host)
-	}
-	for _, k := range []string{EnvCredValue, EnvTSAuthKey} {
-		if v, ok := d.Secrets[k]; ok {
-			env = append(env, k+"="+v)
-		}
-	}
-	return env
 }
 
 func environ(env []string) map[string]string {

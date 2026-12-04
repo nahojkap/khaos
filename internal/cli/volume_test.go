@@ -52,7 +52,7 @@ func newManager(t *testing.T) *manager {
 	}
 	m.a.Gate = func() *gate.Gate {
 		return &gate.Gate{
-			Env: m.a.Env, Stdin: m.a.Stdin, UI: m.a.UI, Script: m.a.Script, Exec: m.a.Exec,
+			Env: m.a.Env, Stdin: m.a.Stdin, UI: m.a.UI,
 			Roles: func(context.Context, string) (string, error) { return "", nil },
 			Umask: func(int) int { return 0 }, Now: time.Now,
 			Conf: filepath.Join(dir, "khaos.conf"), SyncKeys: filepath.Join(dir, "sync"), Console: filepath.Join(dir, "console"),
