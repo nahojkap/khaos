@@ -1162,7 +1162,8 @@ pull request that changes it runs it dry (nothing pushed, a throwaway key).
 `node-YYYY.MM.DD` from `main`. `.github/workflows/node-release.yml` builds it for amd64
 and arm64, pushes `ghcr.io/nahojkap/khaos-node:YYYY.MM.DD` and `:latest`, signs it with
 cosign (keyless) and makes a GitHub release listing the tools' versions (never marked
-"latest": that's khaos's). Its labels say what's in it: `khaos.tool.claude`, … and
+"latest": that's khaos's). It's built FROM the newest khaos release's `khaos-base`, by
+digest (`khaos.base` says which). Its labels say what's in it: `khaos.tool.claude`, … and
 `khaos.node-interface`, the version of what khaos relies on inside a node. Run the
 workflow by hand for a dry run (both built, nothing pushed). Every Monday,
 `.github/workflows/node-pins.yml` checks for newer releases of the pinned tools and opens

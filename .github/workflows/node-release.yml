@@ -1,5 +1,7 @@
 # A khaos-node release (docs/adr/0002, "Versions, releases, images"): the workload image,
-# released on its own line, not with khaos. On a tag node-YYYY.MM.DD: built for amd64 and
+# released on its own line, not with khaos. It's built FROM the newest khaos release's
+# khaos-base, by digest (its khaos.base label says which; before the first khaos release,
+# this commit's). On a tag node-YYYY.MM.DD: built for amd64 and
 # arm64, pushed to ghcr.io/<owner>/khaos-node as :YYYY.MM.DD and :latest, signed with
 # cosign (keyless: this workflow's identity), checked, and a GitHub release with the tool
 # versions in it. Run by hand (workflow_dispatch), or on a pull request that changes the
@@ -62,12 +64,31 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: steps.v.outputs.push == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # a dry run too: the released khaos-base may be private
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: the base, the newest khaos release's khaos-base, by digest (none yet - this commit's)
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          tag=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
+          if [ -z "$tag" ]; then
+            echo "no khaos release yet: khaos-base from this commit"
+            { echo "arg=base"; echo "label=khaos-base from $GITHUB_SHA"; } >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          repo="ghcr.io/${OWNER,,}/khaos-base"
+          digest=$(docker buildx imagetools inspect "$repo:${tag#v}" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $repo:${tag#v}"; exit 1; }
+          echo "khaos-base of khaos $tag: $repo@$digest"
+          { echo "arg=$repo@$digest"; echo "label=$repo:${tag#v}@$digest"; } >>"$GITHUB_OUTPUT"
 
       - name: build (and push) khaos-node, amd64 and arm64
         id: bake
@@ -82,12 +103,14 @@ jobs:
             node.labels.org.opencontainers.image.version=${{ steps.v.outputs.version }}
             node.labels.org.opencontainers.image.revision=${{ github.sha }}
             node.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            node.labels.khaos.base=khaos-base from ${{ github.sha }}
+            node.args.NODE_BASE=${{ steps.base.outputs.arg }}
+            node.labels.khaos.base=${{ steps.base.outputs.label }}
 
       - name: what it was built with (and that the labels are there)
         id: tools
         env:
           VERSION: ${{ steps.v.outputs.version }}
+          BASE: ${{ steps.base.outputs.label }}
         run: |
           # the pinned versions, as the Dockerfile has them: the image's labels say the same
           tools=$(sed -n 's/^ARG \(HC\|CLAUDE\|COPILOT\|CODEX\|GEMINI\|GH\|AWSCLI\)_VERSION=/\1 /p' images/khaos-node/Dockerfile \
@@ -96,7 +119,7 @@ jobs:
           grep -q '^LABEL khaos.node-interface="1"' images/khaos-node/Dockerfile
           {
             echo "notes<<EOF"
-            echo "khaos-node $VERSION — node interface 1, built from ${GITHUB_SHA::12}"
+            echo "khaos-node $VERSION — node interface 1, built from ${GITHUB_SHA::12}, on $BASE"
             echo
             printf '%s\n' "$tools" | while read -r t v; do echo "- $t $v"; done
             echo "EOF"
