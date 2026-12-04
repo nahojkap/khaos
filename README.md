@@ -1115,6 +1115,20 @@ CI (`.github/workflows/ci.yml`) runs `make lint` on every push, and `make test`,
 `make demo-core` and each suite on pull requests to `main` and on `main`, on
 GitHub-hosted runners (images built once with `docker-bake.hcl`, from a shared cache).
 
+**Releasing khaos-node** (the workload image, on a release line of its own): push a tag
+`node-YYYY.MM.DD` from `main`. `.github/workflows/node-release.yml` builds it for amd64
+and arm64, pushes `ghcr.io/nahojkap/khaos-node:YYYY.MM.DD` and `:latest`, signs it with
+cosign (keyless) and makes a GitHub release listing the tools' versions (never marked
+"latest": that's khaos's). Its labels say what's in it: `khaos.tool.claude`, … and
+`khaos.node-interface`, the version of what khaos relies on inside a node. Run the
+workflow by hand for a dry run (both built, nothing pushed). Check a release:
+
+```bash
+cosign verify ghcr.io/nahojkap/khaos-node:2026.12.04 \
+  --certificate-identity-regexp '^https://github.com/nahojkap/khaos/.github/workflows/node-release.yml@refs/tags/node-' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 The sandbox is a single host. WireGuard between hosts and Tailscale need real hosts to
 test. `tests/wg-relay.sh` stands in for them: two hosts' tunnel through two gateways'
 relay rules, over a Docker network in Tailscale's place.
