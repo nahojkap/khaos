@@ -40,7 +40,7 @@ Tests: `tests/creds.sh`
 `set`, `remove`, `list`, `push` and `clear` run in the node manager as `khaos`
 (`internal/cred`, `internal/grant`), and so do what `node add` gives a new node and the
 login container (`login-create`, `login-done`); `login`, `share` and the prompt are
-still `khaos-nodes.sh`'s on the host.
+still `khaos`'s on the host.
 
 - `--tag` and `--nodes` at most once each; both given: both must match.
 - `--nodes`: comma-separated node names or globs, each `^[a-z0-9*?-]{1,63}$` (`*` any
@@ -127,7 +127,7 @@ had codex.
 
 ## 8. Docs, invariants
 
-- `khaos-nodes.sh` usage; README "Coding agents"; CLAUDE.md invariant; this spec.
+- `khaos` usage; README "Coding agents"; CLAUDE.md invariant; this spec.
 - `khaos-node` image: Codex (static binary) and Gemini (npm tarball, Debian Node.js),
   pinned by sha256 / sha512 integrity; `/etc/gemini-cli/settings.json` turns off
   Gemini's update checks; `/etc/profile.d/khaos-creds.sh`; the system gitconfig makes
@@ -165,12 +165,12 @@ had codex.
 13. `cred clear`: only the picked nodes; `cred list` shows `missing`; store unchanged.
 14. Remote (ctl): set (with scope), list (`by` = ctl's address and key), push; the gate
     refuses `--value-file`, two `--value`s, `share`, `login-create`, missing provider,
-    `list` with arguments; `khaos-nodes.sh` in the node manager has no `cred`; `cred
+    `list` with arguments; `khaos` in the node manager has no `cred`; `cred
     login` from ctl refused.
 15. `node remove --purge` drops the node's record.
 16. `cred login`: other providers, no terminal, `--to` this host or not digits,
     `--value`: refused; `login-create`/`login-done` refused remotely (and by
-    `khaos-nodes.sh` in the node manager); `share` refused remotely, without `--to`, to this host, when not stored.
+    `khaos` in the node manager); `share` refused remotely, without `--to`, to this host, when not stored.
 17. The login container's settings (user, entrypoint, command, read-only, capabilities,
     `no-new-privileges`, TTY, label, not privileged, only the khaos network, no binds,
     a 64 MB tmpfs `/tmp`, the working folder, the PID limit, the proxy; created, not

@@ -2,7 +2,7 @@
 
 Tests: `tests/proxy.sh` (`make suite SUITE=proxy`, part of `make demo`), and the unit
 tests of `internal/proxy`. Code: `internal/proxy` in the node manager (`proxy domains`,
-`state`, `sync`, and `khaos sync`, its main process); `khaos-nodes.sh` for `proxy
+`state`, `sync`, and `khaos sync`, its main process); `khaos` for `proxy
 start|stop|logs` until they're ported.
 
 ## 1. Terms
@@ -29,7 +29,7 @@ start|stop|logs` until they're ported.
 | `proxy stop` | host only | removes the proxy (only a container labelled `khaos.node=proxy`) |
 | `proxy logs [N]` | node manager (`-H` works) | the last N lines (default 50), control characters escaped |
 
-On the host, `khaos-nodes.sh proxy start` first puts the proxy's lines into
+On the host, `khaos proxy start` first puts the proxy's lines into
 `khaos.conf` (`KHAOS_TO_EDGE`, `CTRL_TO_EDGE`, `NODE_PROXY`) and applies the firewall;
 then it goes to the node manager like the rest.
 

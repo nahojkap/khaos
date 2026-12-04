@@ -17,7 +17,7 @@ What was built, exactly. Where it and the code differ, fix one of them.
 | **workspace volume** | A volume mounted at `/workspace/data` with `--workspace`. |
 | **host folder** | An existing host directory under one of `MOUNT_ROOTS`, mounted with `--mount`. |
 | **tmpfs** | Scratch space in RAM, gone when the container stops. |
-| **caller trust** | `host` (the host's own khaos-nodes.sh via `docker exec`) or `remote` (anything over SSH). |
+| **caller trust** | `host` (the host's own khaos via `docker exec`) or `remote` (anything over SSH). |
 
 ## 2. Command line
 
@@ -202,7 +202,7 @@ On the host (khaos's `internal/manager`), before the old node manager is removed
 
 - **Host side, before `manager_run`:** if `--mount` is used and the conf's `MOUNT_ROOTS`
   (joined with `,`) ≠ the manager's `khaos.mount-roots` label → `die "MOUNT_ROOTS
-  changed — restart the node manager: khaos-nodes.sh manager start"`. The host's conf is
+  changed — restart the node manager: khaos manager start"`. The host's conf is
   fresh. The manager's single-file mount of it may be stale.
 - **In the manager:** the roots come from its own `khaos.mount-roots` label (what's
   actually mounted), never from its copy of the conf. For each SRC, in order:
@@ -304,7 +304,7 @@ Examples: `ws:shared +2`, `+1`, `-`.
   filesystem".
 - **CLAUDE.md invariants (add):**
   - host folders only from the host, only under `MOUNT_ROOTS`, mount options always built
-    by khaos-nodes.sh;
+    by khaos;
   - `--purge` never deletes volumes; volume data only under `$STATE_DIR/volumes`;
   - never mounts on `ctl` or the node manager (except the manager's read-only roots).
 
@@ -383,7 +383,7 @@ several hosts.
 
 ## 12. Implementation order (one commit each; `make lint` + `make demo` per step)
 
-1. `KHAOS_TRUST` in the gate (then `nodemgr-run`) and khaos-nodes.sh; routing for
+1. `KHAOS_TRUST` in the gate (then `nodemgr-run`) and khaos; routing for
    `volume` (host, `-H`, the gate).
 2. `volume create/list/remove`, the lock, the in-use scan. Tests 1–2, 13, 19.
 3. `/mounts` target rules, `--volume`, labels, `node info`/`list`. Tests 3–6, 14, 28 (in
