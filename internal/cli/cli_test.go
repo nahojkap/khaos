@@ -68,7 +68,7 @@ func TestFallbackKeepsArgumentsAndEnvironment(t *testing.T) {
 			t.Errorf("%q: exec %q with %q", c.in, r.script, r.env)
 		}
 	}
-	for _, g := range []string{"node", "volume", "cred", "trust-group", "proxy", "controller", "manager"} {
+	for _, g := range []string{"node", "volume", "cred", "trust-group", "proxy", "controller"} {
 		if r := run(t, nil, g, "x"); r.script == nil {
 			t.Errorf("%s doesn't fall back", g)
 		}

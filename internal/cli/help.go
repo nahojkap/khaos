@@ -72,12 +72,30 @@ func runHelp(_ context.Context, in *Input) error {
 	path := strings.Join(in.Args, " ")
 	for _, c := range in.App.Table {
 		switch {
-		case c.Path == path && (c.Run != nil || c.Manager != nil):
-			in.App.UI.Printf("%s", commandHelp(c))
+		case c.Path == path && (c.Run != nil || c.Manager != nil || in.App.local(path) != nil):
+			in.App.UI.Printf("%s", in.App.help(c))
 			return nil
 		case c.Path == path:
 			return in.App.fallback([]string{path, "--help"})
 		}
 	}
 	return unknown(path)
+}
+
+// groupHelp is a group's help: its commands, each with its summary.
+func groupHelp(g *Command, table []*Command) string {
+	var b strings.Builder
+	var rows [][2]string
+	var subs []string
+	for _, c := range table {
+		if rest, ok := strings.CutPrefix(c.Path, g.Path+" "); ok {
+			rows = append(rows, [2]string{rest, strings.TrimSuffix(c.Summary, ".")})
+			subs = append(subs, rest)
+		}
+	}
+	summary := strings.ToUpper(g.Summary[:1]) + g.Summary[1:] + "."
+	fmt.Fprintf(&b, "Usage: khaos %s %s …\n\n%s\n\nCommands:\n", g.Path, strings.Join(subs, "|"), summary)
+	columns(&b, rows)
+	fmt.Fprintf(&b, "\nMore: khaos help %s COMMAND\n", g.Path)
+	return b.String()
 }
