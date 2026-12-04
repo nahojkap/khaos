@@ -40,14 +40,7 @@ func (n *Nodes) Keys(ctx context.Context, name model.NodeName, k KeysChange) err
 		n.UI.Logf("%s: all keys removed for %s — nobody can log in", name, user)
 		return nil
 	}
-	lines := make([]string, len(k.Keys))
-	for i, key := range k.Keys {
-		lines[i] = key
-		if k.From != "" {
-			lines[i] = fmt.Sprintf("from=\"%s\" %s", k.From, key)
-		}
-	}
-	if err := n.writeKeys(name, user, lines, k.Append); err != nil {
+	if err := n.WriteKeys(name, user, k); err != nil {
 		return n.cantWrite(file, err)
 	}
 	b, _ := store.Read(file)
@@ -93,6 +86,19 @@ func (n *Nodes) keyFiles(name model.NodeName) []string {
 		}
 	}
 	return out
+}
+
+// WriteKeys writes k's keys into the key file of name's user: each with from="k.From",
+// after those there with k.Append. The node manager's too ('manager start').
+func (n *Nodes) WriteKeys(name model.NodeName, user string, k KeysChange) error {
+	lines := make([]string, len(k.Keys))
+	for i, key := range k.Keys {
+		lines[i] = key
+		if k.From != "" {
+			lines[i] = fmt.Sprintf("from=\"%s\" %s", k.From, key)
+		}
+	}
+	return n.writeKeys(name, user, lines, k.Append)
 }
 
 // writeKeys writes the node's key file for user (0644: sshd reads it as the user, in the

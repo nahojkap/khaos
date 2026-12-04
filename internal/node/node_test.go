@@ -382,6 +382,28 @@ func TestKeys(t *testing.T) {
 	}
 }
 
+// WriteKeys writes a key file without a container or one there: the node manager's, before
+// it starts.
+func TestWriteKeys(t *testing.T) {
+	f := setup(t)
+	file := filepath.Join(f.state, "nodes", "nodemgr", "authorized_keys", "nodemgr")
+	if err := f.n.WriteKeys(name("nodemgr"), "nodemgr", KeysChange{Keys: []string{"ssh-ed25519 AAAA a"}, From: "10.21.0.0/16"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "from=\"10.21.0.0/16\" ssh-ed25519 AAAA a\n" {
+		t.Errorf("%q", b)
+	}
+	if err := f.n.WriteKeys(name("nodemgr"), "nodemgr", KeysChange{Keys: []string{"ssh-ed25519 BBBB b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "ssh-ed25519 BBBB b\n" {
+		t.Errorf("replaced: %q", b)
+	}
+	if f.ui.Texts(uitest.Log) != nil {
+		t.Errorf("it says nothing: %q", f.ui.Texts(uitest.Log))
+	}
+}
+
 func TestRemove(t *testing.T) {
 	f := setup(t, node("web", model.KindKhaos, "running", model.LabelTrustGroup, "dev:lead"), node("db", model.KindKhaos, "exited"),
 		docker.Container{Name: "other", Labels: map[string]string{}})
