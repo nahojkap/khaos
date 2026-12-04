@@ -36,6 +36,7 @@ help:
 lint: go-lint ## golangci-lint, shellcheck, hadolint, actionlint; the dev container's Docker setup (stubs); CI in step with the Makefile; no names from before one controller per host
 	@echo "no stale controller names"
 	! grep -nE 'node add [^`|]*--(controller|tailscale|publish)|remote[- ]controller' README.md khaos.conf.example \
+	  docs/architecture/*.md docs/guides/*.md docs/reference/*.md docs/development.md \
 	  images/*/*.yaml images/*/Dockerfile images/*/*.sh
 	! grep -nE 'CTRL_INTERNET|PUBLISHED_TO_CTRL|NODE_CTRL_IMAGE' khaos-setup.sh khaos.conf.example \
 	  .devcontainer/khaos.dev.conf images/*/*.yaml images/*/*.sh

@@ -98,7 +98,7 @@ FROM ${NODE_BASE}
 
 # Claude Code and GitHub Copilot CLI: standalone binaries (no Node.js needed), pinned,
 # with the checksums kept here. Both reach the internet only through the edge proxy
-# (HTTPS_PROXY in SSH sessions; see "Coding agents" in the README for the domains).
+# (HTTPS_PROXY in SSH sessions; docs/guides/coding-agents.md has the domains).
 # They live in /usr/local/bin and their self-updates are off (/etc/profile.d below):
 # update by rebuilding the image. To update (or: pins.sh update):
 #   Claude Code: version from https://downloads.claude.ai/claude-code-releases/stable,

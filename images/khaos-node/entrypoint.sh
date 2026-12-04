@@ -77,7 +77,7 @@ if command -v herdr-core >/dev/null && [[ -d $home ]]; then
     c=$HOME/.config/herdr-core/config.toml
     [ -e "$c" ] || [ -L "$c" ] && exit 0
     mkdir -p "${c%/*}" && printf "%s\n" \
-      "# khaos: new terminals are login shells, like an SSH session (see the khaos README)" \
+      "# khaos: new terminals are login shells, like an SSH session (see the khaos docs: docs/guides/coding-agents.md)" \
       "shell = [\"env\", \"-u\", \"KHAOS_IN_WORKSPACE\", \"bash\", \"-l\"]" >"$c"
   ' || warn "could not write the hc config in $home/.config/herdr-core"
 fi
