@@ -1,0 +1,135 @@
+# A khaos-node release (docs/adr/0002, "Versions, releases, images"): the workload image,
+# released on its own line, not with khaos. On a tag node-YYYY.MM.DD: built for amd64 and
+# arm64, pushed to ghcr.io/<owner>/khaos-node as :YYYY.MM.DD and :latest, signed with
+# cosign (keyless: this workflow's identity), checked, and a GitHub release with the tool
+# versions in it. Run by hand (workflow_dispatch), or on a pull request that changes the
+# node image or this workflow, it's a dry run: both built, nothing pushed.
+#
+# Check a release:
+#   cosign verify ghcr.io/<owner>/khaos-node:YYYY.MM.DD \
+#     --certificate-identity-regexp '^https://github.com/<owner>/<repo>/.github/workflows/node-release.yml@refs/tags/node-' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+name: khaos-node release
+
+on:
+  push:
+    tags: ["node-*"]
+  pull_request:
+    branches: [main]
+    paths: ["images/khaos-node/**", ".github/workflows/node-release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    # for a tag's run; a dry run uses none of them (every step that would is skipped), and a
+    # signature it could make wouldn't pass the check: that wants refs/tags/node-*
+    permissions:
+      contents: write   # the GitHub release
+      packages: write   # ghcr.io
+      id-token: write   # cosign, keyless
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: the release's version (from the tag; a dry run without one)
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          image="ghcr.io/${OWNER,,}/khaos-node"
+          if [ "$EVENT" = push ]; then
+            [[ $REF =~ ^node-([0-9]{4})\.([0-9]{2})\.([0-9]{2})$ ]] \
+              || { echo "::error::a khaos-node release tag is node-YYYY.MM.DD, not $REF"; exit 1; }
+            d="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}"
+            [ "$(date -u -d "$d" +%F 2>/dev/null)" = "$d" ] || { echo "::error::$REF: not a date"; exit 1; }
+            v=${REF#node-}; push=true
+          else
+            v=0.0.0-dryrun; push=false
+          fi
+          { echo "version=$v"; echo "push=$push"; echo "image=$image"; } >>"$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: steps.v.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: build (and push) khaos-node, amd64 and arm64
+        id: bake
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          targets: node
+          push: ${{ steps.v.outputs.push }}
+          set: |
+            node.platform=linux/amd64,linux/arm64
+            node.tags=${{ steps.v.outputs.image }}:${{ steps.v.outputs.version }}
+            node.tags=${{ steps.v.outputs.image }}:latest
+            node.labels.org.opencontainers.image.version=${{ steps.v.outputs.version }}
+            node.labels.org.opencontainers.image.revision=${{ github.sha }}
+            node.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            node.labels.khaos.base=khaos-base from ${{ github.sha }}
+
+      - name: what it was built with (and that the labels are there)
+        id: tools
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          # the pinned versions, as the Dockerfile has them: the image's labels say the same
+          tools=$(sed -n 's/^ARG \(HC\|CLAUDE\|COPILOT\|CODEX\|GEMINI\|GH\|AWSCLI\)_VERSION=/\1 /p' images/khaos-node/Dockerfile \
+            | tr '[:upper:]' '[:lower:]' | sed 's/^awscli /aws /' | sort)
+          [ "$(printf '%s\n' "$tools" | wc -l)" = 7 ] || { echo "::error::not every tool's version: $tools"; exit 1; }
+          grep -q '^LABEL khaos.node-interface="1"' images/khaos-node/Dockerfile
+          {
+            echo "notes<<EOF"
+            echo "khaos-node $VERSION — node interface 1, built from ${GITHUB_SHA::12}"
+            echo
+            printf '%s\n' "$tools" | while read -r t v; do echo "- $t $v"; done
+            echo "EOF"
+          } >>"$GITHUB_OUTPUT"
+
+      - if: steps.v.outputs.push == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: sign it with cosign, and check the signature
+        if: steps.v.outputs.push == 'true'
+        env:
+          IMAGE: ${{ steps.v.outputs.image }}
+          METADATA: ${{ steps.bake.outputs.metadata }}
+          REPO: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          digest=$(jq -r '.node["containerimage.digest"]' <<<"$METADATA")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest in the build's metadata"; exit 1; }
+          cosign sign --yes "$IMAGE@$digest"
+          cosign verify "$IMAGE@$digest" \
+            --certificate-identity-regexp "^$SERVER/$REPO/.github/workflows/node-release.yml@refs/tags/node-" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          echo "digest=$digest" >>"$GITHUB_ENV"
+
+      - name: the GitHub release
+        if: steps.v.outputs.push == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ steps.v.outputs.image }}
+          VERSION: ${{ steps.v.outputs.version }}
+          NOTES: ${{ steps.tools.outputs.notes }}
+        run: |
+          printf '%s\n\n%s\n' "$NOTES" "docker pull $IMAGE:$VERSION   # $digest, signed with cosign" >"$RUNNER_TEMP/notes"
+          # never "latest": that is khaos's (install.sh downloads from releases/latest)
+          gh release create "$TAG" --latest=false --title "khaos-node $VERSION" --notes-file "$RUNNER_TEMP/notes"

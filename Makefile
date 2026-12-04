@@ -133,6 +133,13 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	docker exec nodemgr khaos node list 2>&1 | grep -q "node list: comes to the node manager through its gate"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
+	@echo "--- the node interface: on khaos-base and khaos-node, not on the controller or node manager; each tool's version as pinned"
+	for i in khaos-base khaos-node; do [ "$$(docker image inspect -f '{{index .Config.Labels "khaos.node-interface"}}' $$i)" = 1 ] || exit 1; done
+	for i in khaos-controller khaos-nodemgr; do [ -z "$$(docker image inspect -f '{{index .Config.Labels "khaos.node-interface"}}{{index .Config.Labels "khaos.tool.hc"}}' $$i)" ] || exit 1; done
+	for t in hc:HC claude:CLAUDE copilot:COPILOT codex:CODEX gemini:GEMINI gh:GH aws:AWSCLI; do \
+	  v=$$(sed -n "s/^ARG $${t#*:}_VERSION=//p" images/khaos-node/Dockerfile); \
+	  [ -n "$$v" ] && [ "$$(docker image inspect -f "{{index .Config.Labels \"khaos.tool.$${t%%:*}\"}}" khaos-node)" = "$$v" ] \
+	    || { echo "khaos.tool.$${t%%:*}: not $$v"; exit 1; }; done
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
 	@echo "--- the gate: nodemgr may run 'khaos gate' as root, with no other arguments; nodemgr-run is gone"
 	! docker exec nodemgr test -e /usr/local/bin/nodemgr-run

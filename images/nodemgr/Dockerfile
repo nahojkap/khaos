@@ -29,6 +29,10 @@ FROM ${BIN_IMAGE} AS khaosbin
 
 FROM ${BASE_IMAGE}
 
+# not a node image (no hc either), whatever khaos-base says: 'node add' never takes it
+LABEL khaos.node-interface="" \
+      khaos.tool.hc=""
+
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iptables \
  && rm -rf /var/lib/apt/lists/* \
