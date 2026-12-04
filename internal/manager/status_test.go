@@ -31,9 +31,10 @@ func healthy(t *testing.T) *fixture {
 		return "", "unexpected", 1
 	}
 	for p, text := range map[string]string{
-		"nodes/nodemgr/authorized_keys/nodemgr": "ssh-ed25519 A\nssh-ed25519 B\n",
-		"sync/authorized_keys":                  "ssh-ed25519 S\n",
-		LogName:                                 "2026-01-02T03:04:05+00:00 host:root node list\n2026-03-04T05:06:07+00:00 host:root node info x\n",
+		"nodes/nodemgr/authorized_keys/nodemgr":           "ssh-ed25519 A\nssh-ed25519 B\n",
+		"sync/authorized_keys":                            "ssh-ed25519 S\n",
+		"nodes/nodemgr/hostkeys/ssh_host_ed25519_key.pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaNSHteD8du/vLpRkQYQlh9LhAjS3oXfBDFwyC6tARq root@nodemgr\n",
+		LogName: "2026-01-02T03:04:05+00:00 host:root node list\n2026-03-04T05:06:07+00:00 host:root node info x\n",
 	} {
 		if err := f.write(p, text); err != nil {
 			t.Fatal(err)
@@ -69,10 +70,26 @@ func TestStatusHealthy(t *testing.T) {
 		"  ok version    khaos 1.2.3, as this khaos\n" +
 		"  ok conf       " + f.m.Conf + "\n" +
 		"  ok keys       2 admin key(s), 1 sync key(s) (other hosts' managers)\n" +
+		"  ok hostkey    SHA256:Ern95cOwq7Lc2OXGeU1sHOH4gWGjpeUHv2vWoU0FvPo — on a client: khaos host add 1 (compare it)\n" +
 		"  ok sync       no WireGuard peers: nothing to sync\n" +
 		"  ok log        " + f.state + "/khaos-nodemgr.log (last entry: " + log + ") — manager logs\n"
 	if out != want {
 		t.Errorf("%s\nwant\n%s", out, want)
+	}
+	// what 'khaos host import' reads
+	ui := &uitest.Recorder{}
+	f.m.UI = ui
+	if err := f.m.Machine(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ui.Texts(uitest.Print), ""); got != "host=1\naddress=10.21.1.4\nhostkey=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaNSHteD8du/vLpRkQYQlh9LhAjS3oXfBDFwyC6tARq\nfingerprint=SHA256:Ern95cOwq7Lc2OXGeU1sHOH4gWGjpeUHv2vWoU0FvPo\n" {
+		t.Errorf("machine: %q", got)
+	}
+	if err := os.Remove(filepath.Join(f.state, "nodes/nodemgr/hostkeys/ssh_host_ed25519_key.pub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.m.Machine(); err == nil || !strings.Contains(err.Error(), "has no host key yet") {
+		t.Errorf("no key: %v", err)
 	}
 }
 

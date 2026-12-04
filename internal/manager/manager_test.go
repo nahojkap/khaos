@@ -96,7 +96,7 @@ func what(err error) string {
 func TestStart(t *testing.T) {
 	f := setup(t, manager("running"))
 	ctx := context.Background()
-	if err := f.write("nodes/nodemgr/hostkeys/ssh_host_ed25519_key.pub", "ssh-ed25519 HOST\n"); err != nil {
+	if err := f.write("nodes/nodemgr/hostkeys/ssh_host_ed25519_key.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaNSHteD8du/vLpRkQYQlh9LhAjS3oXfBDFwyC6tARq root@x\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.m.Start(ctx, StartSpec{Keys: []string{"ssh-ed25519 AAAA a"}, From: "10.21.0.0/16"}); err != nil {
@@ -133,7 +133,11 @@ func TestStart(t *testing.T) {
 	if out := f.ui.Stdout(); out != "\nINFO\n\n" {
 		t.Errorf("stdout %q", out)
 	}
-	if l := f.ui.Texts(uitest.Log); !slices.Equal(l, []string{"replacing the running nodemgr", "starting node manager at 10.21.1.4", "from any controller:  khaos-nodes.sh -H 1 node list"}) {
+	if l := f.ui.Texts(uitest.Log); !slices.Equal(l, []string{
+		"replacing the running nodemgr", "starting node manager at 10.21.1.4",
+		"its host key: SHA256:Ern95cOwq7Lc2OXGeU1sHOH4gWGjpeUHv2vWoU0FvPo — on a client: khaos host add 1 (compare it), or: khaos manager status --machine | khaos host import -",
+		"from any controller:  khaos-nodes.sh -H 1 node list",
+	}) {
 		t.Errorf("%q", l)
 	}
 	for p, mode := range map[string]fs.FileMode{

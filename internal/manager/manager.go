@@ -169,6 +169,9 @@ func (m *Manager) Start(ctx context.Context, s StartSpec) error {
 		return err
 	}
 	m.UI.Printf("\n")
+	if k, err := m.HostKey(); err == nil {
+		m.UI.Logf("its host key: %s — on a client: khaos host add %s (compare it), or: khaos manager status --machine | khaos host import -", k.Fingerprint(), host)
+	}
 	m.UI.Logf("from any controller:  khaos-nodes.sh -H %s node list", host)
 	return nil
 }
