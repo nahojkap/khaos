@@ -96,6 +96,9 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   the controller and the node manager with node). Go runs in Docker only: `make unit`,
   `make bin`; versions are pinned in `images/khaos-bin/Dockerfile` (Go) and the
   Makefile (golangci-lint).
+- The command reference, `docs/reference/commands.md`, is generated from the command table:
+  after changing a command, `make docs` (`make lint` checks it's current, that the docs'
+  links resolve, and that every user page is reachable from the README).
 - Before finishing a change: `make lint` (and `make unit` for Go), for networking changes `make test`
   (and `make demo` for khaos / node manager changes).
   One suite alone: `make suite SUITE=<name>`; each suite in `tests/` sets up what it

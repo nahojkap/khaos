@@ -515,6 +515,9 @@ func Table() []*Command {
 		},
 		{
 			Path: "help", Args: "[COMMAND]", Summary: "This help, or a command's.", MaxArgs: 2, Run: runHelp,
+			Options: []Option{
+				{"--markdown", "", "every command's help, as docs/reference/commands.md has it"},
+			},
 			Examples: []string{"khaos help", "khaos help node"},
 		},
 	}
