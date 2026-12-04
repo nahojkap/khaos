@@ -177,13 +177,15 @@ func TestVolumeOutsideTheManager(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 	a := &App{Table: Table()}
-	for _, args := range [][]string{{}, {"volumes"}, {"controller", "start"}, {"manager", "status"}} {
+	for _, args := range [][]string{{}, {"volumes"}, {"manager", "status"}} {
 		if a.Ported(args) != nil {
 			t.Errorf("%q: ported", args)
 		}
 	}
 	for _, args := range [][]string{
 		{"volume", "list"},
+		{"controller", "start"},
+		{"controller", "status"}, // the host's: a usage error in the gate
 		{"trust-group", "list"},
 		{"trust-group", "link", "dev"},
 		{"proxy", "domains"},

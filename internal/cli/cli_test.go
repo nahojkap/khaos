@@ -68,7 +68,7 @@ func TestFallbackKeepsArgumentsAndEnvironment(t *testing.T) {
 			t.Errorf("%q: exec %q with %q", c.in, r.script, r.env)
 		}
 	}
-	for _, g := range []string{"node", "volume", "cred", "trust-group", "proxy", "controller"} {
+	for _, g := range []string{"node", "volume", "cred", "trust-group", "proxy"} {
 		if r := run(t, nil, g, "x"); r.script == nil {
 			t.Errorf("%s doesn't fall back", g)
 		}
@@ -185,7 +185,7 @@ func TestHelp(t *testing.T) {
 }
 
 // ownSummary are the options that mean something else in some commands.
-var ownSummary = map[string]bool{"--tag": true, "--ip": true, "--image": true, "--mode": true}
+var ownSummary = map[string]bool{"--tag": true, "--ip": true, "--image": true, "--mode": true, "--replace": true, "--purge": true}
 
 // The rules every entry of the table keeps.
 func TestTable(t *testing.T) {

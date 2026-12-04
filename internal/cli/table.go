@@ -329,6 +329,36 @@ func Table() []*Command {
 			Topic:    "proxy",
 		},
 		{Path: "controller", Summary: "this host's controller, ctl"},
+		{
+			Path: "controller start", Manager: runControllerStart,
+			Summary: "Create the controller, or recreate it if its settings or image changed.",
+			Options: append([]Option{
+				{"--key", "KEY", "a public key (one or more lines)"},
+				{"--key-file", "FILE", "public keys from FILE"},
+				{"--github", "USER", "USER's public keys on GitHub"},
+				{"--from", "PATTERNS", "only from these addresses (authorized_keys from=)"},
+				{"--ts-authkey", "KEY", "a Tailscale auth key to log in with"},
+				{"--replace", "", "recreate it, even if nothing changed"},
+			}, controllerOptions...),
+			Many:     []string{"--key"},
+			Examples: []string{"sudo khaos-nodes.sh controller start --key-file ~/.ssh/id_ed25519.pub", "sudo khaos-nodes.sh controller start --replace"},
+			Topic:    "controller",
+		},
+		{
+			Path: "controller stop", Manager: runControllerStop,
+			Summary: "Remove the controller (only with no khaos nodes); its keys stay.",
+			Options: []Option{
+				{"--purge", "", "delete its keys, host key and Tailscale state too"},
+			},
+			Examples: []string{"sudo khaos-nodes.sh controller stop"},
+			Topic:    "controller",
+		},
+		{
+			Path: "controller status", Run: runControllerStatus,
+			Summary:  "Is it running, made from khaos.conf; its login, tailnet and tunnel.",
+			Examples: []string{"sudo khaos controller status"},
+			Topic:    "controller",
+		},
 		{Path: "manager", Summary: "this host's node manager"},
 		{
 			Path: "manager start", Run: runManagerStart,
