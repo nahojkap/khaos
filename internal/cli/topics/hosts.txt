@@ -21,6 +21,14 @@ Which host runs a command — always through a node manager, never directly:
                  host without either, --ssh-config jumps through its controller, ctl.
   --via ADDR     reach the node manager at ADDR instead of its DNS name (one -H only)
 
+Over SSH, khaos reaches a node manager only with the host key recorded for it, never
+the first one it's shown: 'khaos host add ID' shows its fingerprint (compare it with
+'khaos manager status' on that host) and records it once you confirm, or with
+--fingerprint; 'khaos manager status --machine' on that host, piped into
+'khaos host import -' here, records it too. In ~/.config/khaos/known_hosts (under
+sudo, the invoking user's); 'khaos host list' shows them. A host set up again: 'host add
+ID --replace', which shows the old and new fingerprints.
+
 Through a node manager only khaos nodes can be managed, not the controller or the node
 manager. --key-file, --github, --value-file and --ts-authkey-file are read where khaos
 runs, and sent as their contents.

@@ -211,3 +211,19 @@ func TestManagerHelp(t *testing.T) {
 		t.Errorf("%d %s", code, h.out.String())
 	}
 }
+
+// what another host's 'khaos host import' reads
+func TestManagerStatusMachine(t *testing.T) {
+	h := newOnHost(t, "")
+	if err := os.MkdirAll(filepath.Join(h.state, "nodes/nodemgr/hostkeys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.state, "nodes/nodemgr/hostkeys/ssh_host_ed25519_key.pub"), []byte(testKey(1)+" root@nodemgr\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k, _ := model.ParseSSHKey(testKey(1))
+	if code := h.run("manager", "status", "--machine"); code != 0 ||
+		h.out.String() != "host=1\naddress=10.21.1.4\nhostkey="+testKey(1)+"\nfingerprint="+k.Fingerprint()+"\n" {
+		t.Errorf("%d %q %s", code, h.out.String(), h.err.String())
+	}
+}

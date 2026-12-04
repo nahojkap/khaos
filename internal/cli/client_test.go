@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -57,6 +58,17 @@ func newClient(t *testing.T, conf string) *client {
 		}
 	}
 	if err := os.WriteFile(c.conf, []byte("HOST_ID=1\nSTATE_DIR="+c.state+"\n"+conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// the user has recorded hosts 1-6's node managers' keys
+	var pins strings.Builder
+	for id := 1; id <= 6; id++ {
+		fmt.Fprintf(&pins, "khaos-h%d %s\n", id, testKey(id))
+	}
+	if err := os.MkdirAll(filepath.Join(c.home, ".config", "khaos"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.home, ".config", "khaos", "known_hosts"), []byte(pins.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c.engine = &dockertest.Engine{
@@ -121,6 +133,11 @@ func newClient(t *testing.T, conf string) *client {
 		HaveTerminal: func() bool { return true },
 	}
 	return c
+}
+
+// testKey is an ed25519 public key, one per n.
+func testKey(n int) string {
+	return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + strings.Repeat(string(rune('A'+n)), 42) + "q"
 }
 
 func (c *client) run(args ...string) int {
@@ -237,9 +254,19 @@ func TestClientRemote(t *testing.T) {
 		t.Fatalf("exit %d: %s %s", code, c.out.String(), c.err.String())
 	}
 	x := c.ssh[0]
+	pinned := []string{
+		"StrictHostKeyChecking=yes", "UserKnownHostsFile=" + c.home + "/.config/khaos/known_hosts", "GlobalKnownHostsFile=/dev/null",
+		"HostKeyAlias=khaos-h2", "CheckHostIP=no",
+	}
 	if x.Target != (ssh.Target{Host: "2", Addr: "nodemgr@10.21.2.4"}) || x.Identity != "/k" || x.Jump != "" ||
-		!slices.Equal(x.Options, []string{"StrictHostKeyChecking=accept-new"}) || !slices.Equal(x.Args, []string{"node", "list"}) {
+		!slices.Equal(x.Options, pinned) || !slices.Equal(x.Args, []string{"node", "list"}) {
 		t.Errorf("%+v", x)
+	}
+	// a host without a recorded key: never reached
+	c.ssh = nil
+	if code := c.run("-H", "7", "node", "list"); code != 1 || c.ssh != nil ||
+		!strings.Contains(c.err.String(), "khaos: can't reach the node manager of host 7 (nodemgr@10.21.7.4)\n  why: khaos doesn't know its host key yet\n  fix: khaos host add 7") {
+		t.Errorf("unknown key: %d %s", code, c.err.String())
 	}
 	// --via; -J
 	c.ssh = nil

@@ -12,7 +12,6 @@ import (
 	"github.com/nahojkap/khaos/internal/errs"
 	nodemgr "github.com/nahojkap/khaos/internal/manager"
 	"github.com/nahojkap/khaos/internal/sshconfig"
-	"github.com/nahojkap/khaos/internal/util"
 )
 
 // --ssh-config: the node in the caller's own ~/.ssh/config and its host key in their
@@ -41,13 +40,9 @@ func sshConfigOf(path string, in *Input) sshEdit {
 
 // sshConfig changes the caller's ssh files for e, the node on w's host.
 func (a *App) sshConfig(ctx context.Context, g Globals, w *where, e sshEdit) error {
-	owner := a.env("SUDO_USER")
-	if owner == "" {
-		owner = a.User()
-	}
-	u, err := a.LookupUser(owner)
-	if err != nil || u.HomeDir == "" {
-		return &errs.Error{What: "--ssh-config: can't find the home folder of " + util.Printable(owner), Cause: err}
+	u, err := a.owner()
+	if err != nil {
+		return &errs.Error{What: "--ssh-config: " + err.Error(), Cause: err}
 	}
 	files := sshconfig.Files{Config: filepath.Join(u.HomeDir, ".ssh", "config"), KnownHosts: filepath.Join(u.HomeDir, ".ssh", "known_hosts")}
 	host := w.id().String()
@@ -62,7 +57,7 @@ func (a *App) sshConfig(ctx context.Context, g Globals, w *where, e sshEdit) err
 	// files in the owner's home stay theirs, even under sudo
 	if uid, gid, ok := ids(u); ok && a.Euid() == 0 && uid != 0 {
 		if err := sshconfig.Own(u.HomeDir, uid, gid, files.Config, files.KnownHosts); err != nil {
-			return &errs.Error{What: "--ssh-config: can't give " + files.Config + " back to " + owner, Why: err.Error(), Cause: err}
+			return &errs.Error{What: "--ssh-config: can't give " + files.Config + " back to " + u.Username, Why: err.Error(), Cause: err}
 		}
 	}
 	return nil
