@@ -27,6 +27,9 @@ has() {   # has OUT LINE-REGEX — a line of OUT matches (ERE)
   grep -qE -- "$2" <<<"$1" || { printf '%s\n' "$1"; fail "no line matching: $2"; }
 }
 hasnt() { ! grep -qE -- "$2" <<<"$1" || { printf '%s\n' "$1"; fail "a line matches: $2"; }; }
+# re TEXT — TEXT as an ERE that matches it
+# shellcheck disable=SC2001  # a set of characters, not one
+re() { sed 's/[][\.*^$+?(){}|]/\\&/g' <<<"$1"; }
 cleanup() {
   local n
   for n in "${NODES[@]}"; do kn node remove "$n" --purge >/dev/null 2>&1 || true; done
@@ -34,6 +37,8 @@ cleanup() {
   if sudo test -f "$STATE/sync_key.status-test"; then sudo mv -f "$STATE/sync_key.status-test" "$STATE/sync_key"; fi
   sudo rm -f "$STATE/sync/.down-7"
   docker image rm khaos-status-test:mgr khaos-status-test:node >/dev/null 2>&1 || true
+  docker exec nodemgr sh -c '! test -e /usr/local/bin/khaos.real || mv -f /usr/local/bin/khaos.real /usr/local/bin/khaos' 2>/dev/null || true
+  [[ ! -e bin/khaos.status-test ]] || mv -f bin/khaos.status-test bin/khaos
   rm -f "${tmps[@]}"
   # back to the dev conf's manager and controller
   docker start nodemgr ctl >/dev/null 2>&1 || true
@@ -57,29 +62,38 @@ has "$out" "^  ok conf       $(readlink -f "$CONF")$"
 has "$out" '^  ok keys       1 admin key\(s\), [0-9]+ sync key\(s\)'
 has "$out" '^  ok sync       no WireGuard peers: nothing to sync$'
 has "$out" '^  ok log        .*khaos-nodemgr\.log \(last entry: [0-9-]+ [0-9:]+\)'
-has "$out" "^  ok scripts    the same khaos-nodes.sh / khaos-setup.sh as $PWD$"
+has "$out" "^  ok version    $(re "$("$PWD/bin/khaos" version)"), as this khaos$"
 hasnt "$out" '^  (!!|xx) '
 
 rules() { sudo iptables-save | sed -e '/^#/d' -e 's/ \[[0-9]*:[0-9]*\]$//'; }   # without the counters
-step "1b. the manager's scripts aren't this khaos-nodes.sh / khaos-setup.sh: node commands refused, status says so"
-for f in khaos-nodes.sh khaos-setup.sh; do
-  docker exec nodemgr sh -c "echo '# other' >>/opt/khaos/$f"
-  st_run out rc manager status
-  eq "$rc" 1 "exit status ($f differs)"
-  has "$out" "^  xx scripts    not the khaos-nodes.sh / khaos-setup.sh in $PWD: node commands refused — make images"
-  refused "khaos-nodemgr:latest was built from other khaos-nodes.sh / khaos-setup.sh than $PWD's — rebuild it there (cd $PWD && make images), then: ./khaos-nodes.sh manager start" kn node list
-  # the image rebuilt, the manager not recreated yet
-  t=$(conf_with 'NODE_MGR_IMAGE=khaos-node:latest'); tmps+=("$t")
-  refused "the node manager still runs an older image than khaos-node:latest, with other khaos-nodes.sh / khaos-setup.sh than $PWD's — recreate it: ./khaos-nodes.sh manager start" \
-    sudo env CONF="$t" ./khaos-nodes.sh node list
-  fw=$(rules)
-  refused "./khaos-nodes.sh manager start" kn controller start
-  eq "$(rules)" "$fw" "the firewall (untouched)"
-  docker exec nodemgr sed -i '$d' "/opt/khaos/$f"
-done
+step "1b. the manager's khaos isn't this one's version: node commands refused, status says so"
+# a wrapper in the manager: another version, the rest as before (khaos sync keeps running)
+docker exec nodemgr sh -c 'mv /usr/local/bin/khaos /usr/local/bin/khaos.real &&
+  printf "#!/bin/sh\n[ \"\$1\" = version ] && { echo khaos 9.9.9; exit 0; }\nexec /usr/local/bin/khaos.real \"\$@\"\n" >/usr/local/bin/khaos &&
+  chmod 755 /usr/local/bin/khaos'
+mine=$("$PWD/bin/khaos" version)
+st_run out rc manager status
+eq "$rc" 1 "exit status (another version)"
+has "$out" "^  xx version    khaos 9\.9\.9, not this khaos's $(re "${mine#khaos }"): the host's commands are refused — make images, then manager start$"
+refused "the node manager runs 9.9.9, not this $mine ($PWD/bin/khaos) — build both in one go: cd $PWD && make images, then: ./khaos-nodes.sh manager start" kn node list
+# the image rebuilt, the manager not recreated yet
+t=$(conf_with 'NODE_MGR_IMAGE=khaos-node:latest'); tmps+=("$t")
+refused "the node manager runs 9.9.9, not this $mine ($PWD/bin/khaos), from an older image than khaos-node:latest — recreate it: ./khaos-nodes.sh manager start" \
+  sudo env CONF="$t" ./khaos-nodes.sh node list
+fw=$(rules)
+refused "./khaos-nodes.sh manager start" kn controller start
+eq "$(rules)" "$fw" "the firewall (untouched)"
+docker exec nodemgr mv -f /usr/local/bin/khaos.real /usr/local/bin/khaos
 st_run out rc manager status
 eq "$rc" 0 "exit status (back)"
-kn node list >/dev/null || fail "node list after the scripts are back"
+kn node list >/dev/null || fail "node list after the version is back"
+
+step "1c. without bin/khaos, the host can't use the manager"
+mv bin/khaos bin/khaos.status-test
+st_run out rc manager status
+mv bin/khaos.status-test bin/khaos
+eq "$rc" 1 "exit status (no bin/khaos)"
+has "$out" "no $PWD/bin/khaos — build it: cd $PWD && make images \(or make bin\)"
 
 step "2. manager status: stale image, another khaos.conf, MOUNT_ROOTS changed — !!, still exit 0"
 docker tag khaos-node:latest khaos-status-test:mgr

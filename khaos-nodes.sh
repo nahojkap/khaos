@@ -131,8 +131,9 @@
 #   manager logs [N]                 last N lines of its audit log, $STATE_DIR/khaos-nodemgr.log
 #                                    (host only; 'docker logs nodemgr' has them too)
 #   manager status                   running and healthy? current image, khaos.conf and
-#                                    MOUNT_ROOTS (else: manager start)? its keys, the proxy
-#                                    domain sync with each peer host, its last log entry.
+#                                    MOUNT_ROOTS (else: manager start)? its khaos the same
+#                                    version as bin/khaos? its keys, the proxy domain sync
+#                                    with each peer host, its last log entry.
 #                                    Host only; exit 1 if anything is broken
 #
 # Edge proxy (the only way out of khaos; it does the DNS lookups):
@@ -258,7 +259,6 @@ NODE_PROXY=""
 EDGE_SUBNET=10.20.0.0/24
 PROXY_IP=""          # default: <edge prefix>.10
 TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"   # external resolvers for a Tailscale gateway with direct internet
-SYNC_INTERVAL=30     # seconds between proxy-domain syncs (node manager)
 WG_PEERS=()
 WG_PORT=51820        # the host's WireGuard port: ctl, as a gateway, relays it
 KHAOS_TO_EDGE=() CTRL_TO_EDGE=()   # read to keep khaos.conf in line
@@ -319,13 +319,6 @@ add_keys_from() {   # add_keys_from TEXT  — validate and collect one or more k
     KEYS+=("$line"); n=$((n + 1))
   done <<<"$1"
   (( n > 0 )) || die "no public keys found in the given input"
-}
-fetch_github_keys() {
-  command -v curl >/dev/null || die "curl is needed for --github"
-  local keys
-  keys=$(curl -fsSL "https://github.com/$1.keys") || die "could not fetch keys for GitHub user '$1'"
-  [[ -n $keys ]] || die "GitHub user '$1' has no public keys"
-  add_keys_from "$keys"
 }
 
 write_keys() {   # write_keys NAME USER APPEND(0|1) FROM
@@ -397,31 +390,7 @@ start_node() {   # start_node NAME IMAGE [CMD...] — docker run RUN_ARGS; wait 
 
 # ---------------------------------------------------------- volumes, mounts --
 # docs/specs/node-volumes.md. A node's mounts are khaos's (internal/node, in the node
-# manager); here only what 'manager start' checks MOUNT_ROOTS with, on the host.
-MOUNT_DENY=(/ /etc /usr /bin /sbin /lib /lib32 /lib64 /libx32 /boot /dev /proc /sys
-            /run /var/run /var/lib/docker /root)   # + $STATE_DIR and khaos.conf's folder,
-                                                   # as internal/node's mountDeny
-
-path_nests() {   # path_nests A B — the same path, or one inside the other (by component)
-  [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]
-}
-
-conf_host() {   # khaos.conf's real path on the host (in the manager: from its label)
-  if [[ -n ${NODEMGR:-} ]]; then label "$MGR" khaos.conf 2>/dev/null || true
-  else readlink -f "$CONF"; fi
-}
-deny_hit() {   # deny_hit PATH — prints the protected path PATH is, is under, or contains
-  local e c; c=$(conf_host)
-  for e in "${MOUNT_DENY[@]}" "$STATE_DIR" "$(realpath -m -- "$STATE_DIR")" ${c:+"$(dirname "$c")"}; do
-    [[ $e == / ]] || e=${e%/}
-    if [[ $e == / ]]; then
-      [[ $1 != / ]] || { echo /; return 0; }   # '/' only matches itself
-    elif path_nests "$1" "$e"; then
-      echo "$e"; return 0
-    fi
-  done
-  return 1
-}
+# manager), and so is the check of MOUNT_ROOTS ('manager start', internal/manager).
 
 # ----------------------------------------------------------- credentials --
 # docs/specs/credentials.md. The credentials are khaos's (internal/cred, in the node
@@ -802,40 +771,12 @@ cmd_info() {   # info NAME [--machine] — ctl or the node manager (khaos's 'nod
 }
 
 # ---------------------------------------------------------------- manager --
-
-# mount_roots_check — MOUNT_ROOTS from khaos.conf, on the host before the manager
-# starts: real folders, nothing protected, Docker new enough. Sets ROOT_ARGS (mounted
-# read-only at the same path into the manager, which checks --mount paths there).
-ROOT_ARGS=()
-mount_roots_check() {
-  ROOT_ARGS=()
-  (( ${#MOUNT_ROOTS[@]} )) || return 0
-  local api ma mi r p hit listed=()
-  api=$(docker version -f '{{.Server.APIVersion}}' 2>/dev/null || true)
-  IFS=. read -r ma mi <<<"$api"
-  [[ $ma =~ ^[0-9]+$ && $mi =~ ^[0-9]+$ ]] && (( ma > 1 || (ma == 1 && mi >= 44) )) \
-    || die "MOUNT_ROOTS needs Docker Engine 25 or newer (API 1.44, for bind-recursive=disabled); this one has API ${api:-?} — empty MOUNT_ROOTS in $CONF, or update Docker (volumes and tmpfs work without it)"
-  for r in "${MOUNT_ROOTS[@]}"; do
-    [[ $r =~ ^/[A-Za-z0-9._/@+-]+$ && $r != *//* && $r != */ && /$r/ != */./* && /$r/ != */../* ]] \
-      || die "MOUNT_ROOTS: bad path '$r' — absolute, A-Z a-z 0-9 . _ / @ + -, no . or .. or '//', no trailing /"
-    [[ $(realpath -e -- "$r" 2>/dev/null || true) == "$r" ]] \
-      || die "MOUNT_ROOTS: '$r' doesn't exist or has a symlink in its path — give the real path of a folder"
-    [[ -d $r ]] || die "MOUNT_ROOTS: '$r' isn't a folder"
-    if hit=$(deny_hit "$r"); then die "MOUNT_ROOTS: '$r' is, is under or contains $hit — never mounted"; fi
-    [[ " ${listed[*]} " != *" $r "* ]] || die "MOUNT_ROOTS: '$r' is listed twice"
-    listed+=("$r")
-    # whoever can write in a root (or swap a folder above it) decides what nodes see
-    p=$r
-    while :; do
-      if [[ $(stat -c %u "$p") != 0 ]] || (( 0$(stat -c %a "$p") & 022 )); then
-        warn "MOUNT_ROOTS: $p is $(stat -c '%U:%G %a' "$p") — whoever can write there can change what '$r' gives nodes"
-      fi
-      [[ $p != / ]] || break
-      p=$(dirname "$p")
-    done
-    ROOT_ARGS+=(--mount "type=bind,src=$r,dst=$r,readonly,bind-propagation=rprivate")
-  done
-  ROOT_ARGS+=(--label "khaos.mount-roots=$(IFS=,; echo "${MOUNT_ROOTS[*]}")")
+# 'manager start|stop|logs|status' are khaos's (internal/manager), on the host: the
+# checkout's bin/khaos ('make images' or 'make bin' builds it), with this khaos.conf.
+KHAOS_BIN=$SELF_DIR/bin/khaos
+host_khaos() {   # host_khaos ARGS... — the host's khaos
+  [[ -x $KHAOS_BIN ]] || die "no $KHAOS_BIN — build it: cd $SELF_DIR && make images (or make bin)"
+  CONF=$(readlink -f "$CONF" || echo "$CONF") "$KHAOS_BIN" "$@"
 }
 
 # roots_current — before 'node add --mount' on the host: the manager must have the roots
@@ -848,92 +789,10 @@ roots_current() {
     || die "MOUNT_ROOTS changed — restart the node manager: khaos-nodes.sh manager start (it has: ${have:-none}; $CONF: ${want:-none})"
 }
 
-manager_start() {
-  local ip image=$NODE_MGR_IMAGE from=""; ip=$(mgr_ip "$HOST_ID")
-  while (( $# )); do
-    case $1 in
-      --key)      add_keys_from "${2:?--key needs a value}"; shift 2 ;;
-      --key-file) [[ -r ${2:?} ]] || die "can't read $2"; add_keys_from "$(cat "$2")"; shift 2 ;;
-      --github)   fetch_github_keys "${2:?}"; shift 2 ;;
-      --from)     from=${2:?}; shift 2 ;;
-      --image)    image=${2:?}; shift 2 ;;
-      *)          die "unknown option '$1'" ;;
-    esac
-  done
-  [[ -f $CONF ]] || die "the manager needs $CONF (it runs khaos-nodes.sh with this host's settings)"
-  docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
-  docker image inspect "$image" >/dev/null 2>&1 \
-    || die "image '$image' not found — build it: docker build -f images/nodemgr/Dockerfile -t $image ."
-  mount_roots_check
-
-  if docker container inspect "$MGR" >/dev/null 2>&1; then
-    [[ $(label "$MGR" khaos.node) == manager ]] || die "a container named $MGR exists and isn't the manager"
-    log "replacing existing $MGR"
-    docker rm -f "$MGR" >/dev/null
-  fi
-
-  local akdir=$NODES_DIR/$MGR/authorized_keys
-  if (( ${#KEYS[@]} )); then
-    write_keys "$MGR" "$MGR" 0 "$from"
-  elif [[ ! -s $akdir/$MGR ]]; then
-    die "no SSH keys given — use --key, --key-file or --github (keys of the people/controllers allowed to manage nodes)"
-  else
-    log "keeping existing keys"
-  fi
-  mkdir -p "$NODES_DIR/$MGR/hostkeys"; chmod 700 "$NODES_DIR/$MGR/hostkeys"
-  mkdir -p "$STATE_DIR/sync"; touch "$STATE_DIR/sync/authorized_keys"
-  chmod 755 "$STATE_DIR/sync"; chmod 644 "$STATE_DIR/sync/authorized_keys"
-
-  log "starting node manager at $ip"
-  docker run -d --name "$MGR" --hostname "$MGR" --restart unless-stopped \
-    --network "$CTRL_NET" --ip "$ip" --dns "$CTRL_PREFIX.$HOST_ID.2" \
-    --dns-search "ctl.h$HOST_ID.$DNS_DOMAIN" --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN" \
-    --label khaos.node=manager --label "khaos.ssh-user=$MGR" --label "khaos.conf=$(readlink -f "$CONF")" \
-    -e "SSH_USER=$MGR" -e SSH_SUDO=0 \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    -v "$STATE_DIR:$STATE_DIR" \
-    -v "$(readlink -f "$CONF"):/opt/khaos/khaos.conf:ro" \
-    -v "$NODES_DIR/$MGR/hostkeys:/etc/ssh/keys" \
-    -v "$akdir:/etc/ssh/authorized_keys:ro" \
-    -v "$STATE_DIR/sync:/etc/ssh/sync_keys:ro" \
-    "${ROOT_ARGS[@]}" \
-    "$image" >/dev/null
-  (( ${#MOUNT_ROOTS[@]} == 0 )) || log "host folders for --mount (read-only in the manager): ${MOUNT_ROOTS[*]}"
-
-  local pub=$NODES_DIR/$MGR/hostkeys/ssh_host_ed25519_key.pub
-  for _ in $(seq 1 30); do [[ -f $pub ]] && break; sleep 0.5; done
-  refresh_dns "$MGR"
-  echo
-  cmd_info "$MGR"
-  echo
-  log "from any controller:  khaos-nodes.sh -H $HOST_ID node list"
-}
-
-cmd_manager() {
-  local sub=${1:-}; (( $# )) && shift
-  case $sub in
-    start) manager_start "$@" ;;
-    stop)
-      if docker container inspect "$MGR" >/dev/null 2>&1; then
-        [[ $(label "$MGR" khaos.node) == manager ]] || die "$MGR isn't the node manager"
-        docker rm -f "$MGR" >/dev/null; log "node manager stopped (keys kept; 'manager start' brings it back)"
-        refresh_dns
-      else
-        warn "node manager isn't running"
-      fi ;;
-    logs)  # the audit trail of remote commands ('docker logs nodemgr' also has sshd's)
-      [[ -z ${1:-} || $1 =~ ^[0-9]{1,5}$ ]] || die "usage: $0 manager logs [N]"
-      [[ -f $STATE_DIR/khaos-nodemgr.log ]] || die "no audit log yet ($STATE_DIR/khaos-nodemgr.log)"
-      tail -n "${1:-50}" "$STATE_DIR/khaos-nodemgr.log" ;;
-    status) manager_status "$@" ;;
-    *) die "usage: $0 manager start [key options] [--image IMG]  |  $0 manager stop  |  $0 manager logs [N]  |  $0 manager status" ;;
-  esac
-}
-
 # ------------------------------------------------------------------- status --
-# controller status / manager status: on the host, straight from Docker (read-only), so
-# they work while the node manager is down. node status: through the node manager, like
-# node list (-H too). One line per check — ok, !! (works, but look at it) or xx (broken);
+# controller status: on the host, straight from Docker (read-only), so it works while the
+# node manager is down (manager status too: khaos's). node status: through the node
+# manager, like node list (-H too). One line per check — ok, !! (works, but look at it) or xx (broken);
 # the exit status is 1 if anything is broken.
 ST_BAD=0
 st() {   # st ok|warn|bad WHAT TEXT
@@ -963,60 +822,6 @@ st_container() {   # st_container NAME — state, health, uptime, restarts; 1 if
     *)      st bad container "$s, $more — docker logs $1" ;;
   esac
   [[ $s == running ]]
-}
-
-st_image() {   # st_image NAME IMAGE HOW — does NAME run IMAGE's current build?
-  local want have
-  want=$(docker image inspect -f '{{.Id}}' "$2" 2>/dev/null || true)
-  have=$(docker inspect -f '{{.Image}}' "$1")
-  if [[ -z $want ]]; then st warn image "$2 isn't on this host any more (it runs ${have:7:12})"
-  elif [[ $want == "$have" ]]; then st ok image "$2 (${have:7:12})"
-  else st warn image "$2 was rebuilt since it started — $3 to update"; fi
-}
-
-manager_status() {   # on the host
-  (( $# == 0 )) || die "usage: $0 manager status"
-  ST_BAD=0
-  echo "node manager $MGR (host $HOST_ID, $(mgr_ip "$HOST_ID"))"
-  if ! docker container inspect "$MGR" >/dev/null 2>&1; then
-    st bad container "none — khaos-nodes.sh manager start --key-file <admin key.pub>"; return 1
-  fi
-  [[ $(label "$MGR" khaos.node) == manager ]] || { st bad container "$MGR exists, but isn't the node manager"; return 1; }
-  local up=0; if st_container "$MGR"; then up=1; fi
-  st_image "$MGR" "$NODE_MGR_IMAGE" "khaos-nodes.sh manager start"
-  if (( up )); then
-    if mgr_script_current; then st ok scripts "the same khaos-nodes.sh / khaos-setup.sh as $SELF_DIR"
-    else st bad scripts "not the khaos-nodes.sh / khaos-setup.sh in $SELF_DIR: node commands refused — make images (or docker build -f images/nodemgr/Dockerfile -t $NODE_MGR_IMAGE .), then manager start"; fi
-  fi
-  local c want have
-  c=$(label "$MGR" khaos.conf)
-  if [[ $c == "$(readlink -f "$CONF")" ]]; then st ok conf "$c"
-  else st warn conf "started with ${c:-another khaos.conf}, not $(readlink -f "$CONF") — manager start"; fi
-  want=$(IFS=,; echo "${MOUNT_ROOTS[*]}"); have=$(label "$MGR" khaos.mount-roots)
-  if [[ $want != "$have" ]]; then st warn mounts "MOUNT_ROOTS changed (it has: ${have:-none}; khaos.conf: ${want:-none}) — manager start"
-  elif [[ -n $want ]]; then st ok mounts "host folders for --mount: ${want//,/ }"; fi
-  local n s; n=$(key_count "$NODES_DIR/$MGR/authorized_keys/$MGR"); s=$(key_count "$STATE_DIR/sync/authorized_keys")
-  if (( n )); then st ok keys "$n admin key(s), $s sync key(s) (other hosts' managers)"
-  else st warn keys "no admin keys: only this host can use it — manager start --key-file <admin key.pub>"; fi
-  # the proxy-domain sync with the other hosts' managers (the .down-ID marks are its own)
-  local ids id
-  ids=$(peer_host_ids | sort -un | awk -v me="$HOST_ID" '$1 != me')
-  if [[ -z $ids ]]; then
-    st ok sync "no WireGuard peers: nothing to sync"
-  elif [[ ! -f $STATE_DIR/sync_key ]]; then
-    st bad sync "no sync key — khaos-setup.sh wg-keys, and exchange peer lines again"
-  else
-    for id in $ids; do
-      if [[ $up == 0 ]]; then st bad sync "host $id: not syncing (the manager isn't running)"
-      elif [[ -f $STATE_DIR/sync/.down-$id ]]; then
-        st warn sync "host $id: its node manager unreachable since $(since "@$(stat -c %Y "$STATE_DIR/sync/.down-$id")") — is the tunnel up? its sync key exchanged?"
-      else st ok sync "host $id: proxy domains in sync (every ${SYNC_INTERVAL}s)"; fi
-    done
-  fi
-  local last=""
-  [[ ! -f $STATE_DIR/khaos-nodemgr.log ]] || last=$(tail -n 1 "$STATE_DIR/khaos-nodemgr.log" | cut -d' ' -f1)
-  st ok log "$STATE_DIR/khaos-nodemgr.log (last entry: $(if [[ -n $last ]]; then since "$last"; else echo none; fi)) — manager logs"
-  return "$ST_BAD"
 }
 
 peer_gateways() {   # "ID 100.x" per WireGuard peer: its gateway's tailnet address (its endpoint)
@@ -1214,28 +1019,31 @@ client_args() {   # resolve files and downloads on this side: the manager can't 
 # On the host, too, nodes are managed only by the node manager: the command goes
 # through the same gate ('khaos gate') and audit log as remote ones — as the host's
 # root it may also manage the controller and the proxy.
-# the manager's copy of the scripts (baked into its image) is this one? A host script
-# newer than its image would send it options it doesn't know
-mgr_script_current() {
-  local f mine theirs
-  for f in khaos-nodes.sh khaos-setup.sh; do
-    mine=$(sha256sum <"$SELF_DIR/$f")
-    theirs=$(docker exec "$MGR" sh -c "sha256sum </opt/khaos/$f" 2>/dev/null || true)
-    [[ $mine == "$theirs" ]] || return 1
-  done
+# The node manager's khaos must be the host's (bin/khaos): the same version, so the same
+# commands and options. A release's binary and images carry one; a development build's
+# is its commit (and a hash of what wasn't committed), 'make images' builds both.
+mgr_version_current() {
+  local mine theirs
+  mine=$("$KHAOS_BIN" version 2>/dev/null) || return 1
+  theirs=$(docker exec "$MGR" /usr/local/bin/khaos version 2>/dev/null || true)
+  [[ $mine == "$theirs" ]]
 }
 
-manager_ready() {   # dies unless the node manager runs, with this host's scripts
+manager_ready() {   # dies unless the node manager runs, with the host's khaos version
   if ! docker container inspect "$MGR" >/dev/null 2>&1 || [[ $(label "$MGR" khaos.node) != manager ]]; then
     die "the node manager isn't running, and all node changes go through it — start it: $0 manager start --key-file <admin key.pub>"
   fi
   [[ $(docker inspect -f '{{.State.Running}}' "$MGR") == true ]] || die "the node manager ($MGR) isn't running — 'docker logs $MGR', or '$0 manager start'"
-  mgr_script_current && return 0
-  local want; want=$(docker image inspect -f '{{.Id}}' "$NODE_MGR_IMAGE" 2>/dev/null || true)
+  [[ -x $KHAOS_BIN ]] || die "no $KHAOS_BIN — build it: cd $SELF_DIR && make images (or make bin)"
+  mgr_version_current && return 0
+  local mine theirs want
+  mine=$("$KHAOS_BIN" version 2>/dev/null || echo "an unknown version")
+  theirs=$(docker exec "$MGR" /usr/local/bin/khaos version 2>/dev/null || echo "an unknown version")
+  want=$(docker image inspect -f '{{.Id}}' "$NODE_MGR_IMAGE" 2>/dev/null || true)
   if [[ $want != "$(docker inspect -f '{{.Image}}' "$MGR")" ]]; then
-    die "the node manager still runs an older image than $NODE_MGR_IMAGE, with other khaos-nodes.sh / khaos-setup.sh than $SELF_DIR's — recreate it: $0 manager start"
+    die "the node manager runs ${theirs#khaos }, not this ${mine} ($KHAOS_BIN), from an older image than $NODE_MGR_IMAGE — recreate it: $0 manager start"
   fi
-  die "$NODE_MGR_IMAGE was built from other khaos-nodes.sh / khaos-setup.sh than $SELF_DIR's — rebuild it there (cd $SELF_DIR && make images), then: $0 manager start"
+  die "the node manager runs ${theirs#khaos }, not this ${mine} ($KHAOS_BIN) — build both in one go: cd $SELF_DIR && make images, then: $0 manager start"
 }
 
 manager_run() {
@@ -1816,7 +1624,10 @@ fi
 # outside the node manager, the only local commands are the manager's own
 if [[ -z ${NODEMGR:-} ]]; then
   case $cmd in
-    manager) need_root; need_docker; cmd_manager "$@"; after_cmd "$cmd"; exit 0 ;;
+    manager)
+      need_root; need_docker
+      client_args "$@"   # --key-file and --github: the keys, read here
+      host_khaos manager "${CLIENT_ARGS[@]}" || exit; after_cmd "$cmd"; exit 0 ;;
     controller) need_docker; controller_host "$@" || exit; after_cmd "$cmd"; exit 0 ;;
     proxy)
       need_docker
@@ -1842,7 +1653,7 @@ fi
 case "$cmd" in
   info)   need_root; need_docker; cmd_info "$@" ;;   # controller start shows it
   add|remove|keys|list|status) die "node $cmd: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
-  manager) need_root; need_docker; cmd_manager "$@" ;;
+  manager) die "'manager' runs on the host itself: khaos-nodes.sh manager ${1:-} there" ;;
   controller) need_root; need_docker; cmd_controller "$@" ;;
   proxy|cred|trust-group|volume) die "$cmd ${1:-}: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
   *)      usage ;;
