@@ -92,7 +92,7 @@ func TestManagerStartOnTheHost(t *testing.T) {
 		!strings.Contains(out, "login:     nodemgr  (4 key(s) in "+h.state+"/nodes/nodemgr/authorized_keys/nodemgr)") {
 		t.Errorf("%s", out)
 	}
-	if !strings.Contains(h.err.String(), "==> from any controller:  khaos-nodes.sh -H 1 node list") {
+	if !strings.Contains(h.err.String(), "==> from any controller:  khaos -H 1 node list") {
 		t.Errorf("%s", h.err.String())
 	}
 

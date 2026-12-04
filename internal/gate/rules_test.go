@@ -59,10 +59,10 @@ func a(s ...string) []string { return s }
 
 var ruleCases = []ruleCase{
 	// any caller
-	{caller: hostCall, args: nil, deny: "no command — use khaos-nodes.sh -H <id>"},
+	{caller: hostCall, args: nil, deny: "no command — use khaos -H <id>"},
 	{caller: sshCall, args: append(a("node", "list"), names(199)...), deny: "too many arguments"},
 	{caller: sshCall, args: append(a("node", "list"), names(198)...)},
-	{caller: nobodyCall, args: a("node", "list"), deny: "not called over SSH or by the host's khaos-nodes.sh"},
+	{caller: nobodyCall, args: a("node", "list"), deny: "not called over SSH or by the host's khaos"},
 	{caller: hostCall, args: a("node", "bogus"), deny: "node: add, remove, keys, info, list or status"},
 	{caller: sshCall, args: a("node"), deny: "node: add, remove, keys, info, list or status"},
 
@@ -77,9 +77,9 @@ var ruleCases = []ruleCase{
 	{caller: hostCall, args: a("manager", "stop"), deny: "'manager' is not a node-manager command"},
 	{caller: hostCall, args: a("gate"), deny: "'gate' is not a node-manager command"},
 	{caller: hostCall, args: a("-H", "2", "node", "list"), deny: "'-H' is not a node-manager command"},
-	{caller: hostCall, args: a("node", "add", "nodemgr"), deny: "the node manager is started with 'khaos-nodes.sh manager start'"},
-	{caller: hostCall, args: a("node", "remove", "nodemgr"), deny: "the node manager is stopped with 'khaos-nodes.sh manager stop'"},
-	{caller: hostCall, args: a("node", "add", "ctl"), deny: "the controller is changed with 'khaos-nodes.sh controller start/stop'"},
+	{caller: hostCall, args: a("node", "add", "nodemgr"), deny: "the node manager is started with 'khaos manager start'"},
+	{caller: hostCall, args: a("node", "remove", "nodemgr"), deny: "the node manager is stopped with 'khaos manager stop'"},
+	{caller: hostCall, args: a("node", "add", "ctl"), deny: "the controller is changed with 'khaos controller start/stop'"},
 	{caller: hostCall, args: a("node", "remove", "ctl", "--purge"), deny: "the controller is changed with"},
 	{caller: hostCall, args: a("node", "keys", "ctl")},
 	{caller: hostCall, args: a("node", "add", "web", "--mount", "/srv/x:/mounts/x", "--key-file", "k")},
@@ -154,7 +154,7 @@ var ruleCases = []ruleCase{
 	{caller: sshCall, args: a("cred", "clear", "--nodes", "web")},
 	{caller: sshCall, args: a("cred", "share", "gemini", "--to", "2"), deny: "cred: set, remove, list, push or clear"},
 	{caller: sshCall, args: a("cred", "login-create", "claude"), deny: "cred: set, remove, list, push or clear"},
-	{caller: sshCall, args: a("cred", "set", "g", "--value-file", "f"), deny: "--value-file must be resolved on the client — use khaos-nodes.sh -H <id>"},
+	{caller: sshCall, args: a("cred", "set", "g", "--value-file", "f"), deny: "--value-file must be resolved on the client — use khaos -H <id>"},
 	{caller: sshCall, args: a("cred", "push", "--", "--value-file"), deny: "--value-file must be resolved"},
 	{caller: sshCall, args: a("cred", "set", "g", "--value", "x", "--value", "y"), deny: "cred: --value more than once"},
 	{caller: sshCall, args: a("cred", "set", "g", "--value"), deny: "cred: --value needs a value"},
@@ -179,12 +179,12 @@ var ruleCases = []ruleCase{
 	{caller: sshCall, args: a("trust-group", "link", "g"), deny: "trust-group: list, apply, rekey, export or import (link/unlink run on the client)"},
 
 	// node: options the client resolves, host folders
-	{caller: sshCall, args: a("node", "add", "web2", "--key-file", "k"), deny: "--key-file must be resolved on the client — use khaos-nodes.sh -H <id>"},
+	{caller: sshCall, args: a("node", "add", "web2", "--key-file", "k"), deny: "--key-file must be resolved on the client — use khaos -H <id>"},
 	{caller: sshCall, args: a("node", "keys", "web", "--github", "u"), deny: "--github must be resolved on the client"},
 	{caller: sshCall, args: a("node", "add", "vx", "--key", "K", "--mount", "/srv:/mounts/x"), deny: "--mount (host folders) only from the host itself"},
 	{caller: sshCall, args: a("node", "list", "--mount"), deny: "--mount (host folders) only from the host itself"},
 	{caller: sshCall, args: a("node", "add", "vx", "--key", "K", "--", "--mount", "x")}, // a command for the node
-	{caller: sshCall, args: a("node", "add", "vx", "--env", "--", "--mount", "x")},      // khaos-nodes.sh refuses it
+	{caller: sshCall, args: a("node", "add", "vx", "--env", "--", "--mount", "x")},      // node add refuses it
 
 	// node status
 	{caller: sshCall, args: a("node", "status")},
@@ -192,7 +192,7 @@ var ruleCases = []ruleCase{
 	{caller: sshCall, args: append(a("node", "status"), names(64)...)},
 	{caller: sshCall, args: append(a("node", "status"), names(65)...), deny: "node status: at most 64 names"},
 	{caller: sshCall, args: a("node", "status", "--all"), deny: "node status takes node names, no options"},
-	{caller: sshCall, args: a("node", "status", "web", "ctl"), deny: "ctl: node status is for khaos nodes — on its host: khaos-nodes.sh controller status / manager status"},
+	{caller: sshCall, args: a("node", "status", "web", "ctl"), deny: "ctl: node status is for khaos nodes — on its host: khaos controller status / manager status"},
 	{caller: sshCall, args: a("node", "status", "nodemgr"), deny: "nodemgr: node status is for khaos nodes"},
 	{caller: sshCall, args: a("node", "status", "lg"), deny: "lg is a login node — node status is for khaos nodes"},
 	{caller: sshCall, args: a("node", "status", "broken"), err: errDocker},

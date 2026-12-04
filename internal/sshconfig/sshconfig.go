@@ -36,7 +36,8 @@ type Entry struct {
 	HostKey    string   // "TYPE BASE64"
 }
 
-// marker is the line before (">>>") or after ("<<<") a node's block.
+// marker is the line before (">>>") or after ("<<<") a node's block. "khaos-nodes" is
+// the name the blocks have had from the start: users' files have them.
 func marker(side, node, host string) string {
 	return fmt.Sprintf("# %s khaos-nodes: %s on host %s", side, node, host)
 }

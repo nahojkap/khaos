@@ -4,7 +4,7 @@
 #
 # Needs bin/khaos ('make bin'), but neither root nor a khaos.conf (the help comes before
 # all of that), so it runs anywhere; in 'make demo' it also checks khaos in the
-# controller (ctl). Through khaos-nodes.sh, which runs bin/khaos.
+# controller (ctl).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib.sh
@@ -13,7 +13,7 @@ export CONF=/nonexistent/khaos.conf   # not a khaos host: nothing but the help m
 out="" rc=0
 
 # k OUT-VAR RC-VAR ARGS... — run khaos ARGS
-k() { local o r=0; o=$(./khaos-nodes.sh "${@:3}" 2>&1) || r=$?; printf -v "$1" '%s' "$o"; printf -v "$2" '%s' "$r"; }
+k() { local o r=0; o=$(./bin/khaos "${@:3}" 2>&1) || r=$?; printf -v "$1" '%s' "$o"; printf -v "$2" '%s' "$r"; }
 has()   { grep -qE -- "$2" <<<"$1" || { printf '%s\n' "$1"; fail "no line matching: $2"; }; }
 hasnt() { ! grep -qE -- "$2" <<<"$1" || { printf '%s\n' "$1"; fail "a line matches: $2"; }; }
 
@@ -50,13 +50,13 @@ done
 for t in "${topics[@]}"; do
   g=${t%%|*}
   IFS='|' read -ra res <<<"${t#*|}"
-  out=$(./khaos-nodes.sh "$g" 2>&1) || true
+  out=$(./bin/khaos "$g" 2>&1) || true
   for re in "${res[@]}"; do has "$out" "$re"; done
 done
 
 step "GROUP --help, -h, help GROUP: the same, exit 0; with -H still here, nothing reached"
 for g in node volume cred trust-group controller manager proxy; do
-  bare=$(./khaos-nodes.sh "$g" 2>&1) || true
+  bare=$(./bin/khaos "$g" 2>&1) || true
   for args in "$g --help" "$g -h" "help $g"; do
     # shellcheck disable=SC2086  # the words of args
     k out rc $args
@@ -93,7 +93,7 @@ has "$out" "^More: khaos help COMMAND; which host: khaos help hosts$"
 
 if docker container inspect ctl >/dev/null 2>&1 && [[ $(docker inspect -f '{{.State.Running}}' ctl) == true ]]; then
   step "in the controller: khaos node prints the node help"
-  out=$(docker exec -u admin ctl khaos-nodes node 2>&1) && fail "exit 0 for a bare 'node' in ctl"
+  out=$(docker exec -u admin ctl khaos node 2>&1) && fail "exit 0 for a bare 'node' in ctl"
   has "$out" "^  add +Create a khaos node"
   has "$out" "^More: khaos help node COMMAND$"
 fi

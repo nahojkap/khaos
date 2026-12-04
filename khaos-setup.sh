@@ -6,7 +6,7 @@
 #   khaos       10.20.<ID>.0/24 (br-khaos) No internet. Talks freely to khaos on every host
 #                                         (via WireGuard), plus only the edge IP:ports you allow.
 #   controller  10.21.<ID>.0/24 (br-ctrl)  Management: the host's one controller, ctl at .3
-#                                         (khaos-nodes.sh controller start), the node manager
+#                                         (khaos controller start), the node manager
 #                                         (.4) and CoreDNS (.2). ctl reaches khaos (default:
 #                                         ssh + ping, on every host) and local edge. Nothing can
 #                                         connect in, except ctl's published SSH port
@@ -196,7 +196,7 @@ wg() {
 wg_enabled()  { (( ${#WG_PEERS[@]} > 0 )); }
 # Every host with WireGuard peers is a Tailscale gateway too: remote
 # clients reach each host's ctl directly, not only through one bastion's tunnel.
-GATEWAY_HOWTO="set CONTROLLER_TAILSCALE=1 in $CONF (with CONTROLLER_INTERNET=1, or the edge proxy), then 'khaos-nodes.sh controller start'"
+GATEWAY_HOWTO="set CONTROLLER_TAILSCALE=1 in $CONF (with CONTROLLER_INTERNET=1, or the edge proxy), then 'khaos controller start'"
 require_gateway() {   # require_gateway WHAT — refused when this host has peers but no gateway
   wg_enabled || return 0
   [[ $CONTROLLER_TAILSCALE == 1 ]] \
@@ -574,7 +574,7 @@ apply_rules() {
   iptables -t nat -A "$NAT_CHAIN" -s "$CTRL_SUBNET" -d "$EDGE_SUBNET"  -j ACCEPT
   iptables -t nat -A "$NAT_CHAIN" -s "$CTRL_SUBNET" -d "$KHAOS_SUBNET" -j ACCEPT
   iptables -t nat -A "$NAT_CHAIN" -s "$CTRL_SUBNET" -o "$WG_IF" -j ACCEPT
-  # The host's own connections to other hosts' controller networks (khaos-nodes.sh -H
+  # The host's own connections to other hosts' controller networks (khaos -H
   # <id> on a host): the tunnel only carries khaos/controller addresses, so they leave
   # from this host's controller gateway, and the other host treats them like any
   # controller of ours. Done with SNAT, not a route 'src': the kernel deletes routes
@@ -588,7 +588,7 @@ apply_rules() {
   fi
   iptables -t nat -C POSTROUTING -j "$NAT_CHAIN" 2>/dev/null || iptables -t nat -I POSTROUTING 1 -j "$NAT_CHAIN"
 
-  # what 'khaos-nodes.sh controller start' checks, to re-apply when CONTROLLER_INTERNET changed
+  # what 'khaos controller start' checks, to re-apply when CONTROLLER_INTERNET changed
   mkdir -p "$STATE_DIR"
   echo "CONTROLLER_INTERNET=$CONTROLLER_INTERNET CONTROLLER_TS_PORT=$CONTROLLER_TS_PORT" >"$STATE_DIR/controller.rules"
   log "rules applied"
@@ -782,7 +782,7 @@ run_test() {
     case $n in "$CTRL_NAME"|nodemgr|"$DNS_CONTAINER"|khaos-t-*) ;; *) strays+="$n " ;; esac
   done
   if [[ -z $ctls ]] && ! docker container inspect nodemgr >/dev/null 2>&1; then
-    echo "  (no node manager and no controller yet — 'khaos-nodes.sh manager start', then 'controller start')"
+    echo "  (no node manager and no controller yet — 'khaos manager start', then 'controller start')"
   else
     st=$(docker inspect -f '{{.State.Status}}' "$CTRL_NAME" 2>/dev/null || true)
     cip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$CTRL_NET\"}}{{with .IPAMConfig}}{{.IPv4Address}}{{end}}{{end}}" \
@@ -862,7 +862,7 @@ run_test() {
 
   echo " proxy"
   if [[ -z $px ]]; then
-    echo "  (no proxy running — start it with 'khaos-nodes.sh proxy start' to test it)"
+    echo "  (no proxy running — start it with 'khaos proxy start' to test it)"
   else
     local pmode first
     pmode=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$px" | sed -n 's/^PROXY_MODE=//p' | head -1)
@@ -899,7 +899,7 @@ run_test() {
     check "controller -> host $id controller DNS"  0 "${C[@]}" ping -c1 -W3 "$CTRL_PREFIX.$id.2"
     check "khaos -> host $id controller"           1 "${K[@]}" ping -c1 -W3 "$CTRL_PREFIX.$id.2"
     check "resolve dns.h$id.$DNS_DOMAIN"           0 "${K[@]}" timeout 5 nslookup "dns.h$id.$DNS_DOMAIN" "$KHAOS_DNS_IP"
-    # the host itself (khaos-nodes.sh -H): other hosts' controllers yes, their khaos no
+    # the host itself (khaos -H): other hosts' controllers yes, their khaos no
     # (TCP to CoreDNS with bash's /dev/tcp, so the host needs no extra tools)
     # shellcheck disable=SC2016  # $1 is expanded by the inner bash
     check "this host -> host $id controller DNS"   0 timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/53"' _ "$CTRL_PREFIX.$id.2"

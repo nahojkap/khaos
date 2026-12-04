@@ -102,7 +102,7 @@ func TestStatusBroken(t *testing.T) {
 		prep func(*fixture)
 		line string
 	}{
-		{"none", func(f *fixture) { f.engine.All = nil }, `  xx container  none — khaos-nodes.sh controller start`},
+		{"none", func(f *fixture) { f.engine.All = nil }, `  xx container  none — khaos controller start`},
 		{"not ours", func(f *fixture) { f.engine.All[0].Labels[model.LabelNode] = model.KindKhaos }, `  xx container  ctl exists, but isn't the controller`},
 		{"exited", func(f *fixture) { f.engine.All[0].State, f.engine.All[0].ExitCode = "exited", 1 }, `  xx container  exited \(code 1\), restarts: 0 — docker logs ctl`},
 		{"down gateway", func(f *fixture) {

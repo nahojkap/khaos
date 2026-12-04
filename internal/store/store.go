@@ -94,8 +94,8 @@ func CheckPrivate(path string, uid uint32) error {
 // Lock is a held flock(2).
 type Lock struct{ f *os.File }
 
-// Acquire waits for the exclusive lock on a lock file, created if missing: the one
-// khaos-nodes.sh takes with 'exec N>FILE; flock N'.
+// Acquire waits for the exclusive lock on a lock file, created if missing: the one a
+// script takes with 'exec N>FILE; flock N'.
 func Acquire(path string) (*Lock, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600) // #nosec G304 -- khaos's own file
 	if err != nil {

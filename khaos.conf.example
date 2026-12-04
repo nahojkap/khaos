@@ -9,7 +9,7 @@
 HOST_ID=
 
 # Rule format "proto:ip:port"; empty ip = whole target network, empty port = any port.
-# 'khaos-nodes.sh proxy start' adds the proxy rules it needs (appended at the end, then applied).
+# 'khaos proxy start' adds the proxy rules it needs (appended at the end, then applied).
 
 # Local edge services that local khaos containers may reach
 KHAOS_TO_EDGE=()            # 'proxy start' adds the edge proxy, khaos's only way out
@@ -29,7 +29,7 @@ CTRL_TO_KHAOS=(
 # Controller -> local edge (default: everything)
 CTRL_TO_EDGE=( "all::" )
 
-# The host's one controller, ctl at 10.21.<HOST_ID>.3 — 'khaos-nodes.sh controller start'
+# The host's one controller, ctl at 10.21.<HOST_ID>.3 — 'khaos controller start'
 # creates it from these, and re-applies the firewall when CONTROLLER_INTERNET changed.
 CONTROLLER_USER=admin       # login user
 CONTROLLER_SUDO=1           # passwordless sudo for it
@@ -60,10 +60,10 @@ WG_PEERS=(
 # WG_PORT=51820   # the tunnel's port on this host (ctl relays it); the same on every host is simplest
 # WG_MTU=1220     # the tunnel and the khaos network: Tailscale's 1280 less WireGuard's 60
 
-# --- used by khaos-nodes.sh
+# --- used by khaos
 NODE_IMAGE=khaos-node:latest
-CONTROLLER_IMAGE=khaos-controller:latest # the controller ('khaos-nodes.sh controller start')
-NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('khaos-nodes.sh manager start')
+CONTROLLER_IMAGE=khaos-controller:latest # the controller ('khaos controller start')
+NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('khaos manager start')
 TS_AUTHKEY=""                       # Tailscale auth key for the controller's first login (keep this file root-only)
 NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets it
 PROXY_MODE=allowlist                # edge proxy: allowlist (only listed domains) or open

@@ -195,7 +195,7 @@ func (c *Controller) spec(s Settings, cfg string, direct, hasKey bool) (docker.S
 		Network: c.CtrlNet, IP: c.IP(), DNS: []string{c.CtrlPrefix + "." + host + ".2"},
 		DNSSearch: []string{"ctl.h" + host + "." + c.Domain, "h" + host + "." + c.Domain, c.Domain},
 		Labels:    map[string]string{model.LabelNode: model.KindController, model.LabelSSHUser: s.User, model.LabelCtlConfig: cfg},
-		// 'khaos-nodes' inside defaults to this host's node manager
+		// khaos inside defaults to this host's node manager
 		Env: []string{"SSH_USER=" + s.User, "SSH_SUDO=" + s.Sudo, "KHAOS_HOST=" + host, "SSH_EXPORT_ENV=KHAOS_HOST"},
 		Mounts: []docker.Mount{
 			{Source: c.dir("hostkeys"), Target: "/etc/ssh/keys"},

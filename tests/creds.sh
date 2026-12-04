@@ -31,7 +31,7 @@ cleanup() {
   sudo rm -rf "$CREDS"
 }
 kset()  { local v=$1; shift; printf '%s\n' "$v" | kn cred set "$@" --value-file -; }   # kset VALUE PROVIDER [opts]
-ckset() { local v=$1; shift; printf '%s\n' "$v" | docker exec -i -u admin ctl khaos-nodes cred set "$@" --value-file -; }
+ckset() { local v=$1; shift; printf '%s\n' "$v" | docker exec -i -u admin ctl khaos cred set "$@" --value-file -; }
 envof() { docker exec -u admin "$1" bash -lc "printf %s \"\${$2:-}\""; }   # envof NODE VAR, in a login shell
 codex_status() { docker exec -u admin "$1" sh -c 'umask 022; codex login status 2>&1' || true; }   # as in a login shell
 has_file() { docker exec -u admin "$1" test -f /home/admin/.config/khaos/creds.env; }
@@ -174,7 +174,7 @@ refused "codex: an OpenAI API key has only letters, digits, - and _" kset "sk-pr
 refused "unknown provider 'openai'" kset "$CODEX" openai
 refused "no value" kset "" claude
 refused "can't read /nonexistent" kn cred set claude --value-file /nonexistent
-refused "cred set: no terminal to ask on" sh -c 'sudo env CONF="$1" setsid ./khaos-nodes.sh cred set claude </dev/null' _ "$CONF"
+refused "cred set: no terminal to ask on" sh -c 'sudo env CONF="$1" setsid ./bin/khaos cred set claude </dev/null' _ "$CONF"
 refused "cred set: unknown option '--value'" kn cred set claude --value "$CLAUDE"   # never on a command line
 eq "$(sudo sha256sum "$CREDS"/claude "$CREDS"/copilot)" "$before" "store unchanged"
 
@@ -284,7 +284,7 @@ trap restore EXIT
 printf '%s\n' 'FROM khaos-node:latest' \
   "RUN printf '#!/bin/sh\\necho \"args: \$*\"; echo \"uid: \$(id -u)\"; echo \"proxy: \$HTTPS_PROXY\"; echo token follows\\n' >/usr/local/bin/claude" \
   | docker build -q -t khaos-node:latest - >/dev/null
-out=$( (sleep 8; printf '%s\n' "$CLAUDE") | script -qec "sudo env CONF=$CONF ./khaos-nodes.sh cred login claude --nodes ta" /dev/null | tr -d '\r')
+out=$( (sleep 8; printf '%s\n' "$CLAUDE") | script -qec "sudo env CONF=$CONF ./bin/khaos cred login claude --nodes ta" /dev/null | tr -d '\r')
 restore; trap - EXIT
 for l in 'args: setup-token' 'uid: 1000' 'proxy: http://10.20.0.10:3128' "claude stored on host 1 (CLAUDE_CODE_OAUTH_TOKEN" '  ta: claude'; do
   grep -qF -- "$l" <<<"$out" || { echo "$out"; fail "cred login: no '$l'"; }

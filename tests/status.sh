@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/status.sh — khaos-nodes.sh controller status, manager status and node status.
+# tests/status.sh — khaos controller status, manager status and node status.
 #
 # For the dev container's sandbox only (run by 'make demo' and 'make suite'): needs CONF
 # (the dev conf, no peers, CONTROLLER_TAILSCALE=0) and KEY. Restarts the node manager and
@@ -17,8 +17,8 @@ STATE=$(bash -c '. "$1" && echo "$STATE_DIR"' _ "$CONF")
 . tests/lib.sh
 NODES=(sa sb sx)
 tmps=() out="" rc=0
-# st_run OUT-VAR RC-VAR ARGS... — run khaos-nodes.sh ARGS (with $C as CONF)
-st_run() { local o r=0; o=$(sudo env CONF="$C" ./khaos-nodes.sh "${@:3}" 2>&1) || r=$?; printf -v "$1" '%s' "$o"; printf -v "$2" '%s' "$r"; }
+# st_run OUT-VAR RC-VAR ARGS... — run khaos ARGS (with $C as CONF)
+st_run() { local o r=0; o=$(sudo env CONF="$C" ./bin/khaos "${@:3}" 2>&1) || r=$?; printf -v "$1" '%s' "$o"; printf -v "$2" '%s' "$r"; }
 has() {   # has OUT LINE-REGEX — a line of OUT matches (ERE)
   grep -qE -- "$2" <<<"$1" || { printf '%s\n' "$1"; fail "no line matching: $2"; }
 }
@@ -75,8 +75,8 @@ refused "khaos: the node manager runs khaos 9.9.9, not this khaos's ${mine#khaos
 refused "fix: build both in one go: cd $PWD && make images, then: khaos manager start" kn node list
 # the image rebuilt, the manager not recreated yet
 t=$(conf_with 'NODE_MGR_IMAGE=khaos-node:latest'); tmps+=("$t")
-refused "why: it was made from an older image than khaos-node:latest" sudo env CONF="$t" ./khaos-nodes.sh node list
-refused "fix: recreate it: khaos manager start" sudo env CONF="$t" ./khaos-nodes.sh node list
+refused "why: it was made from an older image than khaos-node:latest" sudo env CONF="$t" ./bin/khaos node list
+refused "fix: recreate it: khaos manager start" sudo env CONF="$t" ./bin/khaos node list
 fw=$(rules)
 refused "khaos manager start" kn controller start
 eq "$(rules)" "$fw" "the firewall (untouched)"
@@ -85,20 +85,13 @@ st_run out rc manager status
 eq "$rc" 0 "exit status (back)"
 kn node list >/dev/null || fail "node list after the version is back"
 
-step "1c. without bin/khaos, the host can't use the manager"
-mv bin/khaos bin/khaos.status-test
-st_run out rc manager status
-mv bin/khaos.status-test bin/khaos
-eq "$rc" 1 "exit status (no bin/khaos)"
-has "$out" "no $PWD/bin/khaos — build it: cd $PWD && make images \(or make bin\)"
-
 step "2. manager status: stale image, another khaos.conf, MOUNT_ROOTS changed — !!, still exit 0"
 docker tag khaos-node:latest khaos-status-test:mgr
 t=$(conf_with 'NODE_MGR_IMAGE=khaos-status-test:mgr
 MOUNT_ROOTS=()'); tmps+=("$t"); C=$t
 st_run out rc manager status
 eq "$rc" 0 "exit status (warnings only)"
-has "$out" '^  !! image      khaos-status-test:mgr was rebuilt since it started — khaos-nodes.sh manager start to update$'
+has "$out" '^  !! image      khaos-status-test:mgr was rebuilt since it started — khaos manager start to update$'
 has "$out" "^  !! conf       started with $(readlink -f "$CONF"), not $t — manager start$"
 has "$out" '^  !! mounts     MOUNT_ROOTS changed \(it has: /srv/khaos-test; khaos.conf: none\) — manager start$'
 docker image rm khaos-status-test:mgr >/dev/null
@@ -135,9 +128,9 @@ C=$CONF
 kn manager stop >/dev/null
 st_run out rc manager status
 eq "$rc" 1 "exit status (none)"
-has "$out" '^  xx container  none — khaos-nodes.sh manager start'
+has "$out" '^  xx container  none — khaos manager start'
 kn manager start --key-file "$KEY.pub" >/dev/null
-refused "'manager status' runs on the host itself, not in a controller" docker exec -u admin ctl khaos-nodes manager status
+refused "'manager status' runs on the host itself, not in a controller" docker exec -u admin ctl khaos manager status
 
 step "5. controller status: all fine — ok lines, exit 0"
 st_run out rc controller status
@@ -148,7 +141,7 @@ has "$out" '^  ok settings   as in khaos.conf, on the current khaos-controller:l
 has "$out" '^  ok ssh        admin, 1 key\(s\)$'
 has "$out" '^  ok tailscale  off \(not a gateway\)$'
 hasnt "$out" '^  (!!|xx) '
-refused "'controller status' runs on the host itself, not in a controller" docker exec -u admin ctl khaos-nodes controller status
+refused "'controller status' runs on the host itself, not in a controller" docker exec -u admin ctl khaos controller status
 
 step "6. controller status: khaos.conf changed — !!; khaos.conf wrong — xx"
 C=$(conf_with 'CONTROLLER_PUBLISH=2222'); tmps+=("$C")

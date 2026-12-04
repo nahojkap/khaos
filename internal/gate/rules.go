@@ -16,8 +16,8 @@ const (
 	TrustRemote = "remote"
 )
 
-// The environment variables secrets reach khaos-nodes.sh in: never its argv, which
-// everyone on the host can read in /proc.
+// The names secrets go by in a Request (Request.Secrets), taken off the arguments: never
+// in an argv, which everyone on the host can read in /proc.
 const (
 	EnvCredValue = "KHAOS_CRED_VALUE" // #nosec G101 -- the name of a variable, not a credential
 	EnvTSAuthKey = "KHAOS_TS_AUTHKEY"
@@ -53,7 +53,7 @@ type RoleFunc func(ctx context.Context, name string) (string, error)
 // when it can't tell (Docker didn't answer).
 func Decide(ctx context.Context, c Caller, syncKey bool, args []string, role RoleFunc) (*Decision, error) {
 	if len(args) == 0 {
-		return nil, deny("no command — use khaos-nodes.sh -H <id>")
+		return nil, deny("no command — use khaos -H <id>")
 	}
 	if len(args) > maxArgs {
 		return nil, deny("too many arguments")
@@ -78,13 +78,13 @@ func Decide(ctx context.Context, c Caller, syncKey bool, args []string, role Rol
 		return host(args, sub)
 	}
 	if !c.SSH {
-		return nil, deny("not called over SSH or by the host's khaos-nodes.sh")
+		return nil, deny("not called over SSH or by the host's khaos")
 	}
 	return remote(ctx, args, sub, role)
 }
 
 // host: every node and proxy command, the controller (ctl), volumes, credentials and trust
-// groups. The node manager itself only with 'khaos-nodes.sh manager …', which never comes
+// groups. The node manager itself only with 'khaos manager …', which never comes
 // here.
 func host(args []string, sub string) (*Decision, error) {
 	cmd, name := args[0], at(args, 2)
@@ -93,11 +93,11 @@ func host(args []string, sub string) (*Decision, error) {
 	}
 	switch {
 	case sub == "add" && name == "nodemgr":
-		return nil, deny("the node manager is started with 'khaos-nodes.sh manager start'")
+		return nil, deny("the node manager is started with 'khaos manager start'")
 	case sub == "remove" && name == "nodemgr":
-		return nil, deny("the node manager is stopped with 'khaos-nodes.sh manager stop'")
+		return nil, deny("the node manager is stopped with 'khaos manager stop'")
 	case (sub == "add" || sub == "remove") && name == "ctl":
-		return nil, deny("the controller is changed with 'khaos-nodes.sh controller start/stop'")
+		return nil, deny("the controller is changed with 'khaos controller start/stop'")
 	}
 	d := &Decision{Args: args, Trust: TrustHost, Audit: true}
 	switch cmd {
@@ -167,7 +167,7 @@ func remote(ctx context.Context, args []string, sub string, role RoleFunc) (*Dec
 			return nil, deny("cred: set, remove, list, push or clear")
 		}
 		if slices.Contains(args[2:], "--value-file") {
-			return nil, deny("--value-file must be resolved on the client — use khaos-nodes.sh -H <id>")
+			return nil, deny("--value-file must be resolved on the client — use khaos -H <id>")
 		}
 		return d.take("--value")
 	case "trust-group":
@@ -211,8 +211,8 @@ func remoteNode(ctx context.Context, args []string, sub string, role RoleFunc) e
 		}
 		switch a {
 		case "--key-file", "--github":
-			return deny("%s must be resolved on the client — use khaos-nodes.sh -H <id>", a)
-		case "--mount": // host folders: only from the host itself (khaos-nodes.sh checks it again)
+			return deny("%s must be resolved on the client — use khaos -H <id>", a)
+		case "--mount": // host folders: only from the host itself (the client refuses it too)
 			return deny("--mount (host folders) only from the host itself")
 		}
 	}
@@ -229,7 +229,7 @@ func remoteNode(ctx context.Context, args []string, sub string, role RoleFunc) e
 				return deny("node status takes node names, no options")
 			}
 			if name == "nodemgr" || name == "ctl" {
-				return deny("%s: node status is for khaos nodes — on its host: khaos-nodes.sh controller status / manager status", name)
+				return deny("%s: node status is for khaos nodes — on its host: khaos controller status / manager status", name)
 			}
 			if r, err := role(ctx, name); err != nil {
 				return err

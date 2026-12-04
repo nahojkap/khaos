@@ -34,7 +34,7 @@
 
   "containerEnv": {
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
-    // khaos-setup.sh / khaos-nodes.sh read this instead of a khaos.conf next to them
+    // khaos-setup.sh / khaos read this instead of a khaos.conf next to them
     "CONF": "${containerWorkspaceFolder}/.devcontainer/khaos.dev.conf"
   },
 

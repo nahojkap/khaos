@@ -129,7 +129,7 @@ func TestNodeAddUsage(t *testing.T) {
 		{[]string{"node", "add", "uc", "--image", "a b"}, "invalid image 'a b'"},
 		{[]string{"node", "add", "uc", "--run-as", "Root"}, "--run-as: invalid user name 'Root'"},
 		{[]string{"node", "add", "uc", "--user", "Root"}, "invalid user name 'Root'"},
-		{[]string{"node", "add", "nodemgr"}, "the node manager is started with 'khaos-nodes.sh manager start'"},
+		{[]string{"node", "add", "nodemgr"}, "the node manager is started with 'khaos manager start'"},
 	} {
 		if code := m.gate(c.args...); code != 2 || !strings.Contains(m.err.String(), c.msg) {
 			t.Errorf("%q: exit %d, %s", c.args, code, m.err.String())
@@ -155,7 +155,7 @@ func TestNodeUsage(t *testing.T) {
 		{[]string{"node", "keys", "ua", "--key", k1, "--from", `x",command="sh`}, `khaos: --from: 'x",command="sh'`},
 		{[]string{"node", "keys", "ua", "--key-file", "/etc/passwd"}, "--key-file is read where you run khaos"},
 		{[]string{"node", "keys", "ua", "--github", "x"}, "--github is read where you run khaos"},
-		{[]string{"node", "remove", "ctl"}, "the controller is changed with 'khaos-nodes.sh controller start/stop'"},
+		{[]string{"node", "remove", "ctl"}, "the controller is changed with 'khaos controller start/stop'"},
 		{[]string{"node", "list", "x"}, "node list: too many arguments"},
 	} {
 		if code := m.gate(c.args...); code != 2 || !strings.Contains(m.err.String(), c.msg) {

@@ -335,8 +335,8 @@ func TestRemoveSymlink(t *testing.T) {
 	}
 }
 
-// create and remove wait for the lock node add holds (khaos-nodes.sh: flock on the same
-// file) from its checks until docker run has returned
+// create and remove wait for the lock node add holds (flock on the same file) from its
+// checks until docker run has returned
 func TestLock(t *testing.T) {
 	f := setup(t)
 	n := name(t, "shared")

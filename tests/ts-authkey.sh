@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # tests/ts-authkey.sh — a Tailscale auth key is never on a command line: not on
-# khaos-nodes.sh's in the node manager (its gate moves --ts-authkey into
-# KHAOS_TS_AUTHKEY), not on 'tailscale up''s in the controller image (file:PATH).
+# khaos's (its gate takes --ts-authkey off the arguments), not on 'tailscale up''s in the controller image (file:PATH).
 #
 # For the dev container's sandbox only (run by 'make demo' and 'make suite'): starts the
 # node manager and the controller (CONF: the dev conf, CONTROLLER_TAILSCALE=0); needs KEY.
@@ -14,7 +13,7 @@ STATE=$(bash -c '. "$1" && echo "$STATE_DIR"' _ "$CONF")
 . tests/lib.sh
 TSKEY=tskey-auth-k$(head -c 18 /dev/urandom | base64 | tr -dc A-Za-z0-9)
 KEYFILE=$STATE/nodes/ctl/ts-authkey
-host_gate() {   # host_gate ARGS... — straight to the gate, as the host's khaos-nodes.sh calls it
+host_gate() {   # host_gate ARGS... — straight to the gate, as the host's khaos calls it
   printf '%s\0' "$@" | docker exec -i -e KHAOS_CALLER=host:test nodemgr /usr/local/bin/khaos gate
 }
 cleanup() { docker rm -f khaos-tstest >/dev/null 2>&1 || true; sudo rm -f "$KEYFILE"; }

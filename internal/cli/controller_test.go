@@ -13,7 +13,7 @@ import (
 	"github.com/nahojkap/khaos/internal/model"
 )
 
-// the settings the host's khaos-nodes.sh gives, from the dev conf
+// the settings the host's khaos gives, from the dev conf
 func ctlArgs(extra ...string) []string {
 	return append([]string{
 		"controller", "start", "--user", "admin", "--sudo", "1", "--tailscale", "0", "--ts-routes", "",
@@ -153,7 +153,7 @@ func TestControllerStatusOnTheHost(t *testing.T) {
 	if !slices.Contains(asked, "tailscale status --json 2>/dev/null") {
 		t.Errorf("%q", asked)
 	}
-	// the address it was checked with: the default route's, as the host's khaos-nodes.sh found it
+	// the address it was checked with: the default route's, as the host's khaos found it
 	h.a.LANAddr = func(context.Context) string { return "127.0.0.1" }
 	if h.run("controller", "status"); !strings.Contains(h.out.String(), "  xx settings   khaos.conf: CONTROLLER_TS_ADDR: '127.0.0.1' isn't one of the host's LAN") {
 		t.Errorf("%s", h.out.String())

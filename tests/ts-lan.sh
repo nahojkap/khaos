@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/ts-lan.sh — ctl's Tailscale port on the host's LAN address (CONTROLLER_TS_PORT):
-# the settings' checks (khaos-nodes.sh, the node manager, khaos-setup.sh,
+# the settings' checks (khaos on the host and in the node manager, khaos-setup.sh,
 # the controller image), and a gateway ctl with it: published on that address only,
 # tailscaled on that port offering ADDR:PORT, the firewall letting in exactly that, and
 # 'controller status' reporting it.
@@ -31,7 +31,7 @@ cleanup() {
 }
 trap cleanup EXIT
 tconf() { local t; t=$(conf_with "$1"); tmps+=("$t"); echo "$t"; }
-kc() { sudo env CONF="$1" ./khaos-nodes.sh "${@:2}"; }
+kc() { sudo env CONF="$1" ./bin/khaos "${@:2}"; }
 GW='CONTROLLER_TAILSCALE=1
 CONTROLLER_INTERNET=1'
 

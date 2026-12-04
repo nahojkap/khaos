@@ -20,7 +20,7 @@ links remote clients in, at the controller layer only (a host's `ctl` can be its
 gateway); khaos is never on the tailnet. An **edge proxy** (Squid) on each host is khaos's only way out. It allows listed
 domains only, and it does the DNS lookups. The domain list is **synced between all
 hosts**. A **node manager** on each host is
-the only thing that creates and manages nodes: the host's own `khaos-nodes.sh` goes
+the only thing that creates and manages nodes: the host's own `khaos` goes
 through it too, and controllers anywhere reach it (khaos nodes and the proxy's domain
 list only) over a locked-down SSH command. Every change is in its audit log.
 Each host has **exactly one controller**, `ctl` at `10.21.<HOST_ID>.3`
@@ -226,7 +226,7 @@ sequenceDiagram
   tunnel. No files need to be synced between hosts.
 - In Compose, set `dns: [10.20.<ID>.2]` and
   `dns_search: [h<ID>.khaos.internal, khaos.internal]`, so short names like `web` and
-  `web.h2` work. `khaos-nodes.sh` sets this for you.
+  `web.h2` work. `khaos` sets this for you.
 
 ### Outbound traffic: the edge proxy
 
@@ -276,7 +276,7 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant A as Admin<br/>(any host's ctl)
-    participant K as khaos-nodes.sh -H 2
+    participant K as khaos -H 2
     participant M as nodemgr on host 2<br/>sshd: one user, no shell
     participant R as khaos gate (root)
     participant D as Docker on host 2
@@ -286,7 +286,7 @@ sequenceDiagram
     K->>M: ssh nodemgr@nodemgr.ctl.h2.khaos.internal<br/>arguments NUL-separated on stdin
     M->>R: ForceCommand → sudo khaos gate
     R->>R: allow-list check (khaos nodes only)<br/>audit → $STATE_DIR/khaos-nodemgr.log
-    R->>D: khaos-nodes.sh node add web …
+    R->>D: khaos node add web …
     D-->>A: IP, DNS name, known_hosts line, ssh config
 ```
 
@@ -300,7 +300,7 @@ The node manager holds the Docker socket, so it's locked down:
   node command, whether or not its container exists) and the node manager itself.
 - **No shell parsing:** arguments arrive NUL-separated on stdin, so a shell never
   interprets them. Anything after `--` is only ever the command run inside the new node.
-- **The host goes through it too:** on the host, `khaos-nodes.sh` doesn't touch Docker
+- **The host goes through it too:** on the host, `khaos` doesn't touch Docker
   itself for nodes or the proxy. It hands the command to the node manager with
   `docker exec` (no SSH), into the same gate. As the host's root, that caller
   may also manage the controller (`controller start/stop`) and the proxy. Only
@@ -314,16 +314,16 @@ The node manager holds the Docker socket, so it's locked down:
   SSH key fingerprint, or `host:<user>` for the host's own commands. Tailscale auth
   keys are blanked out.
 - **Changing access:** who may manage nodes is set on the host itself
-  (`khaos-nodes.sh node keys nodemgr …`).
+  (`khaos node keys nodemgr …`).
 
 ### The controller
 
 Each host has **exactly one controller: `ctl` at `10.21.<HOST_ID>.3`**, named
 `ctl.h<HOST_ID>.khaos.internal`.
-It's the admin's way in (SSH bastion and tools, `khaos-nodes`), and optionally the
+It's the admin's way in (SSH bastion and tools, `khaos`), and optionally the
 host's Tailscale gateway.
 
-- **Created from `khaos.conf`:** `sudo khaos-nodes.sh controller start --key-file
+- **Created from `khaos.conf`:** `sudo khaos controller start --key-file
   ~/.ssh/id_ed25519.pub` makes it from the `CONTROLLER_*` settings (user, Tailscale
   gateway, published SSH port, direct internet), through the node manager. Run it again
   after changing them: it recreates `ctl` only when its settings or image changed
@@ -387,7 +387,7 @@ flowchart LR
   what's allowed:
   ```bash
   ssh -J admin@ctl.h1.khaos.internal admin@web.h1.khaos.internal
-  khaos-nodes -H 1,2 node list
+  khaos -H 1,2 node list
   ```
 
 **One bastion for everything from outside.** Through the tunnel, a host's controller
@@ -397,8 +397,8 @@ one your gateway (or published port) leads to, and set it once where you connect
 
 ```bash
 export KHAOS_JUMP=admin@ctl.h1.khaos.internal   # e.g. in your laptop's shell profile
-khaos-nodes.sh -H 2 node list             # reaches host 2's manager through it
-khaos-nodes.sh -H 2 node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
+khaos -H 2 node list             # reaches host 2's manager through it
+khaos -H 2 node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
 ssh web.h2                                # its entry jumps through the same bastion
 ```
 
@@ -410,7 +410,7 @@ names. Without `-J` or `KHAOS_JUMP` (which sudo drops unless you pass
 in your `known_hosts` too (the controller's own entry uses its fixed address, no jump):
 
 ```bash
-sudo khaos-nodes.sh node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
+sudo khaos node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
 ssh web.h1                                # ProxyJump admin@10.21.1.3
 ```
 
@@ -425,7 +425,7 @@ can jump through another host's `ctl`.
 ```
 .
 ├── khaos-setup.sh            per-host networks, firewall, WireGuard peers, CoreDNS, tests
-├── khaos-nodes.sh            create/manage nodes — locally, or on any host with -H
+├── cmd/, internal/           khaos (Go): create/manage nodes — locally, or on any host with -H
 ├── khaos.conf.example        per-host settings (copy to khaos.conf)
 ├── docs/adr/                 architecture decisions not implemented yet (0001: --dockerfile)
 ├── docs/specs/               implementation specs (node-volumes.md, credentials.md)
@@ -446,7 +446,7 @@ can jump through another host's `ctl`.
 │   │   ├── khaos-creds.sh   /etc/profile.d: the credentials the node manager gave it
 │   │   ├── khaos-hc-peers.sh keeps hc's machines in step with the node's trust group
 │   │   └── compose.yaml      plain-Compose example
-│   ├── controller-node/      khaos-controller image: khaos-base + khaos-nodes + Tailscale
+│   ├── controller-node/      khaos-controller image: khaos-base + khaos + Tailscale
 │   │   ├── Dockerfile
 │   │   ├── ts-entrypoint.sh  TS_MODE=off | gateway | remote
 │   │   ├── ts-nat.sh         khaos-ts-nat: a gateway relays the host's WireGuard port, SNATs clients
@@ -486,8 +486,9 @@ can jump through another host's `ctl`.
 # 1. configuration
 cp khaos.conf.example khaos.conf        # allow-lists etc.; `up` asks for the HOST_ID
 
-# 2. images, and bin/khaos (the node manager's khaos, for khaos-nodes.sh on the host)
+# 2. images, and bin/khaos (the same khaos the node manager runs) — on your PATH
 make images                                     # each image: see 'images:' in the Makefile
+sudo ln -sf "$PWD/bin/khaos" /usr/local/bin/khaos   # it finds this checkout (khaos.conf) through the link
 
 # 3. networks, firewall, DNS (as root)
 ./khaos-setup.sh up
@@ -495,19 +496,19 @@ make images                                     # each image: see 'images:' in t
 ./khaos-setup.sh install-service                # re-apply at boot, keep DNS records in sync
 
 # 4. the node manager — every node and proxy command below goes through it
-sudo ./khaos-nodes.sh manager start --key-file ~/.ssh/id_ed25519.pub --ssh-config
+sudo khaos manager start --key-file ~/.ssh/id_ed25519.pub --ssh-config
 
 # 5. the way out: proxy + allowed domains (proxy start also adds its firewall rules
 #    and NODE_PROXY to khaos.conf)
-sudo ./khaos-nodes.sh proxy start
-sudo ./khaos-nodes.sh proxy domains add deb.debian.org .pypi.org files.pythonhosted.org
+sudo khaos proxy start
+sudo khaos proxy domains add deb.debian.org .pypi.org files.pythonhosted.org
 
 # 6. the controller, ctl at 10.21.<ID>.3 (settings: CONTROLLER_* in khaos.conf) —
 #    khaos nodes need it
-sudo ./khaos-nodes.sh controller start --key-file ~/.ssh/id_ed25519.pub --ssh-config
+sudo khaos controller start --key-file ~/.ssh/id_ed25519.pub --ssh-config
 
 # 7. a node (--ssh-config: straight into your ~/.ssh/config and known_hosts)
-sudo ./khaos-nodes.sh node add web --ip 10.20.1.20 --key-file ~/.ssh/id_ed25519.pub --ssh-config -- my-app
+sudo khaos node add web --ip 10.20.1.20 --key-file ~/.ssh/id_ed25519.pub --ssh-config -- my-app
 ```
 
 ## Adding hosts
@@ -557,21 +558,21 @@ sequenceDiagram
 ## Managing nodes
 
 ```bash
-./khaos-nodes.sh node        # a command on its own (or with --help): its help — also
+khaos node        # a command on its own (or with --help): its help — also
                              # volume, cred, trust-group, controller, manager, proxy
 # on a host (as root) — this host
-sudo ./khaos-nodes.sh node add web --key-file id.pub --from 10.21.0.0/16 --alias www -- my-app
-sudo ./khaos-nodes.sh node keys web --append --github alice # live, no restart
-sudo ./khaos-nodes.sh node add web --replace -- my-app:v2    # keeps host key, keys, home, /workspace
-sudo ./khaos-nodes.sh node info web                          # known_hosts line, ssh config
-sudo ./khaos-nodes.sh node remove web --purge                # deletes keys, home and /workspace too
+sudo khaos node add web --key-file id.pub --from 10.21.0.0/16 --alias www -- my-app
+sudo khaos node keys web --append --github alice # live, no restart
+sudo khaos node add web --replace -- my-app:v2    # keeps host key, keys, home, /workspace
+sudo khaos node info web                          # known_hosts line, ssh config
+sudo khaos node remove web --purge                # deletes keys, home and /workspace too
 
 # from a host's controller (ssh ctl.h1) — through a host's node manager, once its
 # host key is recorded (below)
-khaos-nodes host add 2                   # shows its fingerprint, records it once you say so
-khaos-nodes node list                    # its own host (default)
-khaos-nodes -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
-khaos-nodes -H 1,2,3 node list
+khaos host add 2                   # shows its fingerprint, records it once you say so
+khaos node list                    # its own host (default)
+khaos -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
+khaos -H 1,2,3 node list
 ```
 
 | Where it runs | No `-H` | `-H 2` |
@@ -585,10 +586,10 @@ it goes to the manager's fixed address (`<CTRL_PREFIX>.<id>.4`) instead. Its con
 leaves through the tunnel from the host's controller-network gateway (`10.21.1.1` on
 host 1), so host 2 treats it like traffic from host 1's controller network: node
 managers yes, khaos no (only each host's `ctl` gets `CTRL_TO_KHAOS`). `sudo` drops your SSH agent, so pass it through (or give a key file with
-`-i`); without either, the script warns before connecting:
+`-i`); without either, khaos warns before connecting:
 
 ```bash
-sudo --preserve-env=SSH_AUTH_SOCK ./khaos-nodes.sh -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
+sudo --preserve-env=SSH_AUTH_SOCK khaos -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
 ```
 
 Over SSH, khaos only talks to a node manager whose host key it has recorded, never to
@@ -636,17 +637,17 @@ Three kinds of mount for khaos nodes (never for `ctl` or the node manager), spec
 
 ```bash
 # managed volumes: folders khaos keeps in $STATE_DIR/volumes/<V>/data on this host
-sudo ./khaos-nodes.sh volume create shared            # owner 1000:1000 (admin), mode 2770
-sudo ./khaos-nodes.sh volume create sets --owner 1000:1000 --mode 2750
-sudo ./khaos-nodes.sh volume list                     # NAME OWNER MODE SIZE USED-BY
+sudo khaos volume create shared            # owner 1000:1000 (admin), mode 2770
+sudo khaos volume create sets --owner 1000:1000 --mode 2750
+sudo khaos volume list                     # NAME OWNER MODE SIZE USED-BY
 # a workspace several nodes share (e.g. agents on one repository, a worktree each)
-sudo ./khaos-nodes.sh node add a --key-file id.pub --workspace shared   # at /workspace/data
-sudo ./khaos-nodes.sh node add b --key-file id.pub --workspace shared
+sudo khaos node add a --key-file id.pub --workspace shared   # at /workspace/data
+sudo khaos node add b --key-file id.pub --workspace shared
 # volumes, scratch space and host folders at /mounts/<name>
-sudo ./khaos-nodes.sh node add web --replace --volume sets:/mounts/sets:ro \
+sudo khaos node add web --replace --volume sets:/mounts/sets:ro \
     --tmpfs /mounts/tmp:256m --mount /srv/khaos-share/src:/mounts/src
-sudo ./khaos-nodes.sh node add web --replace --no-tmpfs   # change mounts: recreate the node
-sudo ./khaos-nodes.sh volume remove sets                  # deletes the data; refused while used
+sudo khaos node add web --replace --no-tmpfs   # change mounts: recreate the node
+sudo khaos volume remove sets                  # deletes the data; refused while used
 ```
 
 | Kind | Option | Who | Default |
@@ -660,7 +661,7 @@ sudo ./khaos-nodes.sh volume remove sets                  # deletes the data; re
   level (never `/etc`, `/home`, `/workspace`…); no target twice; 16 mounts per node at
   most.
 - **Volumes must exist** (`volume create`): a typo never creates an empty share. Volume
-  commands work remotely too (`khaos-nodes -H 2 volume list`); `volume remove` is refused
+  commands work remotely too (`khaos -H 2 volume list`); `volume remove` is refused
   while any node, running or stopped, uses the volume. `node remove --purge` never
   deletes a volume.
 - **Changing mounts means `--replace`** — Docker can't change a running container's
@@ -697,12 +698,12 @@ and every host's proxy picks it up. A host can also keep **local** entries that 
 leave it.
 
 ```bash
-khaos-nodes proxy domains add .github.com deb.debian.org   # global: all hosts
-khaos-nodes proxy domains add --local mirror.internal.lan  # this host only
-khaos-nodes proxy domains remove deb.debian.org            # removed on all hosts
-khaos-nodes proxy domains list                             # global + local, with what's covered
-khaos-nodes -H 1,2,3 proxy sync                            # sync now instead of waiting
-khaos-nodes -H 2 proxy logs 50                             # recent requests on host 2
+khaos proxy domains add .github.com deb.debian.org   # global: all hosts
+khaos proxy domains add --local mirror.internal.lan  # this host only
+khaos proxy domains remove deb.debian.org            # removed on all hosts
+khaos proxy domains list                             # global + local, with what's covered
+khaos -H 1,2,3 proxy sync                            # sync now instead of waiting
+khaos -H 2 proxy logs 50                             # recent requests on host 2
 ```
 
 ### How the list is synced
@@ -802,15 +803,15 @@ for all hosts:
 
 ```bash
 # Claude Code: API, sign-in (claude.ai or Console account)
-khaos-nodes proxy domains add api.anthropic.com claude.ai platform.claude.com
+khaos proxy domains add api.anthropic.com claude.ai platform.claude.com
 # Copilot CLI: sign-in (device flow), API
-khaos-nodes proxy domains add github.com api.github.com .githubcopilot.com \
+khaos proxy domains add github.com api.github.com .githubcopilot.com \
   copilot-proxy.githubusercontent.com origin-tracker.githubusercontent.com
 # Codex CLI: API (and auth.openai.com chatgpt.com for a ChatGPT sign-in)
-khaos-nodes proxy domains add api.openai.com
+khaos proxy domains add api.openai.com
 # Gemini CLI: API (and oauth2.googleapis.com accounts.google.com
 # cloudcode-pa.googleapis.com for a Google sign-in)
-khaos-nodes proxy domains add generativelanguage.googleapis.com
+khaos proxy domains add generativelanguage.googleapis.com
 ```
 
 Sign in from an SSH session (`claude`; `copilot` then `/login`; `codex`; `gemini`): each
@@ -825,7 +826,7 @@ connectors), `registry.npmjs.org` and `github.com` (plugins); for Copilot,
 [Claude Code's network requirements](https://code.claude.com/docs/en/network-config#network-access-requirements)
 and [GitHub's Copilot allowlist](https://docs.github.com/en/copilot/reference/copilot-allowlist-reference);
 the Codex and Gemini lists are the API hosts only. If something is still refused,
-`khaos-nodes proxy logs` shows what was asked for.
+`khaos proxy logs` shows what was asked for.
 
 ### GitHub CLI and AWS CLI
 
@@ -842,10 +843,10 @@ Both use the edge proxy (`HTTPS_PROXY`, in SSH sessions). Allow what you use:
 
 ```bash
 # gh and git over HTTPS: API, sign-in (device flow), clones, release downloads
-khaos-nodes proxy domains add github.com api.github.com codeload.github.com \
+khaos proxy domains add github.com api.github.com codeload.github.com \
   objects.githubusercontent.com
 # aws: every service endpoint, and IAM Identity Center sign-in (aws sso login)
-khaos-nodes proxy domains add .amazonaws.com
+khaos proxy domains add .amazonaws.com
 ```
 
 `aws sso login` and `gh auth login` print a URL to open in a browser on your own
@@ -868,18 +869,18 @@ node manager writes them into the khaos nodes:
 | `github` | a GitHub personal access token (fine-grained `github_pat_…` or classic `ghp_…`) or `gh auth token`'s `gho_…`; short-lived app tokens (`ghu_`, `ghs_`) are refused | `GH_TOKEN`, for `gh` and `git` over HTTPS |
 
 ```bash
-sudo ./khaos-nodes.sh cred login claude            # a throwaway container runs 'claude setup-token':
+sudo khaos cred login claude            # a throwaway container runs 'claude setup-token':
                                                    # sign in, then paste the token it prints
-sudo ./khaos-nodes.sh cred set copilot             # asks for the token (hidden)
-sudo ./khaos-nodes.sh cred set codex --value-file key.txt --tag ai   # only nodes tagged ai
-sudo ./khaos-nodes.sh cred set gemini --nodes 'dev-*,ci'           # nodes named dev-... and ci
-sudo ./khaos-nodes.sh cred set github --tag ci     # gh and git push on nodes tagged ci
-sudo ./khaos-nodes.sh cred list                    # fingerprints, scopes, what each node has
-sudo ./khaos-nodes.sh cred push                    # bring nodes up to date (e.g. after a restart)
-sudo ./khaos-nodes.sh cred remove codex            # from the store and every node
-khaos-nodes -H 2,3 cred set claude                 # from a controller: asked once, set on hosts 2 and 3
-sudo ./khaos-nodes.sh cred share claude --to 2,3   # this host's stored value to hosts 2 and 3
-sudo ./khaos-nodes.sh cred login claude --to 2,3   # ...or right after signing in
+sudo khaos cred set copilot             # asks for the token (hidden)
+sudo khaos cred set codex --value-file key.txt --tag ai   # only nodes tagged ai
+sudo khaos cred set gemini --nodes 'dev-*,ci'           # nodes named dev-... and ci
+sudo khaos cred set github --tag ci     # gh and git push on nodes tagged ci
+sudo khaos cred list                    # fingerprints, scopes, what each node has
+sudo khaos cred push                    # bring nodes up to date (e.g. after a restart)
+sudo khaos cred remove codex            # from the store and every node
+khaos -H 2,3 cred set claude                 # from a controller: asked once, set on hosts 2 and 3
+sudo khaos cred share claude --to 2,3   # this host's stored value to hosts 2 and 3
+sudo khaos cred login claude --to 2,3   # ...or right after signing in
 ```
 
 - **Where they live:** on the host, root-only in `$STATE_DIR/creds`; in a node, in
@@ -911,12 +912,12 @@ them, read them, type into them, start new ones (`hc run --on`, `hc exec --on`),
 example a lead agent handing work to others. Off by default.
 
 ```bash
-sudo ./khaos-nodes.sh node add a --key-file id.pub --trust-group dev        # a member
-sudo ./khaos-nodes.sh node add b --key-file id.pub --trust-group dev        # a <-> b
-sudo ./khaos-nodes.sh node add o --key-file id.pub --trust-group dev:lead   # o -> a, b
-sudo ./khaos-nodes.sh trust-group list                      # members, keys, state
-sudo ./khaos-nodes.sh node add b --replace --no-trust-group # b leaves
-khaos-nodes -H 1,2 trust-group link dev                     # from ctl: dev on hosts 1 and 2
+sudo khaos node add a --key-file id.pub --trust-group dev        # a member
+sudo khaos node add b --key-file id.pub --trust-group dev        # a <-> b
+sudo khaos node add o --key-file id.pub --trust-group dev:lead   # o -> a, b
+sudo khaos trust-group list                      # members, keys, state
+sudo khaos node add b --replace --no-trust-group # b leaves
+khaos -H 1,2 trust-group link dev                     # from ctl: dev on hosts 1 and 2
 ```
 
 ```bash
@@ -959,7 +960,7 @@ hc exec --on b.h1 'git -C /workspace/repo status'
 1. Make the host's controller its gateway: in `khaos.conf` set `CONTROLLER_TAILSCALE=1`
    and `CONTROLLER_INTERNET=1` (direct connections; without it Tailscale goes through
    the proxy, slower), then
-   `sudo ./khaos-nodes.sh controller start --ts-authkey-file tskey.txt`
+   `sudo khaos controller start --ts-authkey-file tskey.txt`
    (or `TS_AUTHKEY` in `khaos.conf`; without a key, `docker logs ctl` shows a login URL).
    It re-applies the firewall for `CONTROLLER_INTERNET` and recreates `ctl` as the
    gateway, keeping its host key and keys.
@@ -986,7 +987,7 @@ address Tailscale knows for it is `10.21.<ID>.3`, which the other hosts can reac
 through the khaos tunnel (that path is blocked: it would put Tailscale inside itself).
 Two hosts behind the same router then share one public address and talk through a
 Tailscale relay (DERP), unless the router hairpins UDP; most home routers don't, for
-anything but a static port forward. `khaos-nodes.sh controller status` shows it:
+anything but a static port forward. `khaos controller status` shows it:
 `!! … through Tailscale's relay`. Set `CONTROLLER_TS_PORT=41641` (and
 `CONTROLLER_INTERNET=1`) on those hosts, then `controller start`: the host publishes
 that UDP port on its LAN address (the default route's source, or `CONTROLLER_TS_ADDR`)
@@ -1000,8 +1001,9 @@ port of its own if the router forwards them.
 
 ## Configuration reference
 
-`khaos.conf` is plain Bash, read by both scripts, and required: it's looked for next to
-the scripts, not in the current directory. Set `CONF=` to use a different file (`sudo`
+`khaos.conf` is plain Bash (khaos reads it without running it; `khaos-setup.sh` sources
+it), and required: it's looked for in the checkout (next to `khaos-setup.sh`, and the
+`bin/khaos` a link on your PATH points to), not in the current directory. Set `CONF=` to use a different file (`sudo`
 drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh up`).
 `install-service` writes the config's path into the systemd units.
 
@@ -1019,13 +1021,13 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `CONTROLLER_INTERNET` | `0` | `1` = direct internet for `ctl` (only; `controller start` re-applies the firewall) |
 | `CONTROLLER_TAILSCALE` | `0` | `1` = `ctl` is also this host's Tailscale gateway (needs `CONTROLLER_INTERNET=1` or the proxy). Required on a host with WireGuard peers |
 | `CONTROLLER_TS_ROUTES` / `CONTROLLER_TS_SSH` | — / `0` | gateway: controller subnets to advertise (default: this host's); Tailscale SSH |
-| `CONTROLLER_TS_PORT` / `CONTROLLER_TS_ADDR` | — / the default route's source | gateway: tailscaled's UDP port, published on this host address and offered to the tailnet as a direct path, for hosts on the same LAN; needs `CONTROLLER_INTERNET=1`, not `WG_PORT`. Read by both scripts (the firewall lets it in) |
+| `CONTROLLER_TS_PORT` / `CONTROLLER_TS_ADDR` | — / the default route's source | gateway: tailscaled's UDP port, published on this host address and offered to the tailnet as a direct path, for hosts on the same LAN; needs `CONTROLLER_INTERNET=1`, not `WG_PORT`. Read by khaos and `khaos-setup.sh` (the firewall lets it in) |
 | `WG_PEERS` | — | peers as `id\|pubkey\|tailnet-ip:port\|synckey` (the peer's `ctl` on the tailnet); prefer `peer add`, which stores them in `/etc/khaos/peers` |
-| `WG_PORT` / `WG_MTU` | `51820` / `1220` | WireGuard port (`ctl` relays it, read by both scripts); MTU of the tunnel and the khaos network (Tailscale's 1280 less 60) |
+| `WG_PORT` / `WG_MTU` | `51820` / `1220` | WireGuard port (`ctl` relays it, read by khaos and `khaos-setup.sh`); MTU of the tunnel and the khaos network (Tailscale's 1280 less 60) |
 | `DNS_DOMAIN` | `khaos.internal` | DNS domain |
 | `LOG_DROPS` | `1` | log dropped packets (`journalctl -k \| grep khaos-drop`) |
 | `STATE_DIR` | `/etc/khaos` | keys, peers, DNS files, node data |
-| `NODE_IMAGE` / `CONTROLLER_IMAGE` / `NODE_MGR_IMAGE` | `khaos-node` / `khaos-controller` / `khaos-nodemgr` | images used by `khaos-nodes.sh` |
+| `NODE_IMAGE` / `CONTROLLER_IMAGE` / `NODE_MGR_IMAGE` | `khaos-node` / `khaos-controller` / `khaos-nodemgr` | images used by `khaos` |
 | `NODE_PROXY` | — | default HTTP(S) proxy for new nodes; `proxy start` sets it |
 | `SYNC_INTERVAL` | `30` | seconds between proxy-domain syncs (node manager) |
 | `PROXY_MODE` | `allowlist` | edge proxy: `allowlist` or `open`; private ranges are always blocked |
@@ -1048,7 +1050,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `hosts` / `dns-watch` | regenerate DNS records now / keep them in sync |
 | `install-service` | systemd units for boot and DNS sync |
 
-**`khaos-nodes.sh`** — `[-H ID[,ID]] [-i KEY] [-J JUMP] [--via ADDR] <command>`
+**`khaos`** — `[-H ID[,ID]] [-i KEY] [-J JUMP] [--via ADDR] [--debug] <command>` (`khaos help`, `khaos help COMMAND`)
 
 | Command | |
 |---|---|
@@ -1065,7 +1067,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `node info NAME` / `node list` | details, mounts, tags, trust group, known_hosts line, ssh config / all nodes (with `MOUNTS` and `TAGS` columns) |
 | `node status [NAME…]` | khaos nodes: state, health (sshd), since when, restarts, and whether their image was rebuilt since they started (then `node add NAME --replace`). Exit 1 if one is stopped or unhealthy; also with `-H` |
 | `--ssh-config` on `node add`, `node remove`, `controller start`, `controller stop`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`), else on a host that host's `ctl` (its host key pinned too); none in a controller, and none for `ctl`'s own entry (its fixed address). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
-| `controller start [key options] [--ts-authkey KEY \| --ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
+| `controller start [key options] [--ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
 | `controller stop [--purge]` | remove its container, keeping its keys and host key (`--purge`: those too); `controller start` brings it back (host only; refused while khaos nodes exist) |
 | `manager start [key options]` / `manager stop` | the node manager, always at `.4` (host only); its image must be `bin/khaos`'s version |
 | `controller status` · `manager status` | health checks, one line each: `ok`, `!!` (works, but look at it) or `xx` (broken; exit 1). Read straight from Docker on the host, so they work while the node manager is down (host only). **Controller:** running and healthy; made from `khaos.conf` as it is now (else `controller start`); its keys; as a gateway: logged in, its subnet route approved, the tunnel relayed, and how it reaches each peer's gateway: direct, through Tailscale's relay (slower), offline, missing from the tailnet, or through the khaos tunnel itself (a loop: Tailscale inside the tunnel that runs over Tailscale). **Manager:** running and healthy; current image, `khaos.conf` and `MOUNT_ROOTS` (else `manager start`); its khaos is the host's version (`bin/khaos`); its keys; the proxy-domain sync with each peer host; its last log entry |
@@ -1075,6 +1077,7 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `proxy domains list` · `add [--local] DOMAIN…` · `remove [--local] DOMAIN…` | allowed domains: global (synced) or this host only (also with `-H`) |
 | `proxy sync` | pull the other hosts' lists now (also with `-H`) |
 | `proxy logs [N]` | recent proxy requests (also with `-H`) |
+| `host add ID [--via ADDR] [--fingerprint SHA256:…] [--replace]` · `host import FILE\|-` · `host list` · `host remove ID` | the node managers' host keys this client trusts: `-H` reaches only those ([Managing nodes](#managing-nodes)) |
 
 **`Host key verification failed` on a jump.** The controller you jump through was
 recreated with a new host key (`controller stop --purge`, then `start`) and
@@ -1086,8 +1089,8 @@ published port, then connect to it once by hand. `controller start` and
 `node add --replace` keep the host key.
 
 Key options: `--key "ssh-ed25519 …"`, `--key-file FILE`, `--github USER` and
-`--from CIDR`; all except `--from` can be repeated. Run either script without arguments
-for its full help.
+`--from CIDR`; all except `--from` can be repeated. `khaos help` lists the commands,
+`khaos help GROUP` (or a group on its own) a group's, and `khaos help hosts` how `-H` works.
 
 ## Development
 

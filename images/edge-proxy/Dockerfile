@@ -9,8 +9,8 @@
 #   - no caching, no Via / X-Forwarded-For headers, access log in 'docker logs'
 #
 # Build:  docker build -t khaos-proxy images/edge-proxy/
-# Run:    sudo ./khaos-nodes.sh proxy start          (on each host)
-# Domains (from any controller):  khaos-nodes -H <id> proxy domains add .github.com
+# Run:    sudo khaos proxy start          (on each host)
+# Domains (from any controller):  khaos -H <id> proxy domains add .github.com
 
 FROM debian:trixie-slim
 

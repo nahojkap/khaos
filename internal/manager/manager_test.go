@@ -136,7 +136,7 @@ func TestStart(t *testing.T) {
 	if l := f.ui.Texts(uitest.Log); !slices.Equal(l, []string{
 		"replacing the running nodemgr", "starting node manager at 10.21.1.4",
 		"its host key: SHA256:Ern95cOwq7Lc2OXGeU1sHOH4gWGjpeUHv2vWoU0FvPo — on a client: khaos host add 1 (compare it), or: khaos manager status --machine | khaos host import -",
-		"from any controller:  khaos-nodes.sh -H 1 node list",
+		"from any controller:  khaos -H 1 node list",
 	}) {
 		t.Errorf("%q", l)
 	}

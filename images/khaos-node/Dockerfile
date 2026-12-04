@@ -9,7 +9,7 @@
 #   - GitHub CLI ('gh', with git) and AWS CLI v2 ('aws'), khaos nodes only (last stage),
 #     pinned below
 #   - khaos nodes only (last stage): interactive logins start in /workspace; /mounts for
-#     volumes, tmpfs and host folders (khaos-nodes.sh node add --volume/--tmpfs/--mount)
+#     volumes, tmpfs and host folders (khaos node add --volume/--tmpfs/--mount)
 #
 # Two stages: 'base' (everything but the agent CLIs) is what the controller and node
 # manager images are built from (as khaos-base), so they don't carry the CLIs (and
@@ -204,15 +204,15 @@ RUN apt-get update \
       '# khaos-node: gh is updated by rebuilding the image' \
       'export GH_NO_UPDATE_NOTIFIER=1' >/etc/profile.d/gh.sh
 
-# /workspace: where interactive logins start. khaos-nodes.sh mounts it (and the login
+# /workspace: where interactive logins start. khaos mounts it (and the login
 # user's home) from the host, so both survive re-creation; without that mount it's an
 # ordinary folder in the container.
 COPY workspace.sh /etc/profile.d/khaos-workspace.sh
-# credentials from the node manager ('khaos-nodes.sh cred push'), in login shells
+# credentials from the node manager ('khaos cred push'), in login shells
 COPY khaos-creds.sh /etc/profile.d/khaos-creds.sh
 # trust groups, khaos nodes only: a member's sshd also takes the other
 # members' trust keys from /etc/ssh/trust/<user> (root-owned, mounted read-only by
-# khaos-nodes.sh), and its ssh their Host entries (pinned host keys); missing on nodes
+# khaos), and its ssh their Host entries (pinned host keys); missing on nodes
 # outside a group. khaos-hc-peers keeps hc's machine list in step with them.
 COPY khaos-hc-peers.sh /usr/local/bin/khaos-hc-peers
 RUN sed -i 's|^AuthorizedKeysFile .*|AuthorizedKeysFile /etc/ssh/authorized_keys/%u /etc/ssh/trust/%u .ssh/authorized_keys|' /etc/ssh/sshd_config \

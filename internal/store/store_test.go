@@ -104,7 +104,7 @@ func TestCheckPrivate(t *testing.T) {
 	}
 }
 
-// The lock must be the one flock(1) takes: khaos-nodes.sh uses that.
+// The lock is the one flock(1) takes, so a script can share it.
 func TestLockExcludesFlock(t *testing.T) {
 	if _, err := exec.LookPath("flock"); err != nil {
 		t.Skip("no flock(1)")

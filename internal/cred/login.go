@@ -12,7 +12,7 @@ import (
 
 // The login container ('cred login', host only): the node image's claude, nothing else —
 // no mounts, a read-only root, no capabilities, an unprivileged user, on khaos with the
-// proxy like a node. The node manager creates it; the host's khaos-nodes.sh attaches
+// proxy like a node. The node manager creates it; the host's khaos attaches
 // the terminal to it ('docker start -ai') and asks for the token it shows; then the
 // node manager removes it.
 

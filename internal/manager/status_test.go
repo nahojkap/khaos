@@ -110,7 +110,7 @@ func TestStatusWarnings(t *testing.T) {
 		t.Fatalf("warnings only: %v", err)
 	}
 	has(t, out, `  ok container  running since .*, health check pending, restarts: 2`)
-	has(t, out, `  !! image      khaos-nodemgr:latest was rebuilt since it started — khaos-nodes.sh manager start to update`)
+	has(t, out, `  !! image      khaos-nodemgr:latest was rebuilt since it started — khaos manager start to update`)
 	has(t, out, `  !! conf       started with /other/khaos.conf, not `+regexp.QuoteMeta(f.m.Conf)+` — manager start`)
 	has(t, out, `  !! mounts     MOUNT_ROOTS changed \(it has: /srv/a; khaos.conf: none\) — manager start`)
 	has(t, out, `  !! keys       no admin keys: only this host can use it — manager start --key-file <admin key.pub>`)
@@ -134,7 +134,7 @@ func TestStatusBroken(t *testing.T) {
 		prep  func(f *fixture)
 		lines []string
 	}{
-		{"gone", func(f *fixture) { f.engine.All = nil }, []string{`  xx container  none — khaos-nodes.sh manager start --key-file <admin key.pub>`}},
+		{"gone", func(f *fixture) { f.engine.All = nil }, []string{`  xx container  none — khaos manager start --key-file <admin key.pub>`}},
 		{"not ours", func(f *fixture) { f.engine.All[0].Labels[model.LabelNode] = model.KindKhaos }, []string{`  xx container  nodemgr exists, but isn't the node manager`}},
 		{
 			"unhealthy", func(f *fixture) { f.engine.All[0].Health = "unhealthy" },

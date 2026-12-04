@@ -4,7 +4,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 
 ## Invariants — don't break these
 - Each host has exactly one controller: `ctl` at `<CTRL_PREFIX>.<ID>.3`, created only by
-  `khaos-nodes.sh controller start`. Nothing else on the controller
+  `khaos controller start`. Nothing else on the controller
   network but the node manager (.4) and CoreDNS (.2); `ctl` is a reserved name.
 - Khaos never reaches the internet, never initiates to controllers, never is advertised
   on Tailscale. Only a host's `ctl` (or an off-host remote client) runs Tailscale; a
@@ -20,7 +20,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - Controller → khaos is governed by `CTRL_TO_KHAOS` only, and only from `ctl`'s address;
   remote access hops through a host's `ctl`.
 - Nothing remote may manage the controller or the node manager — only khaos nodes
-  (enforced in `khaos gate` and by `khaos-nodes.sh`).
+  (enforced in `khaos gate` and by the client).
 - CoreDNS never resolves outside names (answers SERVFAIL); only `ctl` as a Tailscale
   gateway with direct internet has public resolvers after it. Khaos reaches the
   internet only through the proxy.
@@ -71,9 +71,9 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - This dev container uses Docker-in-Docker: `make up/test/demo/down` change networking
   inside the container only. Never run `khaos-setup.sh` against a real host from here.
 - `CONF` points at `.devcontainer/khaos.dev.conf` (STATE_DIR=/etc/khaos-dev).
-- Go port (docs/adr/0002, its Standards apply): `khaos` in `cmd/`, `internal/`, every
-  command declared once in the table in `internal/cli`; `khaos-nodes.sh` only runs
-  `bin/khaos` (in a controller, `khaos`) until it goes. The node manager's gate is
+- `khaos` is Go (docs/adr/0002, its Standards apply): `cmd/`, `internal/`, every command
+  declared once in the table in `internal/cli`; on a host `bin/khaos` (the tests run it
+  as `./bin/khaos`), in a controller `khaos`. The node manager's gate is
   `khaos gate` (`internal/gate`: a rule changes with its row in `rules_test.go`); it
   reads khaos.conf with `internal/conf`, never a shell. A node manager's command
   (`Command.Manager`: `volume`, `trust-group`, `proxy`, `node`, `controller`, `cred`)
@@ -95,7 +95,7 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   `make bin`; versions are pinned in `images/khaos-bin/Dockerfile` (Go) and the
   Makefile (golangci-lint).
 - Before finishing a change: `make lint` (and `make unit` for Go), for networking changes `make test`
-  (and `make demo` for khaos-nodes / node manager changes).
+  (and `make demo` for khaos / node manager changes).
   One suite alone: `make suite SUITE=<name>`; each suite in `tests/` sets up what it
   needs, so it runs on its own.
 - CI (`.github/workflows/ci.yml`): `make lint` on every push; `make test`, `make demo-core`

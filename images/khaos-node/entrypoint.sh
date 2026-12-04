@@ -50,7 +50,7 @@ own_tree() {
   fi | xargs -0r chown -h "$SSH_USER:"
 }
 
-# home and /workspace: khaos-nodes.sh mounts them from the host, so they survive
+# home and /workspace: khaos mounts them from the host, so they survive
 # re-creation. A new (empty) home gets the skeleton files. Both belong to the login
 # user: fixed only when the top folder doesn't (new, copied in, or --user changed).
 home=$(getent passwd "$SSH_USER" | cut -d: -f6)

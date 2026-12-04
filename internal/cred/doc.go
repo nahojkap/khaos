@@ -3,7 +3,7 @@
 // package grant's; this package changes the store and copies it into the nodes.
 //
 // It runs in the node manager only, from its gate: the host's own calls and remote ones
-// alike come through there. 'cred login' and 'cred share' are the host's khaos-nodes.sh's;
+// alike come through there. 'cred login' and 'cred share' are the host's khaos's;
 // the login container they use is made and removed here (login-create, login-done).
 //
 // A node gets its credentials as ~/.config/khaos/creds.env (export lines, read by login

@@ -146,7 +146,8 @@ func (n Network) LANAddr(ip string) bool {
 
 // config is what the controller is made from, as its khaos.ctl-config label: any change
 // (or a rebuilt image) recreates it, and status compares it with khaos.conf's. The same
-// lines, and so the same hash, as khaos-nodes.sh had.
+// lines, and so the same hash, as the bash script's: a controller it made isn't
+// recreated for that alone.
 func config(imageID, ip string, s Settings, hasKey bool) string {
 	key := "0"
 	if hasKey {

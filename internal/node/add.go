@@ -213,9 +213,9 @@ func (n *Nodes) Add(ctx context.Context, a AddSpec) (err error) {
 func (n *Nodes) addChecks(ctx context.Context, a *AddSpec) error {
 	switch a.Name.String() {
 	case Manager:
-		return &errs.Error{What: "'" + Manager + "' is reserved for the node manager — use 'khaos-nodes.sh manager start'"}
+		return &errs.Error{What: "'" + Manager + "' is reserved for the node manager — use 'khaos manager start'"}
 	case Controller:
-		return &errs.Error{What: "'" + Controller + "' is this host's controller — use 'khaos-nodes.sh controller start'"}
+		return &errs.Error{What: "'" + Controller + "' is this host's controller — use 'khaos controller start'"}
 	}
 	for _, al := range a.Aliases {
 		if s := al.String(); s == Controller || s == Manager {
@@ -230,7 +230,7 @@ func (n *Nodes) addChecks(ctx context.Context, a *AddSpec) error {
 	}
 	// never khaos nodes without the controller
 	if _, err := n.Docker.Container(ctx, Controller); errors.Is(err, docker.ErrNotFound) {
-		return &errs.Error{What: "this host has no controller yet — create it first, on the host: khaos-nodes.sh controller start --key-file <admin key.pub>"}
+		return &errs.Error{What: "this host has no controller yet — create it first, on the host: khaos controller start --key-file <admin key.pub>"}
 	} else if err != nil {
 		return docker.Explain("can't look at "+Controller, err)
 	}

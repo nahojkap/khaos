@@ -6,8 +6,8 @@
 
 step() { printf '\e[1;36m--- %s\e[0m\n' "$*"; }
 fail() { printf '\e[1;31mFAIL\e[0m %s\n' "$*" >&2; exit 1; }
-kn()   { sudo env CONF="$CONF" ./khaos-nodes.sh "$@"; }
-ckn()  { docker exec -u admin ctl khaos-nodes "$@"; }       # from the controller (remote)
+kn()   { sudo env CONF="$CONF" ./bin/khaos "$@"; }
+ckn()  { docker exec -u admin ctl khaos "$@"; }       # from the controller (remote)
 add()  { kn node add "$@" --key-file "$KEY.pub" >/dev/null; }
 run()  { local n=$1; shift; docker exec -u admin "$n" bash -c "$*"; }   # as the login user
 lbl()  { docker inspect -f "{{index .Config.Labels \"$2\"}}" "$1"; }

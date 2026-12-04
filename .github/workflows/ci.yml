@@ -136,7 +136,7 @@ jobs:
           # shellcheck disable=SC2024
           sudo iptables-save >"$d/iptables.txt" 2>&1 || true
           # shellcheck disable=SC2024
-          sudo env CONF="$PWD/.devcontainer/khaos.dev.conf" ./khaos-nodes.sh manager logs 1000 >"$d/manager-log.txt" 2>&1 || true
+          sudo env CONF="$PWD/.devcontainer/khaos.dev.conf" khaos manager logs 1000 >"$d/manager-log.txt" 2>&1 || true
           for c in $(docker ps -a --format '{{.Names}}'); do docker logs "$c" >"$d/logs-$c.txt" 2>&1 || true; done
       - name: upload diagnostics
         if: failure()

@@ -115,8 +115,8 @@ func TestList(t *testing.T) {
 
 func TestListController(t *testing.T) {
 	for state, want := range map[string]string{
-		"":       "this host has no controller — on the host: khaos-nodes.sh controller start",
-		"exited": "the controller ctl is exited — on the host: khaos-nodes.sh controller start",
+		"":       "this host has no controller — on the host: khaos controller start",
+		"exited": "the controller ctl is exited — on the host: khaos controller start",
 	} {
 		var cs []docker.Container
 		if state != "" {

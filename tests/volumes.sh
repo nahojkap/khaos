@@ -227,7 +227,7 @@ n=$(log_lines)
 refused "a host folder only means something on its own host" \
   ckn node add vx --key-file /home/admin/.ssh/id_ed25519.pub --mount "$ROOT/ro:/mounts/ro"
 refused "a host folder only means something on its own host" \
-  ./khaos-nodes.sh -H 1 --via 10.21.1.4 node add vx --key-file "$KEY.pub" --mount "$ROOT/ro:/mounts/ro"
+  ./bin/khaos -H 1 --via 10.21.1.4 node add vx --key-file "$KEY.pub" --mount "$ROOT/ro:/mounts/ro"
 eq "$(log_lines)" "$n" "nothing reached the manager"
 gone vx
 
@@ -305,21 +305,21 @@ step "26. manager start refuses MOUNT_ROOTS that are, contain or are under prote
 mgr=$(state nodemgr)
 for r in "$STATE" / /etc /tmp "$ROOT/link" "$ROOT/missing" "$ROOT/file" "$ROOT/../khaos-test" "$ROOT/"; do
   t=$(conf_with "MOUNT_ROOTS=( $r )")
-  if out=$(sudo env CONF="$t" ./khaos-nodes.sh manager start 2>&1); then rm -f "$t"; fail "manager start with MOUNT_ROOTS=($r)"; fi
+  if out=$(sudo env CONF="$t" ./bin/khaos manager start 2>&1); then rm -f "$t"; fail "manager start with MOUNT_ROOTS=($r)"; fi
   rm -f "$t"
   grep -q 'MOUNT_ROOTS' <<<"$out" || { echo "$out"; fail "MOUNT_ROOTS=($r): no reason given"; }
 done
 t=$(conf_with "MOUNT_ROOTS=( $ROOT $ROOT )")
-refused "is listed twice" sudo env CONF="$t" ./khaos-nodes.sh manager start; rm -f "$t"
+refused "is listed twice" sudo env CONF="$t" ./bin/khaos manager start; rm -f "$t"
 eq "$(state nodemgr)" "$mgr" "the running manager is untouched"
 
 step "27. MOUNT_ROOTS changed without restarting the manager: --mount is refused"
 t=$(conf_with "MOUNT_ROOTS=( $ROOT/rw )")
-unchanged vh "MOUNT_ROOTS changed since the node manager started" sudo env CONF="$t" ./khaos-nodes.sh node add vh --replace --mount "$ROOT/rw:/mounts/rw"
+unchanged vh "MOUNT_ROOTS changed since the node manager started" sudo env CONF="$t" ./bin/khaos node add vh --replace --mount "$ROOT/rw:/mounts/rw"
 step "    ...and after a restart with other roots, a kept host mount outside them can't be kept (even remotely)"
 sudo install -d -m 777 "$ROOT/ww"
 t2=$(conf_with "MOUNT_ROOTS=( $ROOT/ww )")
-out=$(sudo env CONF="$t2" ./khaos-nodes.sh manager start --key-file "$KEY.pub" 2>&1) || { echo "$out"; fail "manager start"; }
+out=$(sudo env CONF="$t2" ./bin/khaos manager start --key-file "$KEY.pub" 2>&1) || { echo "$out"; fail "manager start"; }
 grep -q "MOUNT_ROOTS: $ROOT/ww is root:root 777" <<<"$out" || { echo "$out"; fail "no warning for a world-writable root"; }
 for _ in $(seq 1 20); do ckn volume list >/dev/null 2>&1 && break; sleep 1; done
 unchanged vh "kept on --replace) doesn't pass the checks any more — --replace with --no-mounts" ckn node add vh --replace

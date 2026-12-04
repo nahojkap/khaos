@@ -3,7 +3,7 @@
 Tests: `tests/trust.sh` (`make suite SUITE=trust`, part of `make demo`), and the unit tests
 of `internal/trust`. Code: `internal/trust` in the node manager (list, apply, rekey,
 export, import, and joining and leaving for `internal/node`'s `node add|remove`);
-`khaos-nodes.sh` on the client for `link`/`unlink`.
+`khaos` on the client for `link`/`unlink`.
 
 ## 1. Terms
 

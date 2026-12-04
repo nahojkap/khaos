@@ -353,7 +353,7 @@ func (e *engine) create(ctx context.Context, s Spec) (string, error) {
 		CapDrop:        s.CapDrop,
 		SecurityOpt:    s.SecurityOpt,
 		// {} as the docker CLI sends it: some daemons keep a nil map as null, and
-		// '{{index .HostConfig.PortBindings …}}' on null fails (khaos-nodes.sh's cmd_info)
+		// '{{index .HostConfig.PortBindings …}}' on null fails in docker inspect templates
 		PortBindings: network.PortMap{},
 		CapAdd:       s.CapAdd,
 		Sysctls:      s.Sysctls,

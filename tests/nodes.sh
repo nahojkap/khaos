@@ -101,7 +101,7 @@ login kb /tmp/k2 || fail "kb: the key set while it was gone"
 kn node remove kb --purge >/dev/null 2>&1
 sudo test ! -e "$STATE/nodes/kb" || fail "--purge kept kb's folder"
 kn node remove kb 2>&1 | matches -F "no container named kb" || fail "remove again: no warning"
-refused "the node manager is stopped with 'khaos-nodes.sh manager stop'" kn node remove nodemgr
+refused "the node manager is stopped with 'khaos manager stop'" kn node remove nodemgr
 refused "ctl is the host's controller" raw node remove ctl
 
 step "7. add: its address, names, app and its user; refusals before anything changes"

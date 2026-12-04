@@ -3,7 +3,7 @@
 // (docs/specs/credentials.md). The cred group uses it, and so will trust-group and node
 // add, which also need to know what a node gets; none of them imports another.
 //
-// Layout, in the node manager (khaos-nodes.sh uses the same files and locks):
+// Layout, in the node manager:
 //
 //	$STATE_DIR/creds/              root, 0700, never a symlink
 //	$STATE_DIR/creds/.lock         flock(2): every change and push
