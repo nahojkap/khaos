@@ -95,9 +95,11 @@ GO_LINT     := golangci/golangci-lint:v2.15.0
 GO_CACHE     = -v khaos-go-cache:/cache -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -e GOLANGCI_LINT_CACHE=/cache/lint
 GO_RUN       = docker run --rm $(GO_CACHE) -v "$(CURDIR):/src:ro" -w /src -e GOFLAGS=-buildvcs=false
 
-go-lint: ## golangci-lint; go.mod and go.sum tidy
+go-lint: ## golangci-lint; go.mod and go.sum tidy; khaos builds for every platform a release has
 	$(GO_RUN) $(GO_LINT) golangci-lint run ./...
 	$(GO_RUN) $(GO_IMAGE) go mod tidy -diff
+	for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do \
+	  $(GO_RUN) -e CGO_ENABLED=0 -e GOOS=$${p%/*} -e GOARCH=$${p#*/} $(GO_IMAGE) go build -o /dev/null ./cmd/khaos || exit 1; done
 
 unit: ## Go's unit tests; the docker package's also against this Docker, with a container of their own
 	$(GO_RUN) $(GO_IMAGE) go test -race ./...

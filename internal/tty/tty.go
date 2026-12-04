@@ -32,7 +32,7 @@ func Have() bool {
 
 // IsTerminal says whether f is a terminal.
 func IsTerminal(f *os.File) bool {
-	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS) // #nosec G115 -- a file descriptor
+	_, err := unix.IoctlGetTermios(int(f.Fd()), getTermios) // #nosec G115 -- a file descriptor
 	return err == nil
 }
 
@@ -45,17 +45,17 @@ func Secret(prompt string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 	fd := int(f.Fd()) // #nosec G115 -- a file descriptor
-	was, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	was, err := unix.IoctlGetTermios(fd, getTermios)
 	if err != nil {
 		return "", err
 	}
 	quiet := *was
 	quiet.Lflag &^= unix.ECHO
 	quiet.Lflag |= unix.ICANON | unix.ECHONL
-	if err := unix.IoctlSetTermios(fd, unix.TCSETS, &quiet); err != nil {
+	if err := unix.IoctlSetTermios(fd, setTermios, &quiet); err != nil {
 		return "", err
 	}
-	defer func() { _ = unix.IoctlSetTermios(fd, unix.TCSETS, was) }()
+	defer func() { _ = unix.IoctlSetTermios(fd, setTermios, was) }()
 	if _, err := f.WriteString(prompt); err != nil {
 		return "", err
 	}
@@ -87,7 +87,7 @@ func Line(prompt string) (string, error) {
 // it back.
 func Raw(f *os.File) (restore func(), err error) {
 	fd := int(f.Fd()) // #nosec G115 -- a file descriptor
-	was, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	was, err := unix.IoctlGetTermios(fd, getTermios)
 	if err != nil {
 		return nil, err
 	}
@@ -98,10 +98,10 @@ func Raw(f *os.File) (restore func(), err error) {
 	raw.Cflag &^= unix.CSIZE | unix.PARENB
 	raw.Cflag |= unix.CS8
 	raw.Cc[unix.VMIN], raw.Cc[unix.VTIME] = 1, 0
-	if err := unix.IoctlSetTermios(fd, unix.TCSETS, &raw); err != nil {
+	if err := unix.IoctlSetTermios(fd, setTermios, &raw); err != nil {
 		return nil, err
 	}
-	return func() { _ = unix.IoctlSetTermios(fd, unix.TCSETS, was) }, nil
+	return func() { _ = unix.IoctlSetTermios(fd, setTermios, was) }, nil
 }
 
 // Size is the terminal's rows and columns; zeros if it can't tell.

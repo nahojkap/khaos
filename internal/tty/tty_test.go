@@ -66,7 +66,7 @@ func TestSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if tio, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS); err != nil || tio.Lflag&unix.ECHO == 0 {
+	if tio, err := unix.IoctlGetTermios(int(f.Fd()), getTermios); err != nil || tio.Lflag&unix.ECHO == 0 {
 		t.Errorf("echo still off: %v", err)
 	}
 	if !Have() || !IsTerminal(f) {
@@ -91,12 +91,12 @@ func TestRawAndSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tio, _ := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	tio, _ := unix.IoctlGetTermios(int(f.Fd()), getTermios)
 	if tio.Lflag&(unix.ECHO|unix.ICANON|unix.ISIG) != 0 || tio.Oflag&unix.OPOST != 0 {
 		t.Errorf("not raw: %+v", tio)
 	}
 	restore()
-	tio, _ = unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	tio, _ = unix.IoctlGetTermios(int(f.Fd()), getTermios)
 	if tio.Lflag&unix.ECHO == 0 || tio.Lflag&unix.ICANON == 0 {
 		t.Errorf("not restored: %+v", tio)
 	}
