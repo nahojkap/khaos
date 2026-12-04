@@ -80,6 +80,13 @@ HEALTHCHECK --interval=30s --timeout=3s CMD pgrep -x sshd >/dev/null || exit 1
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD []
 
+# The node interface: what khaos relies on in a node (the entrypoint's environment and
+# labels, sshd and /etc/ssh/trust/%u, ~/.config/khaos/creds.env and its profile.d hook,
+# hc, /workspace). Images built FROM khaos-node or khaos-base inherit it; it changes only
+# on an incompatible change (docs/adr/0002, "A compatibility contract").
+LABEL khaos.node-interface="1" \
+      khaos.tool.hc="${HC_VERSION}"
+
 # ---------------------------------------------------------------- khaos-node --
 FROM base
 
@@ -224,3 +231,11 @@ RUN sed -i 's|^AuthorizedKeysFile .*|AuthorizedKeysFile /etc/ssh/authorized_keys
 RUN install -d -o "$SSH_USER" -g "$SSH_USER" /workspace \
  # /mounts/<name>: where 'node add --volume/--tmpfs/--mount' put their mounts
  && install -d -m 755 /mounts
+
+# what's in it, for 'docker inspect' and the release notes
+LABEL khaos.tool.claude="${CLAUDE_VERSION}" \
+      khaos.tool.copilot="${COPILOT_VERSION}" \
+      khaos.tool.codex="${CODEX_VERSION}" \
+      khaos.tool.gemini="${GEMINI_VERSION}" \
+      khaos.tool.gh="${GH_VERSION}" \
+      khaos.tool.aws="${AWSCLI_VERSION}"
