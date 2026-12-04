@@ -87,6 +87,19 @@ type Engine interface {
 	Attached(ctx context.Context, network string) ([]Container, error)
 	// Start starts a container that's there and stopped.
 	Start(ctx context.Context, name string) error
+	// StartAttached starts a container that's there and stopped, made Interactive, with
+	// t as its terminal ('docker start -ai'), and gives its exit status once it ends.
+	StartAttached(ctx context.Context, name string, t Terminal) (int, error)
+}
+
+// Terminal is a container's terminal: what's typed goes to it, its output to Out.
+type Terminal struct {
+	In  io.Reader // the caller closes it after, which must end a Read waiting on it
+	Out io.Writer
+	// Size is the terminal's rows and columns (zeros: unknown); Resized says when they
+	// changed. Either may be nil.
+	Size    func() (rows, cols uint)
+	Resized <-chan struct{}
 }
 
 // Spec is a container to create.

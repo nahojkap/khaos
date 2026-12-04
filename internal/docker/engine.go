@@ -77,6 +77,57 @@ func (e *engine) Start(ctx context.Context, name string) error {
 	return notFound(err)
 }
 
+func (e *engine) StartAttached(ctx context.Context, name string, t Terminal) (int, error) {
+	if _, err := e.Container(ctx, name); err != nil { // the attach would fail with "404"
+		return 0, err
+	}
+	at, err := e.c.ContainerAttach(ctx, name, client.ContainerAttachOptions{Stream: true, Stdin: true, Stdout: true, Stderr: true})
+	if err != nil {
+		return 0, notFound(err)
+	}
+	defer at.Close()
+	stop := context.AfterFunc(ctx, at.Close)
+	defer stop()
+	wait := e.c.ContainerWait(ctx, name, client.ContainerWaitOptions{Condition: container.WaitConditionNextExit})
+	if _, err := e.c.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+		return 0, notFound(err)
+	}
+	resize := func() {
+		if t.Size == nil {
+			return
+		}
+		if rows, cols := t.Size(); rows > 0 && cols > 0 {
+			_, _ = e.c.ContainerResize(ctx, name, client.ContainerResizeOptions{Height: rows, Width: cols})
+		}
+	}
+	resize()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case <-t.Resized:
+				resize()
+			case <-done:
+				return
+			}
+		}
+	}()
+	if t.In != nil {
+		go func() { _, _ = io.Copy(at.Conn, t.In) }()
+	}
+	_, _ = io.Copy(orDiscard(t.Out), at.Reader) // a terminal: one stream, as it is
+	select {
+	case r := <-wait.Result:
+		if r.Error != nil && r.Error.Message != "" {
+			return 0, errors.New(r.Error.Message)
+		}
+		return int(r.StatusCode), nil
+	case err := <-wait.Error:
+		return 0, err
+	}
+}
+
 func (e *engine) Container(ctx context.Context, name string) (Container, error) {
 	res, err := e.c.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err != nil {
