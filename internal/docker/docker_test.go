@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/docker/dockertest"
 	"github.com/nahojkap/khaos/internal/errs"
@@ -223,6 +225,15 @@ grep -E '^(CapEff|NoNewPrivs):' /proc/1/status; cat /sys/fs/cgroup/pids.max; rea
 	}
 	if err := e.Run(ctx, docker.Spec{Name: name, Image: image, Network: "none"}); err == nil {
 		t.Error("run: the name twice")
+	}
+	// no published ports is {}, as with the docker CLI, not null: khaos-nodes.sh reads it
+	// with '{{index .HostConfig.PortBindings "22/tcp"}}', which fails on null
+	raw, err := client.New(client.FromEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := raw.ContainerInspect(ctx, name, client.ContainerInspectOptions{}); err != nil || res.Container.HostConfig.PortBindings == nil {
+		t.Errorf("port bindings: %v (nil: null)", err)
 	}
 
 	// one that can't start isn't left behind
