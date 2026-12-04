@@ -38,24 +38,21 @@ CONTROLLER_INTERNET=1'
 step "set-up: the node manager and the controller"
 manager_and_ctl
 
-step "1. controller_check: CONTROLLER_TS_PORT and CONTROLLER_TS_ADDR"
-ok() { mgr_fn "controller_check admin 1 $1" >/dev/null || fail "refused: controller_check admin 1 $1"; }
-ok '1 0 1 "" "" "" 51820 41641 192.168.1.10'
-ok '1 0 1 "" "" "" 51820 41641 203.0.113.7'
-ok '0 0 0 "" "" "" 51820 "" ""'
-refused "CONTROLLER_TS_PORT needs CONTROLLER_TAILSCALE=1" mgr_fn 'controller_check admin 1 0 0 1 "" "" "" 51820 41641 192.168.1.10'
-refused "CONTROLLER_TS_PORT needs CONTROLLER_INTERNET=1" mgr_fn 'controller_check admin 1 1 0 0 "" "" "http://10.20.0.10:3128" 51820 41641 192.168.1.10'
-refused "CONTROLLER_TS_PORT can't be WG_PORT (51820)" mgr_fn 'controller_check admin 1 1 0 1 "" "" "" 51820 51820 192.168.1.10'
+step "1. the node manager's checks: CONTROLLER_TS_PORT and CONTROLLER_TS_ADDR (which pass: internal/controller's unit tests)"
+id=$(docker inspect -f '{{.Id}}' ctl)
+GWO=(--tailscale 1 --internet 1)
+refused "CONTROLLER_TS_PORT needs CONTROLLER_TAILSCALE=1" ctl_gate --internet 1 --ts-port 41641 --ts-addr 192.168.1.10
+refused "CONTROLLER_TS_PORT needs CONTROLLER_INTERNET=1" ctl_gate --tailscale 1 --proxy http://10.20.0.10:3128 --ts-port 41641 --ts-addr 192.168.1.10
+refused "CONTROLLER_TS_PORT can't be WG_PORT (51820)" ctl_gate "${GWO[@]}" --ts-port 51820 --ts-addr 192.168.1.10
 for p in 0 65536 x 4164a -1; do
-  refused "CONTROLLER_TS_PORT must be a UDP port" mgr_fn "controller_check admin 1 1 0 1 '' '' '' 51820 '$p' 192.168.1.10"
+  refused "CONTROLLER_TS_PORT must be a UDP port" ctl_gate "${GWO[@]}" --ts-port "$p" --ts-addr 192.168.1.10
 done
 for a in 127.0.0.1 0.1.2.3 100.64.0.1 100.127.255.254 10.20.1.5 10.21.1.3 10.20.0.10 256.1.1.1 1.2.3 224.0.0.1 a.b.c.d; do
-  refused "CONTROLLER_TS_ADDR: '$a' isn't one of the host's LAN" mgr_fn "controller_check admin 1 1 0 1 '' '' '' 51820 41641 '$a'"
+  refused "CONTROLLER_TS_ADDR: '$a' isn't one of the host's LAN" ctl_gate "${GWO[@]}" --ts-port 41641 --ts-addr "$a"
 done
-mgr_fn 'controller_check admin 1 1 0 1 "" "" "" 51820 41641 100.63.255.255 && controller_check admin 1 1 0 1 "" "" "" 51820 41641 100.128.0.1' \
-  || fail "addresses just outside the tailnet's range refused"
-refused "CONTROLLER_TS_ADDR needs CONTROLLER_TS_PORT" mgr_fn 'controller_check admin 1 1 0 1 "" "" "" 51820 "" 192.168.1.10'
-refused "--ts-port needs --ts-addr" mgr_fn 'controller_start --tailscale 1 --internet 1 --ts-port 41641'
+refused "CONTROLLER_TS_ADDR needs CONTROLLER_TS_PORT" ctl_gate "${GWO[@]}" --ts-addr 192.168.1.10
+refused "--ts-port needs --ts-addr" ctl_gate "${GWO[@]}" --ts-port 41641
+eq "$(docker inspect -f '{{.Id}}' ctl)" "$id" "ctl untouched"
 
 step "2. on the host: refused before anything changes"
 id=$(docker inspect -f '{{.Id}}' ctl)

@@ -239,9 +239,8 @@ KHAOS_SETUP=$SELF_DIR/khaos-setup.sh
 # defaults, overridden by khaos.conf
 HOST_ID=""           # from khaos.conf (khaos-setup.sh asks for it and saves it there)
 KHAOS_NET=khaos      KHAOS_PREFIX=10.20
-CTRL_NET=khaos-controller CTRL_PREFIX=10.21
+CTRL_PREFIX=10.21
 DNS_DOMAIN=khaos.internal
-DNS_CONTAINER=khaos-coredns
 STATE_DIR=/etc/khaos
 CONTROLLER_IMAGE=khaos-controller:latest # the controller ('controller start')
 NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('manager start')
@@ -267,7 +266,6 @@ MOUNT_ROOTS=()       # host folders allowed for --mount; empty = off
 CONF="${CONF:-$SELF_DIR/khaos.conf}"
 # shellcheck source=/dev/null
 [[ -f "$CONF" ]] && source "$CONF"
-NODES_DIR=$STATE_DIR/nodes
 CRED_DIR=$STATE_DIR/creds               # credentials
 [[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
 
@@ -281,112 +279,19 @@ valid_name() {
   [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
     || die "invalid node name '${1:-}' (lowercase letters, digits and '-')"
 }
-is_node()    { [[ -n $(docker inspect -f '{{index .Config.Labels "khaos.node"}}' "$1" 2>/dev/null) ]]; }
 label()      { docker inspect -f "{{index .Config.Labels \"$2\"}}" "$1"; }
 conf_shown() {   # khaos.conf as the admin knows it: in the manager, the host's path
   local p=""
   [[ -n ${NODEMGR:-} ]] && p=$(label nodemgr khaos.conf 2>/dev/null || true)
   echo "${p:-$CONF}"
 }
-refresh_dns() {   # refresh_dns [NODE] — rewrite the DNS records; with NODE, wait until its name resolves
-  if [[ -x $KHAOS_SETUP ]]; then "$KHAOS_SETUP" hosts >/dev/null 2>&1 || true; fi
-  [[ -n ${1:-} ]] || return 0
-  [[ $(docker inspect -f '{{.State.Running}}' "$DNS_CONTAINER" 2>/dev/null) == true ]] || return 0   # DNS off
-  # CoreDNS re-reads the records every few seconds, so a node's name can take up to
-  # ~5s to appear. Wait here, so whatever runs next (ssh, the demo) can use it.
-  local node=$1 fqdn rc
-  case $(label "$node" khaos.node) in
-    manager) fqdn=$node.ctl.h$HOST_ID.$DNS_DOMAIN ;;
-    *)       fqdn=$node.h$HOST_ID.$DNS_DOMAIN ;;    # khaos nodes, and ctl.h<ID>
-  esac
-  for _ in {1..20}; do
-    docker exec "$node" getent hosts "$fqdn" >/dev/null 2>&1 && return 0
-    rc=$?; (( rc == 126 || rc == 127 )) && return 0   # image without getent: can't check, don't wait
-    sleep 0.5
-  done
-  warn "$fqdn doesn't resolve yet — check the $DNS_CONTAINER container"
-}
 
 # --- public keys
-KEYS=()
-add_keys_from() {   # add_keys_from TEXT  — validate and collect one or more key lines
-  local line n=0
-  while IFS= read -r line; do
-    line=${line%$'\r'}
-    [[ -z $line || $line == \#* ]] && continue
-    [[ $line =~ ^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\ [A-Za-z0-9+/]+=*( .*)?$ ]] \
-      || die "not a public key: '${line:0:50}...'"
-    KEYS+=("$line"); n=$((n + 1))
-  done <<<"$1"
-  (( n > 0 )) || die "no public keys found in the given input"
-}
-
-write_keys() {   # write_keys NAME USER APPEND(0|1) FROM
-  local name=$1 user=$2 append=$3 from=$4
-  local dir=$NODES_DIR/$name/authorized_keys file tmp k
-  file=$dir/$user
-  mkdir -p "$dir"; chmod 755 "$STATE_DIR" "$NODES_DIR" "$NODES_DIR/$name" "$dir"
-  tmp=$(mktemp "$dir/.keys.XXXXXX")
-  {
-    if [[ $append == 1 && -f $file ]]; then cat "$file"; fi
-    for k in "${KEYS[@]}"; do
-      if [[ -n $from ]]; then printf 'from="%s" %s\n' "$from" "$k"; else printf '%s\n' "$k"; fi
-    done
-  } | awk 'NF && !seen[$0]++' >"$tmp"
-  chmod 644 "$tmp"
-  mv -f "$tmp" "$file"
-}
-
-node_no_proxy() { echo ".$DNS_DOMAIN,$KHAOS_PREFIX.0.0/16,$CTRL_PREFIX.0.0/16,localhost,127.0.0.1"; }
-
-key_count() { local f=$1; if [[ -f $f ]]; then grep -c . "$f" || true; else echo 0; fi; }   # grep -c says 0 too
 
 CTRL=ctl                                  # this host's one controller
 ctl_ip() { echo "$CTRL_PREFIX.$1.3"; }     # ...always at .3, on every host
 MGR=nodemgr
 mgr_ip() { echo "$CTRL_PREFIX.$1.4"; }     # every host's node manager is at .4 (other hosts rely on it)
-
-# prepare_keys NAME USER FROM — the node's authorized keys: the new ones (KEYS), or the
-# existing file (renamed if the login user changed); and its host-key directory
-prepare_keys() {
-  local name=$1 user=$2 from=$3 akdir=$NODES_DIR/$1/authorized_keys existing=""
-  if (( ${#KEYS[@]} )); then
-    write_keys "$name" "$user" 0 "$from"
-    find "$akdir" -maxdepth 1 -type f ! -name "$user" ! -name '.*' -delete
-  else
-    [[ -d $akdir ]] && existing=$(find "$akdir" -maxdepth 1 -type f ! -name '.*' | head -n1)
-    [[ -n $existing ]] || die "no SSH keys given — use --key, --key-file or --github"
-    [[ -z $from ]] || warn "--from only applies to keys given in this command; existing keys unchanged"
-    [[ $(basename "$existing") == "$user" ]] || mv -f "$existing" "$akdir/$user"
-    log "keeping existing keys"
-  fi
-  mkdir -p "$NODES_DIR/$name/hostkeys"; chmod 700 "$NODES_DIR/$name/hostkeys"
-}
-
-RUN_ARGS=()
-proxy_env() {   # proxy_env URL — the node's HTTP(S) proxy settings, into RUN_ARGS
-  local np; np=$(node_no_proxy)
-  RUN_ARGS+=(-e "HTTP_PROXY=$1" -e "HTTPS_PROXY=$1" -e "http_proxy=$1" -e "https_proxy=$1"
-             -e "NO_PROXY=$np" -e "no_proxy=$np")
-}
-
-start_node() {   # start_node NAME IMAGE [CMD...] — docker run RUN_ARGS; wait for its host key; DNS; info
-  local name=$1 image=$2; shift 2
-  docker run "${RUN_ARGS[@]}" "$image" "$@" >/dev/null
-  local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
-  for _ in $(seq 1 30); do
-    [[ -f $pub ]] && break
-    if [[ $(docker inspect -f '{{.State.Running}}' "$name") != true ]]; then
-      docker logs --tail 20 "$name" >&2 || true
-      die "$name stopped during start-up (logs above)"
-    fi
-    sleep 0.5
-  done
-  [[ -f $pub ]] || warn "host key not generated yet — check 'docker logs $name'"
-  refresh_dns "$name"
-  echo
-  cmd_info "$name"
-}
 
 # ---------------------------------------------------------- volumes, mounts --
 # docs/specs/node-volumes.md. A node's mounts are khaos's (internal/node, in the node
@@ -426,12 +331,13 @@ valid_group() {
     || die "invalid trust group '${1:-}' (1-32 lowercase letters, digits and '-')"
 }
 
-
 # ------------------------------------------------------------------ commands --
 # ---------------------------------------------------------------- controller --
-# Exactly one per host: ctl at <CTRL_PREFIX>.<ID>.3. The host's
-# khaos-nodes.sh reads CONTROLLER_* from khaos.conf and passes every setting explicitly,
-# so the node manager never depends on its (possibly stale) copy of the file.
+# Exactly one per host: ctl at <CTRL_PREFIX>.<ID>.3, khaos's (internal/controller: start
+# and stop in the node manager, status on the host's bin/khaos). Here only what 'controller
+# start' does on the host first: it reads CONTROLLER_* from khaos.conf and passes every
+# setting explicitly, so the node manager never depends on its (possibly stale) copy of
+# the file; it checks them (as khaos does again) and applies the firewall before.
 
 # controller_check USER SUDO TAILSCALE TS_SSH INTERNET PUBLISH TS_ROUTES PROXY [WG_PORT]
 #                  [TS_PORT TS_ADDR]
@@ -489,168 +395,6 @@ valid_lan_addr() {   # valid_lan_addr IP — an IPv4 address the other hosts may
 ts_lan_addr() {   # the address CONTROLLER_TS_PORT is published on (host side)
   if [[ -n $CONTROLLER_TS_ADDR ]]; then echo "$CONTROLLER_TS_ADDR"; return; fi
   ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1
-}
-
-ctrl_strays() {   # containers on the controller network other than ctl, the manager and CoreDNS
-  local c n
-  for c in $(docker ps -aq --filter "network=$CTRL_NET"); do
-    n=$(docker inspect -f '{{.Name}}' "$c"); n=${n#/}
-    case $n in "$CTRL"|"$MGR"|"$DNS_CONTAINER") continue ;; esac
-    printf '%s ' "$n"
-  done
-}
-
-# ctl_config IMAGE-ID IP USER SUDO TS ROUTES TS-SSH TS-DNS HAS-KEY INTERNET PUBLISH PROXY
-# WG-PORT TS-PORT TS-ADDR — what the controller is made from (its khaos.ctl-config label): any change
-# recreates it. 'controller status' compares it with khaos.conf's.
-ctl_config() { printf '%s\n' "$@" | sha256sum | cut -c1-16; }
-
-controller_start() {   # in the node manager (host caller only)
-  # the auth key comes only from the gate (taken off --ts-authkey), never in an argv
-  local user=admin sudo=1 ts=0 ts_routes="" ts_ssh=0 ts_dns=$TS_GATEWAY_DNS ts_key=${KHAOS_TS_AUTHKEY:-}
-  local internet=0 publish="" proxy="" image=$CONTROLLER_IMAGE replace=0 from="" wg_port=51820
-  local ts_port="" ts_addr=""
-  while (( $# )); do
-    case $1 in
-      --user)        user=${2:?}; shift 2 ;;
-      --sudo)        sudo=${2:?}; shift 2 ;;
-      --tailscale)   ts=${2:?}; shift 2 ;;
-      --ts-routes)   ts_routes=${2?}; shift 2 ;;
-      --ts-ssh)      ts_ssh=${2:?}; shift 2 ;;
-      --ts-dns)      ts_dns=${2?}; shift 2 ;;
-      --wg-port)     wg_port=${2:?}; shift 2 ;;
-      --ts-port)     ts_port=${2?}; shift 2 ;;
-      --ts-addr)     ts_addr=${2?}; shift 2 ;;
-      --ts-authkey)  die "--ts-authkey is read by the node manager's gate (khaos gate) — run this through khaos-nodes.sh" ;;
-      --internet)    internet=${2:?}; shift 2 ;;
-      --publish)     publish=${2?}; shift 2 ;;
-      --proxy)       proxy=${2?}; shift 2 ;;
-      --image)       image=${2:?}; shift 2 ;;
-      --key)         add_keys_from "${2:?--key needs a value}"; shift 2 ;;
-      --from)        from=${2:?}; shift 2 ;;
-      --replace)     replace=1; shift ;;
-      *)             die "unknown option '$1'" ;;
-    esac
-  done
-  controller_check "$user" "$sudo" "$ts" "$ts_ssh" "$internet" "$publish" "$ts_routes" "$proxy" "$wg_port" \
-    "$ts_port" "$ts_addr"
-  [[ -z $ts_port || -n $ts_addr ]] || die "--ts-port needs --ts-addr (the host's LAN address, found on the host)"
-
-  local name=$CTRL ip; ip=$(ctl_ip "$HOST_ID")
-  docker network inspect "$CTRL_NET" >/dev/null 2>&1 || die "network '$CTRL_NET' missing — run 'khaos-setup.sh up' first"
-  docker image inspect "$image" >/dev/null 2>&1 \
-    || die "image '$image' not found — build it: docker build -f images/controller-node/Dockerfile -t $image ."
-  local strays; strays=$(ctrl_strays)
-  [[ -z $strays ]] || die "other containers on the controller network: ${strays% } — a host has exactly one controller ($name); remove them first"
-
-  # a gateway with direct internet: no proxy, and public resolvers after CoreDNS
-  local direct=0; [[ $ts == 1 && $internet == 1 ]] && direct=1
-  [[ $direct == 0 ]] || proxy=""
-  if [[ $ts == 1 && $direct == 0 ]]; then
-    warn "Tailscale will go through $proxy: works, but all traffic is relayed (slower) — CONTROLLER_INTERNET=1 connects it directly"
-  fi
-  local keyfile=$NODES_DIR/$name/ts-authkey
-  if [[ -n $ts_key ]]; then
-    mkdir -p "$NODES_DIR/$name"
-    (umask 077; printf '%s' "$ts_key" >"$keyfile")   # root-only, not in the container's environment
-  fi
-  local has_key=0; [[ $ts == 1 && -f $keyfile ]] && has_key=1
-  # what the container was made from: any change (or a rebuilt image) recreates it
-  local config
-  config=$(ctl_config "$(docker image inspect -f '{{.Id}}' "$image")" "$ip" "$user" "$sudo" "$ts" "$ts_routes" \
-             "$ts_ssh" "$ts_dns" "$has_key" "$internet" "$publish" "$proxy" "$wg_port" "$ts_port" "$ts_addr")
-
-  if docker container inspect "$name" >/dev/null 2>&1; then
-    [[ $(label "$name" khaos.node) == controller ]] || die "a container named $name exists and isn't the controller — remove it first"
-    if [[ $replace == 0 && $(label "$name" khaos.ctl-config) == "$config" ]]; then
-      if (( ${#KEYS[@]} )); then
-        write_keys "$name" "$user" 0 "$from"
-        log "$name: $(key_count "$NODES_DIR/$name/authorized_keys/$user") key(s) for $user (active immediately)"
-      fi
-      if [[ $(docker inspect -f '{{.State.Running}}' "$name") != true ]]; then
-        log "starting $name"; docker start "$name" >/dev/null
-      else
-        log "$name is up to date"
-      fi
-      echo; cmd_info "$name"
-      return
-    fi
-    log "recreating $name ($([[ $replace == 1 ]] && echo '--replace' || echo 'its settings or image changed'))"
-    docker rm -f "$name" >/dev/null
-  fi
-
-  prepare_keys "$name" "$user" "$from"
-  RUN_ARGS=(-d --name "$name" --hostname "$name" --restart always
-            --network "$CTRL_NET" --ip "$ip" --dns "$CTRL_PREFIX.$HOST_ID.2"
-            --dns-search "ctl.h$HOST_ID.$DNS_DOMAIN" --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN"
-            --label khaos.node=controller --label "khaos.ssh-user=$user" --label "khaos.ctl-config=$config"
-            -e "SSH_USER=$user" -e "SSH_SUDO=$sudo"
-            # 'khaos-nodes' inside defaults to this host's node manager
-            -e "KHAOS_HOST=$HOST_ID" -e "SSH_EXPORT_ENV=KHAOS_HOST"
-            -v "$NODES_DIR/$name/hostkeys:/etc/ssh/keys"
-            -v "$NODES_DIR/$name/authorized_keys:/etc/ssh/authorized_keys:ro")
-  [[ -n $proxy ]]   && proxy_env "$proxy"
-  [[ -n $publish ]] && RUN_ARGS+=(-p "$publish:22")
-  if [[ $ts == 1 ]]; then
-    # CoreDNS answers SERVFAIL for outside names, so Docker's DNS moves on to these
-    local rs
-    if [[ $direct == 1 ]]; then for rs in $ts_dns; do RUN_ARGS+=(--dns "$rs"); done; fi
-    local tsdir=$NODES_DIR/$name/tailscale
-    mkdir -p "$tsdir"; chmod 700 "$tsdir"
-    RUN_ARGS+=(--cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun
-               --sysctl net.ipv4.ip_forward=1
-               -v "$tsdir:/var/lib/tailscale"
-               --label khaos.tailscale=1
-               -e "KHAOS_PREFIX=$KHAOS_PREFIX" -e "CTRL_PREFIX=$CTRL_PREFIX"
-               -e TS_MODE=gateway -e "TS_HOSTNAME=$name-h$HOST_ID" -e "TS_SSH=$ts_ssh"
-               -e "KHAOS_WG_PORT=$wg_port")   # relayed to the host over the tailnet
-    [[ -n $ts_routes ]] && RUN_ARGS+=(-e "TS_ROUTES=$ts_routes")
-    # a direct path for the other hosts' gateways on the same LAN: Docker
-    # forwards the host's ADDR:PORT to tailscaled's port, and tailscaled offers it
-    if [[ -n $ts_port ]]; then
-      RUN_ARGS+=(-p "$ts_addr:$ts_port:$ts_port/udp"
-                 -e "TS_PORT=$ts_port" -e "TS_LAN_ENDPOINT=$ts_addr:$ts_port")
-    fi
-    [[ $has_key == 1 ]] && RUN_ARGS+=(-v "$keyfile:/run/secrets/ts-authkey:ro" -e TS_AUTHKEY_FILE=/run/secrets/ts-authkey)
-  fi
-
-  log "starting the controller $name at $ip"
-  start_node "$name" "$image"
-}
-
-controller_stop() {   # in the node manager (host caller only)
-  local purge=0
-  while (( $# )); do
-    case $1 in
-      --purge) purge=1; shift ;;
-      *)       die "unknown option '$1'" ;;
-    esac
-  done
-  # a host with khaos nodes always has its controller: only for tearing the host down
-  local nodes
-  nodes=$(docker ps -a --filter label=khaos.node=khaos --format '{{.Names}}' | sort | tr '\n' ' ')
-  [[ -z $nodes ]] || die "khaos nodes still exist (${nodes% }) — a host with khaos nodes keeps its controller; remove them first"
-  if docker container inspect "$CTRL" >/dev/null 2>&1; then
-    [[ $(label "$CTRL" khaos.node) == controller ]] || die "$CTRL isn't the controller; not touching it"
-    log "stopping the controller $CTRL ($([[ $purge == 1 ]] && echo "--purge: keys go too" || echo "keys kept; 'controller start' brings it back"))"
-    docker rm -f "$CTRL" >/dev/null
-  else
-    warn "no controller ($CTRL) on this host"
-  fi
-  if [[ $purge == 1 && -d $NODES_DIR/$CTRL ]]; then
-    log "deleting $NODES_DIR/$CTRL (keys, host key, Tailscale state)"
-    rm -rf -- "${NODES_DIR:?}/$CTRL"
-  fi
-  refresh_dns
-}
-
-cmd_controller() {
-  local sub=${1:-}; (( $# )) && shift
-  case $sub in
-    start)  controller_start "$@" ;;
-    stop)   controller_stop "$@" ;;
-    *)      die "usage: $0 controller start [key options] [--ts-authkey KEY] [--replace]  |  $0 controller stop [--purge]" ;;
-  esac
 }
 
 # ssh_snippet ROLE SHORT HOSTNAME USER JUMP PUBPORT — the ~/.ssh/config entry for a node.
@@ -714,62 +458,6 @@ valid_jump() {   # [user@]host[:port] — it ends up in ~/.ssh/config, so nothin
     || die "jump host must be [user@]host[:port], got '$1'"
 }
 
-cmd_info() {   # info NAME [--machine] — ctl or the node manager (khaos's 'node info' shows khaos nodes)
-  local name=${1:-} machine=0; valid_name "$name"
-  [[ ${2:-} == --machine ]] && machine=1
-  docker container inspect "$name" >/dev/null 2>&1 || die "no container named $name"
-  is_node "$name" || die "'$name' wasn't created by this script"
-
-  local role user aliases net zone ip status pubport
-  role=$(label "$name" khaos.node); user=$(label "$name" khaos.ssh-user); aliases=$(label "$name" khaos.dns)
-  case $role in
-    controller) net=$CTRL_NET  zone=h$HOST_ID ;;       # ctl.h<ID>
-    manager)    net=$CTRL_NET  zone=ctl.h$HOST_ID ;;
-    *)          die "$name: a $role node — the node manager's khaos shows it: node info $name" ;;
-  esac
-  ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$net\"}}{{.IPAddress}}{{end}}" "$name")
-  [[ $role != controller ]] || ip=$(ctl_ip "$HOST_ID")   # fixed, also while it's stopped
-  status=$(docker inspect -f '{{.State.Status}}' "$name")
-  # SSH published on the host (a bastion): its first host port
-  pubport=$(docker inspect -f '{{with index .HostConfig.PortBindings "22/tcp"}}{{range .}}{{.HostPort}} {{end}}{{end}}' "$name")
-  pubport=${pubport%% *}
-
-  local short=$name.$zone fqdn=$name.$zone.$DNS_DOMAIN a names=""
-  for a in ${aliases//,/ }; do names+=" $a.$zone.$DNS_DOMAIN"; done
-  local keyfile=$NODES_DIR/$name/authorized_keys/$user
-  local pub=$NODES_DIR/$name/hostkeys/ssh_host_ed25519_key.pub
-  local hostkey=""; [[ -f $pub ]] && hostkey=$(cut -d' ' -f1,2 "$pub")
-
-  # the controller's address is fixed, so its entry needs no DNS (a host has none for khaos names)
-  local hostname=$fqdn; [[ $role != controller ]] || hostname=$ip
-  if [[ $machine == 1 ]]; then   # as khaos's: no mounts, tags, credentials or group here
-    printf '%s\n' "node=$name" "host=$HOST_ID" "role=$role" "short=$short" "fqdn=$fqdn" "ip=$ip" \
-      "hostname=$hostname" "user=$user" "hostkey=$hostkey" "pubport=$pubport" "status=$status" \
-      "workspace=" "volumes=" "mounts=" "tmpfs=" "tags=" "creds=" "trust_group="
-    return
-  fi
-
-  echo "node:      $name ($role, host $HOST_ID, $status)"
-  echo "ip:        ${ip:-?}"
-  echo "dns:       $fqdn$names"
-  echo "login:     $user  ($(key_count "$keyfile") key(s) in $keyfile)"
-  if [[ $(label "$name" khaos.tailscale) == 1 ]]; then
-    local ts_ip ts_state
-    ts_state=$(docker exec "$name" sh -c 'tailscale status --json 2>/dev/null | jq -r .BackendState' 2>/dev/null || true)
-    ts_ip=$(docker exec "$name" tailscale ip -4 2>/dev/null || true)
-    echo "tailscale: ${ts_state:-starting}${ts_ip:+, $ts_ip (machine $name-h$HOST_ID)}"
-    [[ $ts_state == NeedsLogin ]] && echo "           log in via the URL in: docker logs $name"
-  fi
-  if [[ -n $hostkey ]]; then
-    echo
-    echo "# known_hosts:"
-    echo "$short,$fqdn${ip:+,$ip} $hostkey"
-  fi
-  echo
-  echo "# ~/.ssh/config  (--ssh-config on 'node add' writes both):"
-  ssh_snippet "$role" "$short" "$hostname" "$user" "$(client_jump ssh)" "$pubport"
-}
-
 # ---------------------------------------------------------------- manager --
 # 'manager start|stop|logs|status' are khaos's (internal/manager), on the host: the
 # checkout's bin/khaos ('make images' or 'make bin' builds it), with this khaos.conf.
@@ -790,168 +478,9 @@ roots_current() {
 }
 
 # ------------------------------------------------------------------- status --
-# controller status: on the host, straight from Docker (read-only), so it works while the
-# node manager is down (manager status too: khaos's). node status: through the node
-# manager, like node list (-H too). One line per check — ok, !! (works, but look at it) or xx (broken);
-# the exit status is 1 if anything is broken.
-ST_BAD=0
-st() {   # st ok|warn|bad WHAT TEXT
-  local m
-  case $1 in
-    ok)   m='ok' ;;
-    warn) m='!!'; [[ ! -t 1 ]] || m='\e[1;33m!!\e[0m' ;;
-    bad)  m='xx'; [[ ! -t 1 ]] || m='\e[1;31mxx\e[0m'; ST_BAD=1 ;;
-  esac
-  printf '  %b %-10s %s\n' "$m" "$2" "$3"
-}
-since() { date -d "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$1"; }
-
-st_container() {   # st_container NAME — state, health, uptime, restarts; 1 if not running
-  local s h started rc ex more
-  IFS='|' read -r s h started rc ex < <(docker inspect -f \
-    '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.StartedAt}}|{{.RestartCount}}|{{.State.ExitCode}}' "$1")
-  more="restarts: $rc"
-  case $s in
-    running)
-      case $h in
-        unhealthy) st bad container "running since $(since "$started"), unhealthy, $more — docker inspect -f '{{json .State.Health}}' $1" ;;
-        starting)  st ok  container "running since $(since "$started"), health check pending, $more" ;;
-        *)         st ok  container "running since $(since "$started")${h:+, $h}, $more" ;;
-      esac ;;
-    exited) st bad container "exited (code $ex), $more — docker logs $1" ;;
-    *)      st bad container "$s, $more — docker logs $1" ;;
-  esac
-  [[ $s == running ]]
-}
-
-peer_gateways() {   # "ID 100.x" per WireGuard peer: its gateway's tailnet address (its endpoint)
-  local s id ep
-  { for s in "${WG_PEERS[@]}"; do echo "$s"; done
-    if [[ -f $STATE_DIR/peers ]]; then grep -v '^#' "$STATE_DIR/peers" || true; fi
-  } | while IFS='|' read -r id _ ep _; do
-    [[ -n $id ]] && echo "$id ${ep%:*}"
-  done | sort -un
-}
-
-# What tailscaled in ctl says, as lines for ts_report:
-#   self|STATE|100.x|HOSTNAME|PRIMARY-ROUTES|AUTH-URL
-#   peer|100.x|NAME|ONLINE|ACTIVE|CUR-ADDR|RELAY      (every peer; NAME: its MagicDNS name)
-# shellcheck disable=SC2016  # jq, not shell
-TS_JQ='"self|\(.BackendState // "")|\(.Self.TailscaleIPs[0] // "")|\(.Self.HostName // "")|\((.Self.PrimaryRoutes // []) | join(","))|\(.AuthURL // "")",
-  (.Peer // {} | .[]
-   | (((.DNSName // "") | split(".")[0]) // "") as $d
-   | "peer|\(.TailscaleIPs[0] // "")|\(if $d != "" then $d else (.HostName // "") end)|\(.Online)|\(.Active)|\(.CurAddr // "")|\(.Relay // "")")'
-
-# ts_report — TS_JQ's lines on stdin; the tailnet lines, and one per WireGuard peer's
-# gateway, found by its tailnet address (the peer line's endpoint), not by its name
-ts_report() {
-  local kind a b c d e f self=0 gws id ip seen=" " who
-  gws=$(peer_gateways | awk -v me="$HOST_ID" '$1 != me')
-  while IFS='|' read -r kind a b c d e f; do
-    case $kind in
-      self)
-        self=1
-        case $a in
-          Running)
-            st ok tailscale "$b as $c"
-            if [[ -n $d ]]; then st ok routes "${d//,/ } (approved)"
-            else st warn routes "the controller subnet isn't approved yet: remote clients can't reach it — approve it in the Tailscale admin console"; fi ;;
-          NeedsLogin) st bad tailscale "not logged in — ${e:-the login URL is in: docker logs $CTRL}" ;;
-          *)          st bad tailscale "${a:-no answer from tailscaled} — docker logs $CTRL" ;;
-        esac ;;
-      peer)
-        [[ -n $a ]] || continue
-        id=$(awk -v ip="$a" '$2 == ip {print $1; exit}' <<<"$gws")
-        [[ -n $id ]] || continue      # not a gateway of ours (a laptop, a remote client)
-        seen+="$id "
-        who=ctl-h$id; [[ $b == "$who" ]] || who+=" (named '$b' on the tailnet, not $who)"
-        if [[ $c != true ]]; then st warn "host $id" "$who $a: offline (that host's controller is down or logged out)"
-        elif [[ $e == "$CTRL_PREFIX".* ]]; then
-          st bad "host $id" "$who $a: direct to $e — through the khaos tunnel, inside itself (a loop: tailscaled and WireGuard busy) — khaos-setup.sh apply on both hosts"
-        elif [[ -n $e ]]; then st ok "host $id" "$who $a: online, direct to $e"
-        elif [[ $d == true && -n $f ]]; then st warn "host $id" "$who $a: online, through Tailscale's relay ($f): works, but slower — no direct UDP path (tailscale netcheck on both hosts)"
-        else st ok "host $id" "$who $a: online, idle"; fi ;;
-    esac
-  done
-  [[ $self == 1 ]] || st bad tailscale "no answer from tailscaled — docker logs $CTRL"
-  # every WireGuard peer's gateway must be on the tailnet: the tunnel runs through it
-  while read -r id ip; do
-    [[ -z $id || $seen == *" $id "* ]] \
-      || st bad "host $id" "its gateway $ip (its peer line's endpoint) isn't on this tailnet — logged out? re-registered with a new address (then a new 'wg-keys' line)? ACLs?"
-  done <<<"$gws"
-}
-
-st_lan() {   # ctl's Tailscale port on the host's LAN address, as it was started
-  local ep pub
-  ep=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CTRL" | sed -n 's/^TS_LAN_ENDPOINT=//p')
-  [[ -n $ep ]] || return 0
-  pub=$(docker port "$CTRL" "${ep##*:}/udp" 2>/dev/null | head -n1)
-  if [[ $pub != "$ep" ]]; then
-    st bad lan "$ep isn't forwarded to it (Docker publishes: ${pub:-nothing}) — controller start"
-  elif ! iptables -S KHAOS-FWD 2>/dev/null | awk -v d="-d $(ctl_ip "$HOST_ID")/32 " -v p="--dport ${ep##*:} " \
-         'index($0, d) && index($0, "-p udp ") && index($0, p) && index($0, "DNAT") && / -j ACCEPT$/ {f=1} END {exit !f}'; then
-    st bad lan "the firewall doesn't let $ep in — khaos-setup.sh apply"
-  else
-    st ok lan "offers $ep to the tailnet: a direct path for gateways on the same LAN"
-  fi
-}
-
-controller_status() {   # on the host
-  (( $# == 0 )) || die "usage: $0 controller status"
-  ST_BAD=0
-  echo "controller $CTRL (host $HOST_ID, $(ctl_ip "$HOST_ID"))"
-  if ! docker container inspect "$CTRL" >/dev/null 2>&1; then
-    st bad container "none — khaos-nodes.sh controller start"; return 1
-  fi
-  [[ $(label "$CTRL" khaos.node) == controller ]] || { st bad container "$CTRL exists, but isn't the controller"; return 1; }
-  local up=0; if st_container "$CTRL"; then up=1; fi
-  # settings: what 'controller start' would make of khaos.conf now (as controller_host
-  # and controller_start do), against what it was made from
-  local out img ts=$CONTROLLER_TAILSCALE proxy=$NODE_PROXY has_key=0 ts_addr=""
-  [[ -z $CONTROLLER_TS_PORT ]] || ts_addr=$(ts_lan_addr)
-  if ! out=$(controller_check "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$CONTROLLER_TAILSCALE" "$CONTROLLER_TS_SSH" \
-               "$CONTROLLER_INTERNET" "$CONTROLLER_PUBLISH" "$CONTROLLER_TS_ROUTES" "$NODE_PROXY" "$WG_PORT" \
-               "$CONTROLLER_TS_PORT" "$ts_addr" 2>&1); then
-    st bad settings "khaos.conf: ${out#*$'\e[0m' }"
-  elif ! img=$(docker image inspect -f '{{.Id}}' "$CONTROLLER_IMAGE" 2>/dev/null); then
-    st warn settings "$CONTROLLER_IMAGE isn't on this host — 'controller start' needs it"
-  else
-    [[ ! ( $ts == 1 && $CONTROLLER_INTERNET == 1 ) ]] || proxy=""
-    [[ $ts != 1 || ! ( -f $NODES_DIR/$CTRL/ts-authkey || -n $TS_AUTHKEY ) ]] || has_key=1
-    if [[ $(ctl_config "$img" "$(ctl_ip "$HOST_ID")" "$CONTROLLER_USER" "$CONTROLLER_SUDO" "$ts" \
-              "$CONTROLLER_TS_ROUTES" "$CONTROLLER_TS_SSH" "$TS_GATEWAY_DNS" "$has_key" "$CONTROLLER_INTERNET" \
-              "$CONTROLLER_PUBLISH" "$proxy" "$WG_PORT" "$CONTROLLER_TS_PORT" "$ts_addr") == "$(label "$CTRL" khaos.ctl-config)" ]]; then
-      st ok settings "as in khaos.conf, on the current $CONTROLLER_IMAGE"
-    else
-      st warn settings "khaos.conf (CONTROLLER_*, NODE_PROXY, WG_PORT), the host's LAN address or $CONTROLLER_IMAGE changed since it was made — controller start"
-    fi
-  fi
-  local user pub n; user=$(label "$CTRL" khaos.ssh-user)
-  n=$(key_count "$NODES_DIR/$CTRL/authorized_keys/$user")
-  pub=$(docker inspect -f '{{with index .HostConfig.PortBindings "22/tcp"}}{{range .}}{{.HostPort}} {{end}}{{end}}' "$CTRL")
-  pub=${pub%% *}
-  if (( n )); then st ok ssh "$user, $n key(s)${pub:+; published on host port $pub}"
-  else st warn ssh "no keys for $user: nobody can log in — controller start --key-file <key.pub>"; fi
-  local peers; peers=$(peer_host_ids | sort -un | awk -v me="$HOST_ID" '$1 != me' | tr '\n' ' ')
-  if [[ $(label "$CTRL" khaos.tailscale) != 1 ]]; then
-    st ok tailscale "off (not a gateway)"
-  elif [[ $up == 0 ]]; then
-    st bad tailscale "down with the container"
-  else
-    ts_report < <(docker exec "$CTRL" tailscale status --json 2>/dev/null \
-                    | docker exec -i "$CTRL" jq -r "$TS_JQ" 2>/dev/null || true)
-    st_lan
-    [[ -n $peers ]] || return "$ST_BAD"
-    # the tunnel to the other hosts runs through it
-    if docker exec "$CTRL" iptables -t nat -S KHAOS-TS-PRE 2>/dev/null \
-         | grep -qF -- "--to-destination $CTRL_PREFIX.$HOST_ID.1:$WG_PORT"; then
-      st ok relay "the tunnel (udp/$WG_PORT) to this host"
-    else
-      st bad relay "doesn't relay the tunnel (udp/$WG_PORT) — controller start (needs /dev/net/tun)"
-    fi
-  fi
-  return "$ST_BAD"
-}
+# controller status and manager status are khaos's, on the host (bin/khaos): straight from
+# Docker, so they work while the node manager is down. node status: through the node
+# manager, like node list (-H too).
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 1; }
 
@@ -1496,7 +1025,7 @@ controller_host() {
     stop)
       manager_run controller stop "$@" ;;
     status)   # read-only, straight from Docker: works while the node manager is down
-      controller_status "$@" ;;
+      host_khaos controller status "$@" ;;
     *) die "usage: $0 controller start [key options] [--ts-authkey KEY | --ts-authkey-file FILE] [--replace]  |  $0 controller stop [--purge]  |  $0 controller status" ;;
   esac
 }
@@ -1651,10 +1180,8 @@ if [[ -z ${NODEMGR:-} ]]; then
 fi
 
 case "$cmd" in
-  info)   need_root; need_docker; cmd_info "$@" ;;   # controller start shows it
-  add|remove|keys|list|status) die "node $cmd: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
+  add|remove|keys|info|list|status) die "node $cmd: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
   manager) die "'manager' runs on the host itself: khaos-nodes.sh manager ${1:-} there" ;;
-  controller) need_root; need_docker; cmd_controller "$@" ;;
-  proxy|cred|trust-group|volume) die "$cmd ${1:-}: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
+  proxy|cred|trust-group|volume|controller) die "$cmd ${1:-}: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
   *)      usage ;;
 esac

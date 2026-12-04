@@ -147,7 +147,7 @@ func TestCheck(t *testing.T) {
 func TestLANAddr(t *testing.T) {
 	n := network()
 	for ip, want := range map[string]bool{
-		"192.168.1.10": true, "203.0.113.5": true, "10.0.0.1": true, "100.63.0.1": true, "100.128.0.1": true, "223.1.1.1": true,
+		"192.168.1.10": true, "203.0.113.5": true, "10.0.0.1": true, "100.63.0.1": true, "100.63.255.255": true, "100.128.0.1": true, "223.1.1.1": true,
 		"0.1.2.3": false, "127.0.0.1": false, "224.0.0.1": false, "100.64.0.1": false, "100.127.255.1": false,
 		"10.20.1.1": false, "10.21.1.3": false, "10.20.0.10": false, "256.1.1.1": false, "1.2.3": false, "a.b.c.d": false, "": false,
 	} {

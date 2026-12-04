@@ -6,9 +6,9 @@
 # the controller (stops each once), adds and removes the nodes sa, sb and sx, tags the
 # images khaos-status-test:*, and moves $STATE_DIR/sync_key aside for a moment (made with
 # 'wg-keys' if the host has none, and removed after, with its WireGuard key).
-# The tailnet part of 'controller status' is checked with made-up tailscaled output: the
-# sandbox has no tailnet.
-# shellcheck disable=SC2016  # '...' code runs in an inner bash
+# The tailnet part of 'controller status' is internal/controller's unit tests (made-up
+# tailscaled output): the sandbox has no tailnet.
+# shellcheck disable=SC2016  # '...' code runs in an inner shell
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${CONF:?CONF must point at the dev conf}" "${KEY:?KEY must be an SSH private key}"
@@ -17,10 +17,6 @@ STATE=$(bash -c '. "$1" && echo "$STATE_DIR"' _ "$CONF")
 . tests/lib.sh
 NODES=(sa sb sx)
 tmps=() out="" rc=0
-# host_fn CONF CODE — run CODE with khaos-nodes.sh's functions loaded, on the host, as root
-host_fn() {
-  sudo env CONF="$1" bash -c 'set -euo pipefail; eval "$(sed "/^# -* main --\$/,\$d" ./khaos-nodes.sh)"; '"$2"
-}
 # st_run OUT-VAR RC-VAR ARGS... — run khaos-nodes.sh ARGS (with $C as CONF)
 st_run() { local o r=0; o=$(sudo env CONF="$C" ./khaos-nodes.sh "${@:3}" 2>&1) || r=$?; printf -v "$1" '%s' "$o"; printf -v "$2" '%s' "$r"; }
 has() {   # has OUT LINE-REGEX — a line of OUT matches (ERE)
@@ -169,78 +165,18 @@ eq "$rc" 1 "exit status (peers, no gateway)"
 has "$out" '^  xx settings   khaos.conf: this host has WireGuard peers, so its controller must be a Tailscale gateway'
 C=$CONF
 
-step "7. controller status: stopped, or none (as if: 'controller stop' is refused while nodes exist) — xx, exit 1"
+step "7. controller status: stopped — xx, exit 1"
 docker stop ctl >/dev/null
 st_run out rc controller status
 eq "$rc" 1 "exit status (stopped)"
 has "$out" '^  xx container  exited \(code [0-9]+\), restarts: 0 — docker logs ctl$'
-out=$(host_fn "$CONF" 'CTRL=khaos-status-none; controller_status || echo "rc=$?"')
-has "$out" '^controller khaos-status-none \(host 1, 10\.21\.1\.3\)$'
-has "$out" '^  xx container  none — khaos-nodes.sh controller start$'
-has "$out" '^rc=1$'
-kn controller start --key-file "$KEY.pub" | matches 'starting ctl' || fail "controller start after a stop"
+# (none at all: 'controller stop' is refused while nodes exist; internal/controller's unit tests)
+kn controller start --key-file "$KEY.pub" 2>&1 | matches 'starting ctl' || fail "controller start after a stop"
 
-step "8. the tailnet as ctl sees it (made-up tailscaled output): TS_JQ, through ctl's jq"
-jqf=$(host_fn "$CONF" 'printf %s "$TS_JQ"')
-json='{"BackendState":"Running","AuthURL":"",
- "Self":{"HostName":"ctl-h1","DNSName":"ctl-h1.tail1.ts.net.","TailscaleIPs":["100.64.0.1","fd7a::1"],"PrimaryRoutes":["10.21.1.0/24"]},
- "Peer":{
-  "k2":{"HostName":"ctl","DNSName":"ctl-h2.tail1.ts.net.","TailscaleIPs":["100.64.0.2"],"Online":true,"Active":true,"CurAddr":"203.0.113.5:41641","Relay":"fra"},
-  "k3":{"HostName":"ctl-h3","DNSName":"ctl-h3.tail1.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":true,"Active":true,"CurAddr":"10.21.3.3:41641","Relay":"fra"},
-  "k4":{"HostName":"ctl-h4","DNSName":"","TailscaleIPs":["100.64.0.4"],"Online":true,"Active":true,"CurAddr":"","Relay":"hel"},
-  "k5":{"HostName":"laptop","DNSName":"laptop.tail1.ts.net.","TailscaleIPs":["100.64.0.99"],"Online":true,"Active":true,"CurAddr":"198.51.100.1:41641","Relay":""},
-  "k6":{"HostName":"ctl","DNSName":"ctl-h6-1.tail1.ts.net.","TailscaleIPs":["100.64.0.6"],"Online":false,"Active":false},
-  "k8":{"HostName":"x","TailscaleIPs":null}}}'
-lines=$(docker exec -i ctl jq -r "$jqf" <<<"$json")
-eq "$(LC_ALL=C sort <<<"$lines")" "peer|100.64.0.2|ctl-h2|true|true|203.0.113.5:41641|fra
-peer|100.64.0.3|ctl-h3|true|true|10.21.3.3:41641|fra
-peer|100.64.0.4|ctl-h4|true|true||hel
-peer|100.64.0.6|ctl-h6-1|false|false||
-peer|100.64.0.99|laptop|true|true|198.51.100.1:41641|
-peer||x|null|null||
-self|Running|100.64.0.1|ctl-h1|10.21.1.0/24|" "TS_JQ's lines"
-eq "$(docker exec -i ctl jq -r "$jqf" <<<'{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/x","Self":null}')" \
-  "self|NeedsLogin||||https://login.tailscale.com/a/x" "TS_JQ, logged out"
+# the tailnet's lines (made-up tailscaled output: no tailnet here) are internal/controller's
+# unit tests (TestTailnet)
 
-step "9. ts_report: peers' gateways by tailnet address — direct, a loop, relayed, offline, renamed, idle, missing"
-mk() { printf 'WG_PEERS=('; local i; for i in "$@"; do printf '"%s|%s|100.64.0.%s:51820|" ' "$i" "$(head -c 32 /dev/urandom | base64)" "$i"; done; echo ')'; }
-t=$(conf_with "$(mk 2 3 4 5 6 7)"); tmps+=("$t")
-report() { host_fn "$t" 'ts_report; echo "bad=$ST_BAD"' <<<"$1"; }
-out=$(report "$lines
-peer|100.64.0.7|ctl-h7|true|false||fra")
-has "$out" '^  ok tailscale  100\.64\.0\.1 as ctl-h1$'
-has "$out" '^  ok routes     10\.21\.1\.0/24 \(approved\)$'
-has "$out" '^  ok host 2     ctl-h2 100\.64\.0\.2: online, direct to 203\.0\.113\.5:41641$'
-has "$out" '^  xx host 3     ctl-h3 100\.64\.0\.3: direct to 10\.21\.3\.3:41641 — through the khaos tunnel, inside itself \(a loop'
-has "$out" "^  !! host 4     ctl-h4 100\.64\.0\.4: online, through Tailscale's relay \(hel\): works, but slower"
-has "$out" "^  xx host 5     its gateway 100\.64\.0\.5 \(its peer line's endpoint\) isn't on this tailnet"
-has "$out" "^  !! host 6     ctl-h6 \(named 'ctl-h6-1' on the tailnet, not ctl-h6\) 100\.64\.0\.6: offline"
-has "$out" '^  ok host 7     ctl-h7 100\.64\.0\.7: online, idle$'
-hasnt "$out" 'laptop|100\.64\.0\.99'
-has "$out" '^bad=1$'
-out=$(report 'self|Running|100.64.0.1|ctl-h1||
-peer|100.64.0.2|ctl-h2|true|true|203.0.113.5:41641|
-peer|100.64.0.3|ctl-h3|true|false|||
-peer|100.64.0.4|ctl-h4|true|true|||
-peer|100.64.0.5|ctl-h5|false|false|||
-peer|100.64.0.6|ctl-h6|true|false||fra
-peer|100.64.0.7|ctl-h7|true|false||fra')
-has "$out" "^  !! routes     the controller subnet isn't approved yet"
-has "$out" '^bad=0$'
-out=$(report 'self|NeedsLogin||||https://login.tailscale.com/a/x')
-has "$out" '^  xx tailscale  not logged in — https://login\.tailscale\.com/a/x$'
-out=$(report 'self|Starting|||||')
-has "$out" '^  xx tailscale  Starting — docker logs ctl$'
-out=$(report '')
-has "$out" '^  xx tailscale  no answer from tailscaled — docker logs ctl$'
-has "$out" '^bad=1$'
-out=$(host_fn "$CONF" 'ts_report; echo "bad=$ST_BAD"' <<<'self|Running|100.64.0.1|ctl-h1|10.21.1.0/24|
-peer|100.64.0.2|ctl-h2|true|true|203.0.113.5:41641|')
-eq "$out" "  ok tailscale  100.64.0.1 as ctl-h1
-  ok routes     10.21.1.0/24 (approved)
-bad=0" "no peers: no gateway lines"
-
-step "10. node status: running nodes, a rebuilt image — exit 0"
+step "8. node status: running nodes, a rebuilt image — exit 0"
 add sa
 docker tag khaos-node:latest khaos-status-test:node
 add sb --image khaos-status-test:node
@@ -256,7 +192,7 @@ eq "$rc" 0 "exit status"
 has "$out" '^sb +running .* khaos-status-test:node \(rebuilt: node add sb --replace\)$'
 hasnt "$out" '^sa '
 
-step "11. node status: a stopped node, an unhealthy one — exit 1"
+step "9. node status: a stopped node, an unhealthy one — exit 1"
 docker stop sa >/dev/null
 st_run out rc node status
 eq "$rc" 1 "exit status (stopped)"
@@ -271,18 +207,15 @@ st_run out rc node status sx
 eq "$rc" 1 "exit status (unhealthy)"
 has "$out" '^sx +running +unhealthy '
 has "$out" '^khaos: not running, or unhealthy: sx$'
-out=$(host_fn "$CONF" 'st_container sx || true; echo "bad=$ST_BAD"')
-has "$out" "^  xx container  running since .*, unhealthy, restarts: 0 — docker inspect -f '\{\{json .State.Health\}\}' sx$"
-has "$out" '^bad=1$'
 docker rm -f sx >/dev/null
 
-step "12. node status: refusals — not a khaos node, no such node, bad names"
+step "10. node status: refusals — not a khaos node, no such node, bad names"
 refused "'ctl' isn't a khaos node" kn node status ctl
 refused "'nodemgr' isn't a khaos node" kn node status nodemgr
 refused "no container named nope" kn node status nope
 refused "invalid" kn node status 'a b'
 
-step "13. node status from the controller (through the node manager over SSH)"
+step "11. node status from the controller (through the node manager over SSH)"
 out=$(ckn node status sb 2>&1) || { echo "$out"; fail "ckn node status sb"; }
 has "$out" '^sb +running '
 if out=$(ckn node status 2>&1); then echo "$out"; fail "ckn node status: exit 0 with sa stopped"; fi
