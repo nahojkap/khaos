@@ -98,7 +98,11 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   (and `make demo` for khaos / node manager changes).
   One suite alone: `make suite SUITE=<name>`; each suite in `tests/` sets up what it
   needs, so it runs on its own.
-- Releases (docs/adr/0002, step 9): `khaos-node` on its own line, `node-YYYY.MM.DD`
+- Releases (docs/adr/0002, step 9): khaos on `vX.Y.Z` tags on main (`release.yml`:
+  infrastructure images to ghcr.io by digest into the binaries, SHA256SUMS signed with
+  minisign — `release/minisign.pub`, also in `install.sh` — cosign keyless; a dry run on
+  pull requests that touch it). `install.sh` never installs unverified (`tests/install.sh`).
+  `khaos-node` on its own line, `node-YYYY.MM.DD`
   tags (`.github/workflows/node-release.yml`: amd64+arm64 to ghcr.io, cosign keyless,
   a GitHub release never marked latest). `khaos.node-interface` (on khaos-base, cleared on
   the controller and node manager) changes only on an incompatible change to what khaos

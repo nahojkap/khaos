@@ -48,6 +48,8 @@ jobs:
         run: make bin && tests/help.sh
       - name: tests/pins.sh (khaos-node's pins against made-up releases, no network)
         run: tests/pins.sh
+      - name: tests/install.sh (install.sh against a fake, locally signed release)
+        run: sudo apt-get install -y -q minisign >/dev/null && tests/install.sh
 
   # the sandbox tests: on pull requests to main, on main, and on demand
   images:
