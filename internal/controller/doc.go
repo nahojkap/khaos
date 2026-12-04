@@ -2,7 +2,7 @@
 // start|stop' in the node manager (from its gate, the host caller only) and 'controller
 // status' on the host.
 //
-// The host's khaos-nodes.sh reads CONTROLLER_* from khaos.conf and passes every setting
+// The host's khaos reads CONTROLLER_* from khaos.conf and passes every setting
 // explicitly, so the node manager never depends on its (possibly stale) copy of the file;
 // the settings are checked here again (Check), and status checks khaos.conf's as they
 // are now.

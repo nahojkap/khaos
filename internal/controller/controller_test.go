@@ -161,8 +161,8 @@ func TestLANAddr(t *testing.T) {
 	}
 }
 
-// The same label as khaos-nodes.sh's ctl_config: a controller it made isn't recreated
-// just because khaos makes it now (printf '%s\n' … | sha256sum | cut -c1-16).
+// The same label as the bash script's ctl_config had: a controller it made isn't
+// recreated just because khaos makes it now (printf '%s\n' … | sha256sum | cut -c1-16).
 func TestConfig(t *testing.T) {
 	g := gateway()
 	g.Proxy = "" // a gateway with direct internet has none

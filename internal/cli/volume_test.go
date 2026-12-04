@@ -56,7 +56,7 @@ func newManager(t *testing.T) *manager {
 	return m
 }
 
-// gate runs 'khaos gate' with args on stdin, as the host's khaos-nodes.sh sends them.
+// gate runs 'khaos gate' with args on stdin, as the host's khaos sends them.
 func (m *manager) gate(args ...string) int {
 	m.out.Reset()
 	m.err.Reset()

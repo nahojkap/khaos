@@ -12,7 +12,7 @@
 //
 // Invariants:
 //   - The labels on a node are the only record of its role, user, mounts, tags,
-//     credentials and trust group; khaos-nodes.sh writes them the same way.
+//     credentials and trust group.
 //   - A key line is a key, never options: --from is checked, and quoted by khaos.
 //   - Removing a node takes it out of its trust group, under the groups' lock.
 package node

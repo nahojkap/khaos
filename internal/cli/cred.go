@@ -65,7 +65,7 @@ func runCredSet(ctx context.Context, in *Input) error {
 		return err
 	}
 	if _, ok := in.Options["--value-file"]; ok {
-		// the host's khaos-nodes.sh reads it and sends the value; a remote one, the gate refuses
+		// the host's khaos reads it and sends the value; a remote one, the gate refuses
 		return usage("cred set", in, errors.New("--value-file is read where you run khaos, not in the node manager"))
 	}
 	sc, err := scope("cred set", in)

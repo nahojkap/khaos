@@ -227,8 +227,8 @@ grep -E '^(CapEff|NoNewPrivs):' /proc/1/status; cat /sys/fs/cgroup/pids.max; rea
 	if err := e.Run(ctx, docker.Spec{Name: name, Image: image, Network: "none"}); err == nil {
 		t.Error("run: the name twice")
 	}
-	// no published ports is {}, as with the docker CLI, not null: khaos-nodes.sh reads it
-	// with '{{index .HostConfig.PortBindings "22/tcp"}}', which fails on null
+	// no published ports is {}, as with the docker CLI, not null: a docker inspect template
+	// like '{{index .HostConfig.PortBindings "22/tcp"}}' fails on null
 	raw, err := client.New(client.FromEnv)
 	if err != nil {
 		t.Fatal(err)

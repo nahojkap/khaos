@@ -342,8 +342,8 @@ func TestAddRefused(t *testing.T) {
 		s    AddSpec
 		want string
 	}{
-		{spec("nodemgr"), "'nodemgr' is reserved for the node manager — use 'khaos-nodes.sh manager start'"},
-		{spec("ctl"), "'ctl' is this host's controller — use 'khaos-nodes.sh controller start'"},
+		{spec("nodemgr"), "'nodemgr' is reserved for the node manager — use 'khaos manager start'"},
+		{spec("ctl"), "'ctl' is this host's controller — use 'khaos controller start'"},
 		{alias("ctl"), "--alias: 'ctl' is reserved"},
 		{alias("nodemgr"), "--alias: 'nodemgr' is reserved"},
 		{ip("10.20.1.2"), "--ip must be 10.20.1.3 - 10.20.1.127 on this host's khaos network"},

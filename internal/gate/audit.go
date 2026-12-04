@@ -12,7 +12,7 @@ import (
 // maxCommand is how much of a command the log keeps.
 const maxCommand = 600
 
-// auditor writes the audit log: $STATE_DIR/khaos-nodemgr.log ('khaos-nodes.sh manager
+// auditor writes the audit log: $STATE_DIR/khaos-nodemgr.log ('khaos manager
 // logs'), and the container's log ('docker logs nodemgr') through PID 1's stderr.
 type auditor struct {
 	log, console string

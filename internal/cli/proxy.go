@@ -33,7 +33,7 @@ func syncInterval(cf *conf.Conf) (int, error) {
 	if err != nil || n < 1 || n > 86400 {
 		return 0, &errs.Error{
 			What: "the host's khaos.conf has an invalid SYNC_INTERVAL: '" + util.Printable(v) + "' (seconds, 1-86400)",
-			Fix:  []string{"fix it there, then on the host: khaos-nodes.sh manager start"},
+			Fix:  []string{"fix it there, then on the host: khaos manager start"},
 		}
 	}
 	return n, nil
@@ -145,7 +145,7 @@ func starter(in *Input) (*proxy.Proxy, error) {
 	if st.EdgeSubnet, err = netip.ParsePrefix(sub); err != nil || !st.EdgeSubnet.Addr().Is4() {
 		return nil, &errs.Error{
 			What: "the host's khaos.conf has an invalid EDGE_SUBNET: '" + util.Printable(sub) + "'",
-			Fix:  []string{"fix it there, then on the host: khaos-nodes.sh manager start"},
+			Fix:  []string{"fix it there, then on the host: khaos manager start"},
 		}
 	}
 	st.KhaosToEdge, _ = cf.Array("KHAOS_TO_EDGE")
@@ -275,6 +275,6 @@ func (a *App) syncStarted(stateDir string) {
 			a.UI.Warnf("can't link %s: %s", a.LogLink, util.Printable(err.Error()))
 		}
 	}
-	a.UI.Logf("khaos sync: the audit log of the node manager's commands is %s (here also %s; on the host: khaos-nodes.sh manager logs)", log, a.LogLink)
+	a.UI.Logf("khaos sync: the audit log of the node manager's commands is %s (here also %s; on the host: khaos manager logs)", log, a.LogLink)
 	a.UI.Logf("khaos sync: syncing the proxy domains with the other hosts every SYNC_INTERVAL seconds")
 }

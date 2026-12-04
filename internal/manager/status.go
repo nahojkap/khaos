@@ -29,7 +29,7 @@ func (m *Manager) Status(ctx context.Context) error {
 	c, err := m.Docker.Container(ctx, Name)
 	switch {
 	case errors.Is(err, docker.ErrNotFound):
-		r.Line(report.Bad, "container", "none — khaos-nodes.sh manager start --key-file <admin key.pub>")
+		r.Line(report.Bad, "container", "none — khaos manager start --key-file <admin key.pub>")
 		return r.done()
 	case err != nil:
 		return docker.Explain("can't look at "+Name, err)
@@ -38,7 +38,7 @@ func (m *Manager) Status(ctx context.Context) error {
 		return r.done()
 	}
 	up := r.Container(c)
-	r.Image(ctx, m.Docker, c, m.Image, "khaos-nodes.sh manager start")
+	r.Image(ctx, m.Docker, c, m.Image, "khaos manager start")
 	if up {
 		r.version(ctx)
 	}

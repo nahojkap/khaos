@@ -46,7 +46,7 @@ func confValue(cf *conf.Conf, name, def string, re *regexp.Regexp) (string, erro
 	if !re.MatchString(v) {
 		return "", &errs.Error{
 			What: "the host's khaos.conf has an invalid " + name + ": '" + util.Printable(v) + "'",
-			Fix:  []string{"fix it there, then on the host: khaos-nodes.sh manager start"},
+			Fix:  []string{"fix it there, then on the host: khaos manager start"},
 		}
 	}
 	return v, nil
