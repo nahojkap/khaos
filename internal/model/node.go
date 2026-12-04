@@ -99,6 +99,16 @@ func ParseProxyURL(s string) (string, error) {
 	return s, nil
 }
 
+// ProxyEnv is a container's HTTP(S) proxy settings on khaos: url, and the addresses that
+// go around it (khaos's names, the khaos and controller networks, the container itself).
+func ProxyEnv(url, domain, khaosPrefix, ctrlPrefix string) []string {
+	np := fmt.Sprintf(".%s,%s.0.0/16,%s.0.0/16,localhost,127.0.0.1", domain, khaosPrefix, ctrlPrefix)
+	return []string{
+		"HTTP_PROXY=" + url, "HTTPS_PROXY=" + url, "http_proxy=" + url, "https_proxy=" + url,
+		"NO_PROXY=" + np, "no_proxy=" + np,
+	}
+}
+
 // ImageRE is an image's reference, as ParseImage checks it.
 var ImageRE = regexp.MustCompile(`\A[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}\z`)
 

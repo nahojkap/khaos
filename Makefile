@@ -95,7 +95,7 @@ unit: ## Go's unit tests; the docker package's also against this Docker, with a 
 	$(GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock -e KHAOS_TEST_CONTAINER=khaos-unit \
 	  -e KHAOS_TEST_IMAGE=$(GO_IMAGE) -e KHAOS_TEST_REMOVE=khaos-unit-rm \
 	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; \
-	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad >/dev/null 2>&1; exit $$rc
+	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad khaos-unit-new >/dev/null 2>&1; exit $$rc
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh up
@@ -117,8 +117,8 @@ demo-core: up $(IMAGES) ## node manager, controller, a khaos node through them, 
 	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
 	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
 	    || { echo "$$i: $$v"; exit 1; }; done
-	out=$$(docker exec nodemgr khaos cred login-done 2>&1); echo "$$out" | grep -q "cred login: only on the host itself" && \
-	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh cred login-done 2>&1)" ]
+	out=$$(docker exec nodemgr khaos node info nodemgr --machine 2>&1); echo "$$out" | grep -qx "short=nodemgr.ctl.h1" && \
+	  [ "$$out" = "$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node info nodemgr --machine 2>&1)" ]
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'

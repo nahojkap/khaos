@@ -1,6 +1,7 @@
 package model_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -181,5 +182,16 @@ func TestParseProxyAndImage(t *testing.T) {
 		if _, err := model.ParseImage(in); err == nil {
 			t.Errorf("%q", in)
 		}
+	}
+}
+
+func TestProxyEnv(t *testing.T) {
+	np := ".khaos.internal,10.20.0.0/16,10.21.0.0/16,localhost,127.0.0.1"
+	want := []string{
+		"HTTP_PROXY=http://p:3128", "HTTPS_PROXY=http://p:3128", "http_proxy=http://p:3128", "https_proxy=http://p:3128",
+		"NO_PROXY=" + np, "no_proxy=" + np,
+	}
+	if got := model.ProxyEnv("http://p:3128", "khaos.internal", "10.20", "10.21"); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
 	}
 }

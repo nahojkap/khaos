@@ -242,7 +242,6 @@ CTRL_NET=khaos-controller CTRL_PREFIX=10.21
 DNS_DOMAIN=khaos.internal
 DNS_CONTAINER=khaos-coredns
 STATE_DIR=/etc/khaos
-NODE_IMAGE=khaos-node:latest
 CONTROLLER_IMAGE=khaos-controller:latest # the controller ('controller start')
 NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('manager start')
 CONTROLLER_USER="admin"
@@ -256,12 +255,8 @@ CONTROLLER_TS_PORT=""   # ctl's Tailscale port, published on the host's LAN addr
 CONTROLLER_TS_ADDR=""   # that address; empty: the source of the host's default route
 TS_AUTHKEY=""
 NODE_PROXY=""
-EDGE_NET=khaos-edge
 EDGE_SUBNET=10.20.0.0/24
-PROXY_IMAGE=khaos-proxy:latest
-PROXY_CONTAINER=edge-proxy
 PROXY_IP=""          # default: <edge prefix>.10
-PROXY_MODE=allowlist # or open (any public destination; private ranges always blocked)
 TS_GATEWAY_DNS="1.1.1.1 9.9.9.9"   # external resolvers for a Tailscale gateway with direct internet
 SYNC_INTERVAL=30     # seconds between proxy-domain syncs (node manager)
 WG_PEERS=()
@@ -273,18 +268,8 @@ CONF="${CONF:-$SELF_DIR/khaos.conf}"
 # shellcheck source=/dev/null
 [[ -f "$CONF" ]] && source "$CONF"
 NODES_DIR=$STATE_DIR/nodes
-PROXY_DIR=$STATE_DIR/proxy
-PROXY_LIST=$PROXY_DIR/allowed-domains     # effective list Squid reads (generated)
-STATE_FILE=$PROXY_DIR/domains.state       # global list, synced between hosts
-LOCAL_FILE=$PROXY_DIR/local-domains       # this host only
 CRED_DIR=$STATE_DIR/creds               # credentials
 [[ -n $PROXY_IP ]] || PROXY_IP=${EDGE_SUBNET%.*}.10
-
-# Who called the node manager: 'host' (the host's own khaos-nodes.sh, via docker exec) or
-# 'remote' (over SSH). The gate sets KHAOS_TRUST unconditionally; it's read only in
-# the manager, and anything but 'host' counts as remote (fail closed).
-TRUST=remote
-if [[ -n ${NODEMGR:-} && ${KHAOS_TRUST:-} == host ]]; then TRUST=host; fi
 
 # ------------------------------------------------------------------ helpers --
 need_root()  { [[ $EUID -eq 0 ]] || die "run as root"; }
@@ -439,9 +424,9 @@ deny_hit() {   # deny_hit PATH — prints the protected path PATH is, is under, 
 }
 
 # ----------------------------------------------------------- credentials --
-# docs/specs/credentials.md. 'cred set|remove|list|push|clear' are khaos's (internal/cred,
-# in the node manager, node add's too); here only the login container, and on the host
-# 'cred share'. A store per host, in the manager: $CRED_DIR/<provider> ("VAR=value"),
+# docs/specs/credentials.md. The credentials are khaos's (internal/cred, in the node
+# manager, the login container too); here only, on the host, 'cred login' and 'cred
+# share'. A store per host, in the manager: $CRED_DIR/<provider> ("VAR=value"),
 # <provider>.meta, and what each node was given, $CRED_DIR/nodes/<node>.
 # Long-lived credentials only (tokens, API keys): a secret is never in any argv or a
 # container's environment.
@@ -460,63 +445,9 @@ cred_read() {
   var=${line%%=*} val=${line#*=}
 }
 
-# The login container (cred login, host only): khaos-node's claude, nothing else — no
-# mounts, read-only, no capabilities, an unprivileged user, on khaos with the proxy like
-# a node. The manager creates it; the host's khaos-nodes.sh attaches your terminal
-# ('docker start -ai') and asks for the token it shows; then the manager removes it.
+# The login container ('cred login', host only) is made and removed by khaos in the node
+# manager (internal/cred); the host's cred_login attaches the terminal to it.
 LOGIN=khaos-cred-login
-LOGIN_DOMAINS=(claude.ai platform.claude.com api.anthropic.com)
-login_create() {
-  local p=${1:-}; shift || true
-  [[ $TRUST == host ]] || die "cred login: only on the host itself"
-  [[ $p == claude ]] || die "cred login: only claude — for the others: cred set PROVIDER (a key or token you paste)"
-  (( $# == 0 )) || die "unknown option '$1'"
-  [[ -n $NODE_PROXY ]] || die "no proxy for khaos nodes (NODE_PROXY): the login needs it — run 'proxy start' first"
-  if [[ $NODE_IMAGE == "$CONTROLLER_IMAGE" || $NODE_IMAGE == "$NODE_MGR_IMAGE" ]]; then
-    die "$NODE_IMAGE is for the controller or the node manager only — never run it on khaos"
-  fi
-  docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || die "image '$NODE_IMAGE' not found"
-  login_remove
-  local d e ok missing=() allowed=()
-  if ! proxy_running; then
-    warn "the edge proxy isn't running on this host — the login can't reach claude.ai"
-  elif [[ $PROXY_MODE == allowlist ]]; then
-    if [[ -f $PROXY_LIST ]]; then mapfile -t allowed <"$PROXY_LIST"; fi
-    for d in "${LOGIN_DOMAINS[@]}"; do
-      ok=0
-      for e in "${allowed[@]}"; do if covers "$e" "$d"; then ok=1; break; fi; done
-      (( ok )) || missing+=("$d")
-    done
-    (( ${#missing[@]} == 0 )) || warn "the proxy doesn't allow ${missing[*]} — the login needs them: proxy domains add ${missing[*]}"
-  fi
-  RUN_ARGS=(-it --name "$LOGIN" --label khaos.node=login
-            --network "$KHAOS_NET" --dns "$KHAOS_PREFIX.$HOST_ID.2"
-            --dns-search "h$HOST_ID.$DNS_DOMAIN" --dns-search "$DNS_DOMAIN"
-            --user 1000:1000 -e HOME=/tmp -e DISABLE_AUTOUPDATER=1 -w /tmp
-            --read-only --tmpfs "/tmp:size=64m,mode=1777" --cap-drop ALL
-            --security-opt no-new-privileges --pids-limit 256
-            --entrypoint /usr/local/bin/claude)
-  proxy_env "$NODE_PROXY"
-  docker create "${RUN_ARGS[@]}" "$NODE_IMAGE" setup-token >/dev/null
-  echo "$LOGIN"
-}
-login_remove() {   # the login container, if there is one (and it's really ours)
-  docker container inspect "$LOGIN" >/dev/null 2>&1 || return 0
-  [[ $(label "$LOGIN" khaos.node) == login ]] || die "a container named $LOGIN exists that isn't the login container; not touching it"
-  docker rm -fv "$LOGIN" >/dev/null   # -v: its anonymous volume (the image's /etc/ssh/keys)
-}
-
-cmd_cred() {   # in the node manager, only the login container is still here
-  local sub=${1:-}; (( $# )) && shift
-  case $sub in
-    login-create) login_create "$@" ;;
-    login-done)
-      [[ $TRUST == host ]] || die "cred login: only on the host itself"
-      (( $# == 0 )) || die "unknown option '$1'"
-      login_remove ;;
-    *) die "usage: $0 cred login-create claude | login-done (the rest is khaos's)" ;;
-  esac
-}
 
 # ---------------------------------------------------------------- trust groups --
 # docs/specs/trust-groups.md: khaos's (internal/trust, in the node manager); the client
@@ -526,9 +457,6 @@ valid_group() {
     || die "invalid trust group '${1:-}' (1-32 lowercase letters, digits and '-')"
 }
 
-cmd_trust() {   # list, apply, rekey, export and import are khaos's (internal/trust)
-  die "trust-group ${1:-}: not in khaos-nodes.sh (the node manager's khaos runs trust-group)"
-}
 
 # ------------------------------------------------------------------ commands --
 # ---------------------------------------------------------------- controller --
@@ -573,6 +501,12 @@ controller_check() {
   if [[ $3 != 1 && -n $(peer_host_ids | tr -dc 0-9) ]]; then
     die "this host has WireGuard peers, so its controller must be a Tailscale gateway: set CONTROLLER_TAILSCALE=1 in $(conf_shown) (with CONTROLLER_INTERNET=1, or the edge proxy)"
   fi
+}
+
+peer_host_ids() {   # HOST_IDs of the WireGuard peers (khaos.conf + peers file)
+  local s
+  for s in "${WG_PEERS[@]}"; do echo "${s%%|*}"; done
+  if [[ -f $STATE_DIR/peers ]]; then { grep -v '^#' "$STATE_DIR/peers" || true; } | cut -d'|' -f1; fi
 }
 
 valid_lan_addr() {   # valid_lan_addr IP — an IPv4 address the other hosts may reach this one at
@@ -1243,154 +1177,9 @@ cmd_help() {
 }
 
 # -------------------------------------------------------------------- proxy --
-# Allowed domains are a GLOBAL list, synced between all hosts, plus an optional
-# LOCAL list per host. The global list is kept as a state file: one line per
-# domain with its latest change —  domain <TAB> add|del <TAB> time(ns) <TAB> host-id.
-# Merging two states keeps, per domain, the newest change (ties: higher host id),
-# so every host ends up with the same list whatever order updates arrive in, and
-# deletions stick. The node manager pulls the other hosts' states every
-# SYNC_INTERVAL seconds ('proxy sync' does it now). Squid reads the effective list:
-# global adds + local entries, minus entries covered by a broader .domain.
-# 'proxy domains', 'state' and 'sync' are khaos's (internal/proxy); what's here is what
-# 'proxy start' and the login container still need. Go writes the effective list too:
-# keep it byte-identical (sorted bytewise, LC_ALL=C).
-
-proxy_running() {
-  [[ $(docker inspect -f '{{.State.Running}}' "$PROXY_CONTAINER" 2>/dev/null) == true ]]
-}
-
-covers() {   # covers ENTRY DOMAIN -> does allow-list ENTRY match DOMAIN?
-  local e=$1 d=$2
-  [[ $e == "$d" ]] && return 0
-  [[ $e == .* ]] || return 1
-  [[ ${d#.} == "${e#.}" || $d == *"$e" ]]
-}
-
-state_merge() {   # merge state files/stdin -> newest change per domain, sorted
-  awk -F'\t' '
-    NF == 4 && $2 ~ /^(add|del)$/ && $3 ~ /^[0-9]{20}$/ && $4 ~ /^[0-9]+$/ {
-      k = $1; t = $3 ""
-      if (!(k in ts) || t > ts[k] || (t == ts[k] && $4 + 0 > org[k] + 0)) { ts[k] = t; op[k] = $2; org[k] = $4 }
-    }
-    END { for (k in ts) printf "%s\t%s\t%s\t%s\n", k, op[k], ts[k], org[k] }' "$@" | LC_ALL=C sort
-}
-
-global_domains() { state_merge "$STATE_FILE" | awk -F'\t' '$2 == "add" {print $1}'; }
-local_domains()  { grep -v '^[[:space:]]*$' "$LOCAL_FILE" || true; }
-
-minimal_cover() {   # stdin domains -> drop exact duplicates and entries covered by a broader one
-  local all=() d e keep
-  mapfile -t all < <(LC_ALL=C sort -u)
-  for d in "${all[@]}"; do
-    keep=1
-    for e in "${all[@]}"; do
-      [[ $e != "$d" ]] && covers "$e" "$d" && { keep=0; break; }
-    done
-    if [[ $keep == 1 ]]; then echo "$d"; fi
-  done
-}
-
-proxy_files() {   # create the list files
-  mkdir -p "$PROXY_DIR"; chmod 755 "$STATE_DIR" "$PROXY_DIR"
-  touch "$PROXY_LIST" "$LOCAL_FILE" "$STATE_FILE"; chmod 644 "$PROXY_LIST" "$LOCAL_FILE" "$STATE_FILE"
-}
-
-peer_host_ids() {   # HOST_IDs of the WireGuard peers (khaos.conf + peers file)
-  local s
-  for s in "${WG_PEERS[@]}"; do echo "${s%%|*}"; done
-  if [[ -f $STATE_DIR/peers ]]; then { grep -v '^#' "$STATE_DIR/peers" || true; } | cut -d'|' -f1; fi
-}
-
-proxy_start() {
-  local ip=$PROXY_IP mode=$PROXY_MODE image=$PROXY_IMAGE update_nodes=0
-  while (( $# )); do
-    case $1 in
-      --ip)    ip=${2:?}; shift 2 ;;
-      --mode)  mode=${2:?}; shift 2 ;;
-      --image) image=${2:?}; shift 2 ;;
-      --update-nodes) update_nodes=1; shift ;;
-      *)       die "unknown option '$1'" ;;
-    esac
-  done
-  [[ $mode == allowlist || $mode == open ]] || die "--mode must be allowlist or open"
-  [[ $ip == "${EDGE_SUBNET%.*}".* ]] || die "--ip must be in the edge subnet $EDGE_SUBNET"
-  docker network inspect "$EDGE_NET" >/dev/null 2>&1 || die "network '$EDGE_NET' missing — run 'khaos-setup.sh up' first"
-  docker image inspect "$image" >/dev/null 2>&1 || die "image '$image' not found — build it: docker build -t $image images/edge-proxy/"
-
-  if docker container inspect "$PROXY_CONTAINER" >/dev/null 2>&1; then
-    [[ $(label "$PROXY_CONTAINER" khaos.node) == proxy ]] || die "a container named $PROXY_CONTAINER exists and isn't the proxy"
-    docker rm -f "$PROXY_CONTAINER" >/dev/null
-  fi
-  proxy_files
-  { global_domains; local_domains; } | minimal_cover >"$PROXY_LIST"
-
-  log "starting proxy at $ip:3128 (mode: $mode)"
-  docker run -d --name "$PROXY_CONTAINER" --hostname "$PROXY_CONTAINER" --restart unless-stopped \
-    --network "$EDGE_NET" --ip "$ip" \
-    --label khaos.node=proxy \
-    -e "PROXY_MODE=$mode" -e "PROXY_CLIENTS=$KHAOS_PREFIX.0.0/16 $CTRL_PREFIX.0.0/16" \
-    -v "$PROXY_DIR:/etc/squid/allow:ro" \
-    "$image" >/dev/null
-
-  local r found=0
-  for r in "${KHAOS_TO_EDGE[@]}"; do [[ $r == "tcp:$ip:3128" ]] && found=1; done
-  if [[ $found == 0 ]]; then
-    warn "khaos can't reach the proxy yet: add \"tcp:$ip:3128\" to KHAOS_TO_EDGE in $(conf_shown), then 'khaos-setup.sh apply'"
-  fi
-  [[ $mode == open ]] || [[ -s $PROXY_LIST ]] \
-    || warn "allow-list is empty, so nothing gets through yet: khaos-nodes.sh proxy domains add <domain>"
-  log "nodes use it with: --proxy http://$ip:3128 (or NODE_PROXY in $(conf_shown))"
-  if [[ $update_nodes == 1 ]]; then proxy_update_nodes "http://$ip:3128"; fi
-}
-
-# Existing khaos nodes: a container's environment can't change, so the proxy settings go
-# into /etc/profile.d (read by SSH logins; kept across restarts, separate from the
-# entrypoint's container-env.sh). The node's own app gets them when it's recreated.
-proxy_update_nodes() {   # proxy_update_nodes URL
-  local url=$1 np c name cur f n=0 v
-  np=$(node_no_proxy)
-  f=$(mktemp); chmod 644 "$f"
-  {
-    echo "# the edge proxy — set by 'khaos-nodes.sh proxy start --update-nodes'"
-    for v in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; do printf 'export %s=%q\n' "$v" "$url"; done
-    for v in NO_PROXY no_proxy; do printf 'export %s=%q\n' "$v" "$np"; done
-  } >"$f"
-  for c in $(docker ps -aq --filter label=khaos.node=khaos); do
-    name=$(docker inspect -f '{{.Name}}' "$c"); name=${name#/}
-    cur=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | sed -n 's/^HTTPS_PROXY=//p' | head -1)
-    if [[ $cur == "$url" ]]; then continue; fi
-    if [[ -n $cur ]]; then warn "$name keeps its own proxy ($cur)"; continue; fi
-    if docker cp "$f" "$c:/etc/profile.d/khaos-proxy.sh" >/dev/null 2>&1; then
-      log "$name: proxy settings for new SSH sessions"; n=$((n + 1))
-    else
-      warn "$name: couldn't write /etc/profile.d/khaos-proxy.sh (image without /etc/profile.d?)"
-    fi
-  done
-  rm -f "$f"
-  if (( n )); then
-    log "updated $n node(s). Running processes keep their environment: a node's app gets the proxy when recreated ('node add NAME --replace ...')"
-  else
-    log "no khaos nodes needed the proxy settings"
-  fi
-  [[ -n $NODE_PROXY ]] || warn "NODE_PROXY is empty in $(conf_shown): new nodes won't get the proxy unless you give --proxy"
-}
-
-cmd_proxy() {
-  local sub=${1:-}; (( $# )) && shift
-  case $sub in
-    start)   proxy_start "$@" ;;
-    stop)
-      if docker container inspect "$PROXY_CONTAINER" >/dev/null 2>&1; then
-        [[ $(label "$PROXY_CONTAINER" khaos.node) == proxy ]] || die "$PROXY_CONTAINER isn't the proxy"
-        docker rm -f "$PROXY_CONTAINER" >/dev/null; log "proxy stopped — khaos has no way out now"
-      else
-        warn "proxy isn't running"
-      fi ;;
-    domains|sync|state) die "proxy $sub: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
-    logs)    docker logs --tail "${1:-50}" "$PROXY_CONTAINER" ;;
-    *) die "usage: proxy start [--mode allowlist|open] [--ip IP] | stop | domains list|add|remove ... | sync | logs [N]" ;;
-  esac
-}
+# docs: the README's proxy section. The proxy and its domains are khaos's (internal/proxy,
+# in the node manager); here only, on the host, the khaos.conf lines 'proxy start' needs
+# (proxy_conf).
 
 # ------------------------------------------------------------------- remote --
 # Send a command to the node manager of one or more hosts. Arguments travel
@@ -2055,8 +1844,6 @@ case "$cmd" in
   add|remove|keys|list|status) die "node $cmd: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
   manager) need_root; need_docker; cmd_manager "$@" ;;
   controller) need_root; need_docker; cmd_controller "$@" ;;
-  proxy)   need_root; need_docker; cmd_proxy "$@" ;;
-  cred)    need_root; need_docker; cmd_cred "$@" ;;
-  trust-group) need_root; need_docker; cmd_trust "$@" ;;
+  proxy|cred|trust-group|volume) die "$cmd ${1:-}: not in khaos-nodes.sh (the node manager's khaos runs it)" ;;
   *)      usage ;;
 esac

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"slices"
 	"strings"
 
@@ -39,6 +40,17 @@ type Engine struct {
 	OnOutput func(docker.Spec) (stdout string, exit int, err error)
 	Outputs  []docker.Spec     // the Outputs, in order
 	Logged   map[string]string // what Logs gives, by container
+	Created  []docker.Spec     // the Creates, in order
+	Networks []string          // the networks there are
+	// OnCopy answers a CopyFile before it's recorded. Nil: it's copied.
+	OnCopy func(Copy) error
+	Copies []Copy
+}
+
+// Copy is a CopyFile the fake was asked for.
+type Copy struct {
+	Container, Path, Data string
+	Mode                  fs.FileMode
 }
 
 var _ docker.Engine = (*Engine)(nil)
@@ -146,6 +158,19 @@ func (f *Engine) Run(_ context.Context, s docker.Spec) error {
 			return err
 		}
 	}
+	return f.add(s, "running")
+}
+
+// Create records the spec and adds a created container to All, as Run does.
+func (f *Engine) Create(_ context.Context, s docker.Spec) error {
+	if f.Err != nil {
+		return f.Err
+	}
+	f.Created = append(f.Created, s)
+	return f.add(s, "created")
+}
+
+func (f *Engine) add(s docker.Spec, state string) error {
 	if slices.ContainsFunc(f.All, func(c docker.Container) bool { return c.Name == s.Name }) {
 		return fmt.Errorf("container %s: already there", s.Name)
 	}
@@ -154,9 +179,35 @@ func (f *Engine) Run(_ context.Context, s docker.Spec) error {
 		img = i.ID
 	}
 	f.All = append(f.All, docker.Container{
-		ID: "id-" + s.Name, Name: s.Name, Image: img, ImageRef: s.Image, State: "running",
+		ID: "id-" + s.Name, Name: s.Name, Image: img, ImageRef: s.Image, State: state,
 		Labels: s.Labels, Env: s.Env, IPs: map[string]string{s.Network: s.IP},
 	})
+	return nil
+}
+
+// CopyFile records the copy into a container of All, unless OnCopy fails.
+func (f *Engine) CopyFile(ctx context.Context, name, file string, data []byte, mode fs.FileMode) error {
+	if _, err := f.Container(ctx, name); err != nil {
+		return err
+	}
+	c := Copy{Container: name, Path: file, Data: string(data), Mode: mode}
+	if f.OnCopy != nil {
+		if err := f.OnCopy(c); err != nil {
+			return err
+		}
+	}
+	f.Copies = append(f.Copies, c)
+	return nil
+}
+
+// Network is nil for one of Networks.
+func (f *Engine) Network(_ context.Context, name string) error {
+	if f.Err != nil {
+		return f.Err
+	}
+	if !slices.Contains(f.Networks, name) {
+		return fmt.Errorf("network %s: %w", name, docker.ErrNotFound)
+	}
 	return nil
 }
 
