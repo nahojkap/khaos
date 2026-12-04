@@ -473,18 +473,24 @@ func (a *App) toHosts(ctx context.Context, g Globals, w *where, args, secrets []
 		a.UI.Warnf("running under sudo without your SSH agent — if the node manager says 'Permission denied',")
 		a.UI.Warnf("run: sudo --preserve-env=SSH_AUTH_SOCK khaos …   (or give your key with -i)")
 	}
+	p, err := a.pins()
+	if err != nil {
+		return err
+	}
 	var failed []string
 	for _, id := range w.hosts {
 		if len(w.hosts) > 1 {
 			_, _ = fmt.Fprintf(out, "\n### host %s\n", id)
 		}
 		addr := w.addr(g, id)
-		err := a.SSH(ctx, ssh.Call{
-			Target:   ssh.Target{Host: id.String(), Addr: "nodemgr@" + addr, Sudo: sudo},
-			Identity: g.Identity, Jump: a.jump(g, false, w.onHost),
-			Options: []string{"StrictHostKeyChecking=accept-new"},
-			Args:    args, Secrets: secrets, Stdout: out, Stderr: errWriter{a.UI},
-		})
+		err := notPinned(id, addr)
+		if p.known(id) { // only to the key recorded for it
+			err = a.SSH(ctx, ssh.Call{
+				Target:   ssh.Target{Host: id.String(), Addr: "nodemgr@" + addr, Sudo: sudo},
+				Identity: g.Identity, Jump: a.jump(g, false, w.onHost), Options: p.options(id),
+				Args: args, Secrets: secrets, Stdout: out, Stderr: errWriter{a.UI},
+			})
+		}
 		if err == nil {
 			continue
 		}

@@ -32,6 +32,9 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - All node and proxy changes go through the node manager, the host's own too (via
   `docker exec` into `khaos gate`, caller `KHAOS_CALLER=host:<user>`); only
   `manager start/stop/logs/status` act directly. An SSH caller can never pass as the host.
+- A client reaches a node manager over SSH only with the host key recorded for it
+  (`khaos host add|import`, `~/.config/khaos/known_hosts`, `HostKeyAlias=khaos-h<ID>`,
+  strict checking): never trusted on first use.
 - Arguments to the node manager are never parsed by a shell (no eval, no
   SSH_ORIGINAL_COMMAND).
 - Bind-mount paths for node data must be identical on host and in the manager
@@ -77,7 +80,8 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   runs in the gate's process. From a command line, the client (`internal/cli/client.go`)
   sends it there: this host's node manager with `docker exec` into its gate, refused
   if its `khaos version` isn't this `bin/khaos`'s (`make images` builds both; `make
-  hostbin`: only `bin/khaos`), other hosts' over ssh (`internal/ssh`). The client reads
+  hostbin`: only `bin/khaos`), other hosts' over ssh (`internal/ssh`), only with their
+  recorded host keys (`internal/cli/hosts.go`). The client reads
   what the node manager can't (key and value files, `--github`, the terminal), and on
   the host does what it can't: `proxy start`'s khaos.conf lines and `khaos-setup.sh
   apply`, `controller start` from `CONTROLLER_*` (and the firewall), `cred login|share`,

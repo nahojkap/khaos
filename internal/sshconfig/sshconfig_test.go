@@ -165,6 +165,17 @@ func TestPin(t *testing.T) {
 	if got := text(t, f.KnownHosts); got != "x ssh-ed25519 AAAAx\n10.21.1.3 ssh-ed25519 AAAActl\n" {
 		t.Errorf("%q", got)
 	}
+	// what's there: plain names only, each of a line's
+	f = files(t, "", "# c\na,b ssh-ed25519 AAAAab\n"+hashed("h")+" ssh-ed25519 AAAAh\n@revoked * ssh-ed25519 AAAAr\nc ssh-rsa AAAAc\n")
+	if got := f.Entries(); len(got) != 3 || got[0] != [2]string{"a", "ssh-ed25519 AAAAab"} || got[1][0] != "b" || got[2] != [2]string{"c", "ssh-rsa AAAAc"} {
+		t.Errorf("%q", got)
+	}
+	if k, ok := f.Lookup("b"); !ok || k != "ssh-ed25519 AAAAab" {
+		t.Errorf("%q %v", k, ok)
+	}
+	if _, ok := f.Lookup("h"); ok {
+		t.Error("a hashed name looked up")
+	}
 }
 
 func TestOwn(t *testing.T) {

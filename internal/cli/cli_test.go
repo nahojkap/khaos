@@ -181,7 +181,7 @@ func TestHelp(t *testing.T) {
 }
 
 // ownSummary are the options that mean something else in some commands.
-var ownSummary = map[string]bool{"--tag": true, "--ip": true, "--image": true, "--mode": true, "--replace": true, "--purge": true}
+var ownSummary = map[string]bool{"--machine": true, "--tag": true, "--ip": true, "--image": true, "--mode": true, "--replace": true, "--purge": true}
 
 // The rules every entry of the table keeps.
 func TestTable(t *testing.T) {

@@ -61,6 +61,11 @@ func (m *Manager) Status(ctx context.Context) error {
 	} else {
 		r.Line(report.Warn, "keys", "no admin keys: only this host can use it — manager start --key-file <admin key.pub>")
 	}
+	if k, err := m.HostKey(); err == nil {
+		r.Line(report.OK, "hostkey", "%s — on a client: khaos host add %s (compare it)", k.Fingerprint(), m.Host)
+	} else {
+		r.Line(report.Warn, "hostkey", "none yet: it's made when the node manager first starts")
+	}
 	r.sync(up)
 	last := "none"
 	if l, err := tail(filepath.Join(m.StateDir, LogName), 1); err == nil && len(l) == 1 {
@@ -168,4 +173,28 @@ func lines(path string) int {
 		}
 	}
 	return n
+}
+
+// HostKey is the node manager's ed25519 host key.
+func (m *Manager) HostKey() (model.SSHKey, error) {
+	b, err := store.Read(m.dir("hostkeys", "ssh_host_ed25519_key.pub"))
+	if err != nil {
+		return model.SSHKey{}, err
+	}
+	f := strings.Fields(string(b))
+	if len(f) < 2 {
+		return model.SSHKey{}, errors.New("its host key file is empty")
+	}
+	return model.ParseSSHKey(f[0] + " " + f[1])
+}
+
+// Machine is what a client records of this host's node manager ('khaos host import'):
+// key=value lines.
+func (m *Manager) Machine() error {
+	k, err := m.HostKey()
+	if err != nil {
+		return &errs.Error{What: "the node manager has no host key yet", Fix: []string{"khaos manager start"}, Cause: err}
+	}
+	m.UI.Printf("host=%s\naddress=%s\nhostkey=%s\nfingerprint=%s\n", m.Host, m.IP(), k, k.Fingerprint())
+	return nil
 }

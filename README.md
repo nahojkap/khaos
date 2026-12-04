@@ -566,7 +566,9 @@ sudo ./khaos-nodes.sh node add web --replace -- my-app:v2    # keeps host key, k
 sudo ./khaos-nodes.sh node info web                          # known_hosts line, ssh config
 sudo ./khaos-nodes.sh node remove web --purge                # deletes keys, home and /workspace too
 
-# from a host's controller (ssh ctl.h1) — through a host's node manager
+# from a host's controller (ssh ctl.h1) — through a host's node manager, once its
+# host key is recorded (below)
+khaos-nodes host add 2                   # shows its fingerprint, records it once you say so
 khaos-nodes node list                    # its own host (default)
 khaos-nodes -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
 khaos-nodes -H 1,2,3 node list
@@ -588,6 +590,22 @@ managers yes, khaos no (only each host's `ctl` gets `CTRL_TO_KHAOS`). `sudo` dro
 ```bash
 sudo --preserve-env=SSH_AUTH_SOCK ./khaos-nodes.sh -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
 ```
+
+Over SSH, khaos only talks to a node manager whose host key it has recorded, never to
+the one it's shown first (there's no "accept on first use"). Record each host's once,
+where you run khaos:
+
+```bash
+khaos host add 2                         # fetched over the route -H 2 takes; compare
+                                         # the fingerprint with 'manager status' on host 2
+khaos host add 2 --fingerprint SHA256:…  # or give it: recorded only if it matches
+ssh host2 sudo khaos manager status --machine | khaos host import -   # or import it
+khaos host list                          # what's recorded, and the fingerprints
+```
+
+They're kept in `~/.config/khaos/known_hosts` (under `sudo`, the invoking user's), one
+line per host. A host that was set up again has a new key: until `khaos host add 2
+--replace` (which shows the old and the new fingerprint), khaos refuses to reach it.
 
 Node data is kept on the host in `/etc/khaos/nodes/<name>/`. The node's authorized
 keys are mounted read-only, so you can change them while the node runs. Its SSH host

@@ -37,8 +37,10 @@ type App struct {
 	// Chown sets a file's owner without following a symlink: os.Lchown.
 	Chown func(path string, uid, gid int) error
 	Now   func() time.Time
-	// SSH sends a command to a node manager: ssh.Runner.Run.
-	SSH func(ctx context.Context, c ssh.Call) error
+	// SSH sends a command to a node manager: ssh.Runner.Run; HostKey is a node manager's
+	// key as ssh sees it, not trusted yet: ssh.Runner.HostKey.
+	SSH     func(ctx context.Context, c ssh.Call) error
+	HostKey func(ctx context.Context, t ssh.Target, jump, alias string) (string, error)
 	// ConfPath is the host's khaos.conf in the node manager (gate.ConfPath), for
 	// 'khaos sync'; LogLink is where it links the audit log ("": nowhere).
 	ConfPath, LogLink string
@@ -74,6 +76,7 @@ type App struct {
 	// Secret asks on the terminal, without echo (tty.Secret); HaveTerminal: stdin and
 	// stdout are one; Terminal is it for a container, and what to do after.
 	Secret       func(prompt string) (string, error)
+	Ask          func(prompt string) (string, error) // a line, echoed (tty.Line)
 	HaveTerminal func() bool
 	Terminal     func() (docker.Terminal, func(), error)
 }
@@ -89,7 +92,8 @@ func New(u ui.UI) *App {
 	a.Home, a.HostDNS, a.Euid, a.Sleep = home(), a.hostDNS, os.Geteuid, time.Sleep
 	a.LANAddr, a.Firewall, a.Addrs, a.Apply = lanAddr, firewall, hostAddrs, a.setupApply
 	a.User, a.LookupUser, a.Fetch = currentUser, user.Lookup, fetch
-	a.Secret, a.HaveTerminal, a.Terminal = tty.Secret, haveTerminal, terminal
+	a.Secret, a.HaveTerminal, a.Terminal, a.Ask = tty.Secret, haveTerminal, terminal, tty.Line
+	a.HostKey = ssh.Runner{}.HostKey
 	if st, err := os.Stdout.Stat(); err == nil && os.Getenv("NO_COLOR") == "" {
 		a.OutColor = st.Mode()&os.ModeCharDevice != 0
 	}

@@ -66,6 +66,23 @@ func Secret(prompt string) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
+// Line asks on the terminal and reads one line, echoed; the line's end isn't part of it.
+func Line(prompt string) (string, error) {
+	f, err := Open()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString(prompt); err != nil {
+		return "", err
+	}
+	line, err := bufio.NewReader(f).ReadString('\n')
+	if err != nil && line == "" {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
 // Raw puts the terminal f in raw mode, as a container's terminal wants it; restore puts
 // it back.
 func Raw(f *os.File) (restore func(), err error) {

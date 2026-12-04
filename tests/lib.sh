@@ -53,11 +53,14 @@ conf_with() {   # conf_with LINE — a copy of the dev conf in /tmp, with LINE a
   { cat "$CONF"; echo "$1"; } >"$t"
   echo "$t"
 }
-# ctl_key — the test key as ctl's admin key, so 'ckn' reaches the node manager
+# ctl_key — the test key as ctl's admin key, and the node manager's host key recorded for
+# its khaos ('host import'), so 'ckn' reaches the node manager
 ctl_key() {
   docker exec -i ctl sh -c 'mkdir -p ~admin/.ssh && cat >~admin/.ssh/id_ed25519' <"$KEY"
   docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <"$KEY.pub"
   docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
+  kn manager status --machine | docker exec -i -u admin ctl khaos host import --replace - >/dev/null 2>&1 \
+    || fail "ctl: the node manager's host key not recorded"
 }
 # manager_and_ctl — the node manager and the controller up (as the dev conf has them), ctl
 # with the test key: the start of every suite that needs them, so each runs on its own

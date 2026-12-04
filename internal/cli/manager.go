@@ -224,5 +224,8 @@ func runManagerStatus(ctx context.Context, in *Input) error {
 	if err != nil {
 		return err
 	}
+	if _, ok := in.Options["--machine"]; ok {
+		return m.Machine()
+	}
 	return m.Status(ctx)
 }

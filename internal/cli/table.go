@@ -458,9 +458,45 @@ func Table() []*Command {
 		},
 		{
 			Path: "manager status", Run: runManagerStatus,
-			Summary:  "Is it running and current; its keys, sync and log. Fails if broken.",
-			Examples: []string{"sudo khaos manager status"},
+			Summary: "Is it running and current; its keys, sync and log. Fails if broken.",
+			Options: []Option{
+				{"--machine", "", "its host key and address, for 'khaos host import'"},
+			},
+			Examples: []string{"sudo khaos manager status", "sudo khaos manager status --machine | ssh laptop khaos host import -"},
 			Topic:    "manager",
+		},
+		{Path: "host", Summary: "the node managers' host keys this client trusts"},
+		{
+			Path: "host add", Args: "ID", MinArgs: 1, MaxArgs: 1, Run: runHostAdd, Hosts: true,
+			Summary: "Fetch host ID's node manager key, show it, record it once you confirm.",
+			Options: []Option{
+				{"--via", "ADDR", "reach the node manager at ADDR"},
+				{"--fingerprint", "SHA256:…", "record it, if it has this one, without asking"},
+				{"--replace", "", "in place of the key recorded (set up again)"},
+			},
+			Examples: []string{"khaos host add 2", "khaos -J admin@bastion host add 3 --fingerprint SHA256:…"},
+			Topic:    "hosts",
+		},
+		{
+			Path: "host import", Args: "FILE|-", MinArgs: 1, MaxArgs: 1, Run: runHostImport,
+			Summary: "Record what 'khaos manager status --machine' wrote on that host.",
+			Options: []Option{
+				{"--replace", "", "in place of the key recorded (set up again)"},
+			},
+			Examples: []string{"ssh host2 sudo khaos manager status --machine | khaos host import -"},
+			Topic:    "hosts",
+		},
+		{
+			Path: "host list", Run: runHostList,
+			Summary:  "The node managers' keys recorded here: their hosts and fingerprints.",
+			Examples: []string{"khaos host list"},
+			Topic:    "hosts",
+		},
+		{
+			Path: "host remove", Args: "ID", MinArgs: 1, MaxArgs: 1, Run: runHostRemove,
+			Summary:  "Forget host ID's node manager key: khaos won't reach it until 'host add'.",
+			Examples: []string{"khaos host remove 2"},
+			Topic:    "hosts",
 		},
 		{
 			Path: "sync", Run: runSync,
