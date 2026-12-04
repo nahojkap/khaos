@@ -216,7 +216,7 @@ func TestInfo(t *testing.T) {
 		"\n# ~/.ssh/config  (--ssh-config on 'node add' writes both):\n" +
 		"Host web.h1\n  HostName web.h1.khaos.internal\n  User admin\n" +
 		"  # The host's controller (ctl) reaches it directly. From outside khaos, set KHAOS_JUMP\n" +
-		"  # (your bastion controller) where you run khaos-nodes.sh --ssh-config\n" +
+		"  # (your bastion controller) where you run khaos --ssh-config\n" +
 		"  # (under sudo: --preserve-env=KHAOS_JUMP), or add a ProxyJump line yourself.\n"
 	if got := f.out(); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
