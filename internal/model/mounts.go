@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -157,6 +158,39 @@ func modeOf(ro bool) string {
 		return "ro"
 	}
 	return "rw"
+}
+
+// mountDeny are never mounted, nor anything under them or above them.
+var mountDeny = []string{
+	"/", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/dev",
+	"/proc", "/sys", "/run", "/var/run", "/var/lib/docker", "/root",
+}
+
+// MountDeny are the host paths never mounted, nor anything under or above them: the
+// system's, $STATE_DIR (as given, and its real path) and the folder of khaos.conf (its
+// path on the host; "" if it isn't known).
+func MountDeny(stateDir, conf string) []string {
+	out := append(slices.Clone(mountDeny), stateDir)
+	if real, err := filepath.EvalSymlinks(stateDir); err == nil {
+		out = append(out, real)
+	}
+	if conf != "" {
+		out = append(out, filepath.Dir(conf))
+	}
+	return out
+}
+
+// DenyHit is the path of deny that path is, is under, or contains ("/" only itself).
+func DenyHit(path string, deny []string) (string, bool) {
+	for _, e := range deny {
+		if e != "/" {
+			e = strings.TrimSuffix(e, "/")
+		}
+		if Nests(path, e) {
+			return e, true
+		}
+	}
+	return "", false
 }
 
 // Nests says whether a and b are the same path, or one is inside the other (by

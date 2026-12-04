@@ -1,6 +1,8 @@
 package model_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +110,39 @@ func TestNests(t *testing.T) {
 		if model.Nests(c.a, c.b) != c.want {
 			t.Errorf("%s %s", c.a, c.b)
 		}
+	}
+}
+
+func TestMountDeny(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "state")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	deny := model.MountDeny(link, "/opt/khaos/khaos.conf")
+	for _, want := range []string{"/", "/etc", "/var/lib/docker", "/root", link, dir, "/opt/khaos"} {
+		if !slices.Contains(deny, want) {
+			t.Errorf("%q not in %q", want, deny)
+		}
+	}
+	if d := model.MountDeny("/nowhere/state", ""); d[len(d)-1] != "/nowhere/state" {
+		t.Errorf("no real path, no conf: %q", d)
+	}
+	for _, c := range []struct{ path, hit string }{
+		{"/", "/"},
+		{"/etc/x", "/etc"},
+		{"/var/lib", "/var/lib/docker"}, // above it
+		{"/opt/khaos", "/opt/khaos"},    // khaos.conf's folder
+		{link + "/nodes", link},
+		{"/srv/share", ""},
+		{"/rooted", ""},
+	} {
+		if e, hit := model.DenyHit(c.path, deny); e != c.hit || hit != (c.hit != "") {
+			t.Errorf("%s: %q %v, want %q", c.path, e, hit, c.hit)
+		}
+	}
+	if e, hit := model.DenyHit("/srv/a/b", []string{"/srv/a/"}); !hit || e != "/srv/a" {
+		t.Errorf("a trailing slash: %q %v", e, hit)
 	}
 }
 
