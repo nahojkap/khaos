@@ -36,6 +36,10 @@ func TestVersion(t *testing.T) {
 	if r := run(t, nil, "version"); r.exit != 0 || r.out != "khaos "+version.Version+"\n" {
 		t.Errorf("%+v", r)
 	}
+	if r := run(t, nil, "version", "--images"); r.exit != 0 ||
+		r.out != "controller=khaos-controller:latest\nnodemgr=khaos-nodemgr:latest\nproxy=khaos-proxy:latest\nwg=khaos-wg:latest\nnode=khaos-node:latest\n" {
+		t.Errorf("--images: %+v", r)
+	}
 }
 
 // a group on its own: its help on stdout, a usage error (and nothing else, before any
@@ -167,7 +171,7 @@ func TestHelp(t *testing.T) {
 		}
 	}
 	byHelp, byOption := run(t, nil, "help", "version"), run(t, nil, "version", "--help")
-	if byHelp.exit != 0 || byHelp.out != byOption.out || !strings.HasPrefix(byHelp.out, "Usage: khaos version\n\nThe version") {
+	if byHelp.exit != 0 || byHelp.out != byOption.out || !strings.HasPrefix(byHelp.out, "Usage: khaos version [--images]\n\nThe version") {
 		t.Errorf("%+v", byHelp)
 	}
 	layout := commandHelp(&Command{

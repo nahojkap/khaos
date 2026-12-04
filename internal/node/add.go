@@ -256,7 +256,7 @@ func (n *Nodes) CheckImage(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		ref = n.NodeImage
 	}
-	img, err := n.Docker.Image(ctx, ref)
+	img, err := docker.Ensure(ctx, n.Docker, ref, n.UI.Logf)
 	if errors.Is(err, docker.ErrNotFound) {
 		return "", &errs.Error{What: "image '" + ref + "' not found", Fix: []string{"build it: docker build -t " + ref + " images/khaos-node/"}}
 	} else if err != nil {

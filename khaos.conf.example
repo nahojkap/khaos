@@ -61,9 +61,11 @@ WG_PEERS=(
 # WG_MTU=1220     # the tunnel and the khaos network: Tailscale's 1280 less WireGuard's 60
 
 # --- used by khaos
-NODE_IMAGE=khaos-node:latest
-CONTROLLER_IMAGE=khaos-controller:latest # the controller ('khaos controller start')
-NODE_MGR_IMAGE=khaos-nodemgr:latest       # node manager ('khaos manager start')
+# The images: by default khaos's own (a release's: its images, by digest, pulled when
+# needed; a development build's: what 'make images' builds) and the newest khaos-node.
+# 'khaos version --images' shows them. Set these only to run others (development).
+# NODE_IMAGE=ghcr.io/nahojkap/khaos-node:2026.12.04   # a node image (FROM khaos-node)
+# CONTROLLER_IMAGE=  NODE_MGR_IMAGE=  PROXY_IMAGE=     # the controller, node manager, proxy
 TS_AUTHKEY=""                       # Tailscale auth key for the controller's first login (keep this file root-only)
 NODE_PROXY=""                       # proxy for new nodes — 'proxy start' sets it
 PROXY_MODE=allowlist                # edge proxy: allowlist (only listed domains) or open

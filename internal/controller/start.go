@@ -23,6 +23,9 @@ const Name = "ctl"
 // Controller is the host's controller, with what it needs of the host.
 type Controller struct {
 	Network
+	// Release is the image a release build of khaos runs, when khaos.conf names another
+	// (CONTROLLER_IMAGE: development); "" otherwise. Status says so.
+	Release      string
 	StateDir     string
 	Host         model.HostID
 	CtrlNet      string // CTRL_NET
@@ -79,7 +82,7 @@ func (c *Controller) Start(ctx context.Context, s Settings, sp StartSpec) error 
 	} else if err != nil {
 		return docker.Explain("can't look at network "+c.CtrlNet, err)
 	}
-	img, err := c.Docker.Image(ctx, s.Image)
+	img, err := docker.Ensure(ctx, c.Docker, s.Image, c.UI.Logf)
 	if errors.Is(err, docker.ErrNotFound) {
 		return &errs.Error{What: "image '" + s.Image + "' not found", Fix: []string{"build it: make images (or docker build -f images/controller-node/Dockerfile -t " + s.Image + " .)"}}
 	} else if err != nil {

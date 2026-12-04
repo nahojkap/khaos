@@ -405,12 +405,14 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	  rc=$$?; docker rm -f khaos-fdtest >/dev/null; exit $$rc
 	docker exec -u admin ctl khaos proxy domains add .example.com
 	docker exec web curl -sS -o /dev/null -w '%{http_code} via proxy\n' --max-time 10 https://example.com
-	@echo "--- refused: a domain that isn't listed"
-	-docker exec web curl -sS -o /dev/null --max-time 10 https://example.org
+	@echo "--- refused: a domain that isn't listed (the proxy says 403)"
+	out=$$(docker exec web curl -sS -o /dev/null --max-time 10 https://example.org 2>&1); rc=$$?; echo "$$out"; \
+	  [ $$rc = 56 ] && echo "$$out" | grep -q 'CONNECT tunnel failed, response 403'
 	docker exec -u admin ctl khaos proxy domains remove .example.com
 	@echo "--- khaos-setup.sh test with the controller up: its section passes, checks run from ctl's address"
 	$(SUDO) ./khaos-setup.sh test
 	@echo "--- ...and fails (non-zero) with a second controller and ctl stopped, naming them"
+	@echo "    (the FAIL lines below are expected: they're what this step checks for)"
 	docker run -d --name khaos-fake --label khaos.node=controller --network khaos-controller alpine:3 sleep 300 >/dev/null
 	docker stop ctl >/dev/null
 	out=$$($(SUDO) ./khaos-setup.sh test 2>&1); rc=$$?; docker container rm -f khaos-fake >/dev/null; docker start ctl >/dev/null; \

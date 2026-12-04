@@ -31,6 +31,9 @@ const Binary = "/usr/local/bin/khaos"
 
 // Manager is the host's node manager, with what it needs of the host.
 type Manager struct {
+	// Release is the image a release build of khaos runs, when khaos.conf names another
+	// (NODE_MGR_IMAGE: development); "" otherwise. Status says so.
+	Release    string
 	StateDir   string
 	Host       model.HostID
 	CtrlNet    string // CTRL_NET: the controller network
@@ -87,7 +90,7 @@ func (m *Manager) Start(ctx context.Context, s StartSpec) error {
 	} else if err != nil {
 		return docker.Explain("can't look at network "+m.CtrlNet, err)
 	}
-	img, err := m.Docker.Image(ctx, image)
+	img, err := docker.Ensure(ctx, m.Docker, image, m.UI.Logf)
 	if errors.Is(err, docker.ErrNotFound) {
 		return &errs.Error{What: "image '" + image + "' not found", Fix: []string{"build it: make images (or docker build -f images/nodemgr/Dockerfile -t " + image + " .)"}}
 	} else if err != nil {

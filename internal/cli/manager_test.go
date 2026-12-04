@@ -227,3 +227,27 @@ func TestManagerStatusMachine(t *testing.T) {
 		t.Errorf("%d %q %s", code, h.out.String(), h.err.String())
 	}
 }
+
+// a release build runs its registry's image, by digest (here by tag: none is built in),
+// pulled if it isn't here; khaos.conf's NODE_MGR_IMAGE still wins
+func TestManagerStartReleased(t *testing.T) {
+	defer func(r string) { version.Registry = r }(version.Registry)
+	version.Registry = "ghcr.io/o"
+	ref := "ghcr.io/o/khaos-nodemgr:" + version.Version
+	h := newOnHost(t, "")
+	h.engine.Pullable = map[string]docker.Image{ref: {ID: "sha256:rel", Labels: map[string]string{model.LabelImageVersion: version.Version}}}
+	if code := h.run("manager", "start", "--key", "ssh-ed25519 AAAA a"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if !slices.Equal(h.engine.Pulled, []string{ref}) || h.engine.Ran[0].Image != ref || !strings.Contains(h.err.String(), "==> pulling "+ref+"\n") {
+		t.Errorf("pulled %q, ran %s: %s", h.engine.Pulled, h.engine.Ran[0].Image, h.err.String())
+	}
+	h = newOnHost(t, "NODE_MGR_IMAGE=khaos-nodemgr:latest\n")
+	if code := h.run("manager", "start", "--key", "ssh-ed25519 AAAA a"); code != 0 || h.engine.Pulled != nil || h.engine.Ran[0].Image != "khaos-nodemgr:latest" {
+		t.Errorf("the override: %d %q %s", code, h.engine.Pulled, h.err.String())
+	}
+	h.run("manager", "status")
+	if !strings.Contains(h.out.String(), "  !! image      NODE_MGR_IMAGE in khaos.conf: khaos-nodemgr:latest, not this release's "+ref+" (development only)\n") {
+		t.Errorf("status: %s", h.out.String())
+	}
+}

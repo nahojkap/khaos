@@ -300,3 +300,14 @@ func TestStatusAsksNothingElse(t *testing.T) {
 		t.Errorf("exec in ctl: %+v", f.engine.Calls)
 	}
 }
+
+// a release build whose khaos.conf names another controller image: said, not broken
+func TestStatusOverride(t *testing.T) {
+	f := running(t)
+	f.c.Release = "ghcr.io/o/khaos-controller@sha256:abc"
+	out, err := status(t, f, plain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, out, `^  !! image      CONTROLLER_IMAGE in khaos.conf: khaos-controller:latest, not this release's ghcr.io/o/khaos-controller@sha256:abc \(development only\)$`)
+}

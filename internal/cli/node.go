@@ -13,6 +13,7 @@ import (
 	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/node"
+	"github.com/nahojkap/khaos/internal/version"
 	"github.com/nahojkap/khaos/internal/volume"
 )
 
@@ -90,9 +91,9 @@ func addSettings(in *Input, n *node.Nodes) error {
 		to       *string
 		name, df string
 	}{
-		{&n.NodeImage, "NODE_IMAGE", "khaos-node:latest"},
-		{new(string), "CONTROLLER_IMAGE", "khaos-controller:latest"},
-		{new(string), "NODE_MGR_IMAGE", "khaos-nodemgr:latest"},
+		{&n.NodeImage, "NODE_IMAGE", version.NodeImage()},
+		{new(string), "CONTROLLER_IMAGE", version.Image("controller")},
+		{new(string), "NODE_MGR_IMAGE", version.Image("nodemgr")},
 	}
 	for _, v := range images {
 		if *v.to, err = confValue(cf, v.name, v.df, model.ImageRE); err != nil {

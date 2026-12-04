@@ -94,6 +94,9 @@ func (c *Controller) settings(ctx context.Context, r *report.Report, ctl docker.
 		r.Line(report.Bad, "settings", "khaos.conf: %s", err)
 		return
 	}
+	if c.Release != "" {
+		r.Line(report.Warn, "image", "CONTROLLER_IMAGE in khaos.conf: %s, not this release's %s (development only)", s.Image, c.Release)
+	}
 	img, err := c.Docker.Image(ctx, s.Image)
 	if err != nil {
 		r.Line(report.Warn, "settings", "%s isn't on this host — 'controller start' needs it", s.Image)

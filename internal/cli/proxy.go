@@ -19,6 +19,7 @@ import (
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/proxy"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 var containerRE = regexp.MustCompile(`\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\z`)
@@ -129,7 +130,7 @@ func starter(in *Input) (*proxy.Proxy, error) {
 		{&st.EdgeNet, "EDGE_NET", "khaos-edge", netRE},
 		{&st.IP, "PROXY_IP", "", ipv4RE},
 		{&st.Mode, "PROXY_MODE", "allowlist", modeRE},
-		{&st.Image, "PROXY_IMAGE", "khaos-proxy:latest", model.ImageRE},
+		{&st.Image, "PROXY_IMAGE", version.Image("proxy"), model.ImageRE},
 		{&st.KhaosPrefix, "KHAOS_PREFIX", "10.20", prefixRE},
 		{&st.Domain, "DNS_DOMAIN", "khaos.internal", domainRE},
 		{&st.NodeProxy, "NODE_PROXY", "", model.ProxyRE},

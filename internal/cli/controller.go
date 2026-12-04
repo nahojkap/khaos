@@ -15,6 +15,7 @@ import (
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/node"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 var subnetRE4 = regexp.MustCompile(`\A[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}\z`)
@@ -125,7 +126,7 @@ func runControllerStart(ctx context.Context, in *Input) error {
 		}
 		return def
 	}
-	img, err := confValue(cf, "CONTROLLER_IMAGE", "khaos-controller:latest", model.ImageRE)
+	img, err := confValue(cf, "CONTROLLER_IMAGE", version.Image("controller"), model.ImageRE)
 	if err != nil {
 		return err
 	}
@@ -192,6 +193,9 @@ func runControllerStatus(ctx context.Context, in *Input) error {
 		return err
 	}
 	s := ctlSettings(cf)
+	if version.Released() && s.Image != version.Image("controller") {
+		c.Release = version.Image("controller")
+	}
 	if s.TSPort != "" {
 		s.TSAddr = scalar(cf, "CONTROLLER_TS_ADDR", "")
 		if s.TSAddr == "" {

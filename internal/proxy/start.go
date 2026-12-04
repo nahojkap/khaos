@@ -65,7 +65,7 @@ func (p *Proxy) Start(ctx context.Context, s StartSpec) error {
 	} else if err != nil {
 		return docker.Explain("can't look at network "+st.EdgeNet, err)
 	}
-	if _, err := p.Docker.Image(ctx, image); errors.Is(err, docker.ErrNotFound) {
+	if _, err := docker.Ensure(ctx, p.Docker, image, p.UI.Logf); errors.Is(err, docker.ErrNotFound) {
 		return &errs.Error{What: "image '" + image + "' not found", Fix: []string{"build it: docker build -t " + image + " images/edge-proxy/"}}
 	} else if err != nil {
 		return docker.Explain("can't look at image "+image, err)

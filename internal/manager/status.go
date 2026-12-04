@@ -39,6 +39,9 @@ func (m *Manager) Status(ctx context.Context) error {
 	}
 	up := r.Container(c)
 	r.Image(ctx, m.Docker, c, m.Image, "khaos manager start")
+	if m.Release != "" {
+		r.Line(report.Warn, "image", "NODE_MGR_IMAGE in khaos.conf: %s, not this release's %s (development only)", m.Image, m.Release)
+	}
 	if up {
 		r.version(ctx)
 	}

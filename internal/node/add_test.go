@@ -671,3 +671,24 @@ func TestCheckImageInterface(t *testing.T) {
 		t.Errorf("mine:1: %q %v", got, err)
 	}
 }
+
+// a node image from a registry that isn't here yet is pulled first (a released khaos's
+// NODE_IMAGE); a local one never is
+func TestAddPulls(t *testing.T) {
+	a := setupAdd(t)
+	ref := "ghcr.io/o/khaos-node:latest"
+	a.engine.Pullable = map[string]docker.Image{ref: {ID: "sha256:pulled", Labels: map[string]string{model.LabelNodeInterface: "1"}}}
+	s := spec("web")
+	s.Image = ref
+	if err := a.n.Add(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.engine.Pulled, []string{ref}) || a.engine.Ran[0].Image != ref || !slices.Contains(a.ui.Texts(uitest.Log), "pulling "+ref) {
+		t.Errorf("pulled %q, ran %s, log %q", a.engine.Pulled, a.engine.Ran[0].Image, a.ui.Texts(uitest.Log))
+	}
+	a = setupAdd(t)
+	s.Image = "local:1"
+	if err := a.n.Add(context.Background(), s); err == nil || !strings.Contains(err.Error(), "image 'local:1' not found") || a.engine.Pulled != nil {
+		t.Errorf("local: %v %q", err, a.engine.Pulled)
+	}
+}
