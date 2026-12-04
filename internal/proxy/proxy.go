@@ -57,7 +57,7 @@ type lists struct {
 // files makes the folder and the files if they're missing: the folder 0755, the files
 // 0644 (the proxy reads them). A symlink is refused.
 func (p *Proxy) files() error {
-	// #nosec G302 -- as khaos-nodes.sh's proxy start, which keeps this until it's ported
+	// #nosec G302 -- the proxy (squid, not root) reaches its folder through it
 	if err := os.Chmod(p.StateDir, 0o755); err != nil {
 		return err
 	}

@@ -1,7 +1,8 @@
 // Package proxy is the proxy's allowed domains in the node manager: 'proxy domains
 // list|add|remove', 'proxy state' (what other hosts read) and 'proxy sync', which
 // 'khaos sync', the node manager's main process, runs every SYNC_INTERVAL seconds.
-// Starting and stopping the proxy, and its logs, are still khaos-nodes.sh's.
+// 'proxy start|stop|logs' run the proxy itself (on the host, khaos-nodes.sh first writes
+// its lines into khaos.conf and applies the firewall).
 //
 // Two lists, in $STATE_DIR/proxy (the proxy has the folder read-only at
 // /etc/squid/allow):

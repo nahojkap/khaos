@@ -14,8 +14,7 @@
 //	ssh_config   their Host entries, <name>.h<ID>, with the trust key
 //	peers        their names (khaos-hc-peers in the node makes them hc machines)
 //
-// Layout, in the node manager (khaos-nodes.sh's node add and remove use the same files
-// and lock until they're ported):
+// Layout, in the node manager (node add and remove use the same files and lock):
 //
 //	$STATE_DIR/trust/              root, 0700, never a symlink
 //	$STATE_DIR/trust/.lock         flock(2): every change; taken before creds/.lock
