@@ -14,7 +14,7 @@ STATE=$(bash -c '. "$1" && echo "$STATE_DIR"' _ "$CONF")
 TSKEY=tskey-auth-k$(head -c 18 /dev/urandom | base64 | tr -dc A-Za-z0-9)
 KEYFILE=$STATE/nodes/ctl/ts-authkey
 host_gate() {   # host_gate ARGS... — straight to the gate, as the host's khaos calls it
-  printf '%s\0' "$@" | docker exec -i -e KHAOS_CALLER=host:test nodemgr /usr/local/bin/khaos gate
+  printf '%s\0' --khaos-version "$(kv)" "$@" | docker exec -i -e KHAOS_CALLER=host:test nodemgr /usr/local/bin/khaos gate
 }
 cleanup() { docker rm -f khaos-tstest >/dev/null 2>&1 || true; sudo rm -f "$KEYFILE"; }
 trap cleanup EXIT

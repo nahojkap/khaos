@@ -284,7 +284,7 @@ sequenceDiagram
 
     A->>K: node add web --key-file ~/.ssh/id.pub -- my-app
     K->>K: read key files / GitHub keys locally
-    K->>M: ssh nodemgr@nodemgr.ctl.h2.khaos.internal<br/>arguments NUL-separated on stdin
+    K->>M: ssh nodemgr@nodemgr.ctl.h2.khaos.internal<br/>its khaos version, then the arguments, NUL-separated on stdin
     M->>R: ForceCommand → sudo khaos gate
     R->>R: allow-list check (khaos nodes only)<br/>audit → $STATE_DIR/khaos-nodemgr.log
     R->>D: khaos node add web …
@@ -301,6 +301,8 @@ The node manager holds the Docker socket, so it's locked down:
   node command, whether or not its container exists) and the node manager itself.
 - **No shell parsing:** arguments arrive NUL-separated on stdin, so a shell never
   interprets them. Anything after `--` is only ever the command run inside the new node.
+- **The same release line:** a caller states its khaos version first, and the gate refuses
+  one of another X.Y (a patch release apart is fine): update the older one.
 - **The host goes through it too:** on the host, `khaos` doesn't touch Docker
   itself for nodes or the proxy. It hands the command to the node manager with
   `docker exec` (no SSH), into the same gate. As the host's root, that caller

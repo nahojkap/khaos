@@ -218,8 +218,8 @@ gone vx
 
 step "    KHAOS_TRUST: set by the gate whatever the caller's environment says; anything but 'host' is remote"
 refused "--mount (host folders) only from the host itself" bash -c \
-  'printf "%s\0" node add vx --key "$1" --env -- --mount "$2" | docker exec -i -e KHAOS_TRUST=host -e "SSH_CLIENT=10.21.1.3 5555 22" nodemgr /usr/local/bin/khaos gate' \
-  _ "$PUB" "$ROOT/ro:/mounts/ro"
+  'printf "%s\0" --khaos-version "$3" node add vx --key "$1" --env -- --mount "$2" | docker exec -i -e KHAOS_TRUST=host -e "SSH_CLIENT=10.21.1.3 5555 22" nodemgr /usr/local/bin/khaos gate' \
+  _ "$PUB" "$ROOT/ro:/mounts/ro" "$(kv)"
 gone vx
 
 step "21. --mount with -H is refused on the client, before connecting (in ctl, and from outside)"

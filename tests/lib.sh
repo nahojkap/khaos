@@ -32,9 +32,12 @@ unchanged() {
   refused "$@"
   [[ $(state "$node") == "$before" ]] || fail "$node changed: ${*:2}"
 }
+# kv — this khaos's version, as a caller of the gate states it first (version.Stated)
+kv() { ./bin/khaos version | cut -d' ' -f2; }
 # raw ARGS... — straight from ctl to the node manager over SSH, past the client's checks
+# (stating ctl's khaos version first, as the client does)
 raw() {
-  docker exec -u admin ctl bash -c 'printf "%s\0" "$@" | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new nodemgr@nodemgr nodemgr' _ "$@"
+  docker exec -u admin ctl bash -c 'printf "%s\0" --khaos-version "$(khaos version | cut -d" " -f2)" "$@" | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new nodemgr@nodemgr nodemgr' _ "$@"
 }
 # ctl_gate OPTION VALUE... — 'controller start' straight to the node manager's gate, as the
 # host's khaos sends it: the dev conf's settings, with these instead. For refusals:
@@ -46,7 +49,7 @@ ctl_gate() {
   while (( $# )); do opts[$1]=$2; shift 2; done
   local a=(controller start) k
   for k in "${!opts[@]}"; do a+=("$k" "${opts[$k]}"); done
-  printf '%s\0' "${a[@]}" | docker exec -i -e KHAOS_CALLER=host:test nodemgr /usr/local/bin/khaos gate
+  printf '%s\0' --khaos-version "$(kv)" "${a[@]}" | docker exec -i -e KHAOS_CALLER=host:test nodemgr /usr/local/bin/khaos gate
 }
 conf_with() {   # conf_with LINE — a copy of the dev conf in /tmp, with LINE added (path on stdout)
   local t; t=$(mktemp /tmp/khaos-conf.XXXXXX)

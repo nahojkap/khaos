@@ -35,6 +35,8 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - A client reaches a node manager over SSH only with the host key recorded for it
   (`khaos host add|import`, `~/.config/khaos/known_hosts`, `HostKeyAlias=khaos-h<ID>`,
   strict checking): never trusted on first use.
+- A caller states its khaos version first (`--khaos-version V`, `version.Stated`); the gate
+  refuses another X.Y, or none, before anything else (`version.Compatible`).
 - Arguments to the node manager are never parsed by a shell (no eval, no
   SSH_ORIGINAL_COMMAND).
 - Bind-mount paths for node data must be identical on host and in the manager

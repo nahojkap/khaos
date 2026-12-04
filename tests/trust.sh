@@ -269,7 +269,7 @@ fi
 docker exec -u admin ctl sh -c 'rm -f /tmp/sk /tmp/sk.pub; ssh-keygen -q -t ed25519 -N "" -f /tmp/sk'
 docker exec ctl cat /tmp/sk.pub | sed 's/^/restrict /' | sudo tee -a "$STATE/sync/authorized_keys" >/dev/null
 sudo chmod 644 "$STATE/sync/authorized_keys"
-out=$(docker exec -u admin ctl bash -c 'printf "%s\0" trust-group list | ssh -T -i /tmp/sk -o IdentitiesOnly=yes -o BatchMode=yes nodemgr@nodemgr nodemgr' 2>&1) \
+out=$(docker exec -u admin ctl bash -c 'printf "%s\0" --khaos-version "$(khaos version | cut -d" " -f2)" trust-group list | ssh -T -i /tmp/sk -o IdentitiesOnly=yes -o BatchMode=yes nodemgr@nodemgr nodemgr' 2>&1) \
   && { echo "$out"; fail "a sync key ran trust-group list"; }
 grep -qF "sync keys may only read the proxy domain list" <<<"$out" || { echo "$out"; fail "sync key: wrong refusal"; }
 sync_restore
