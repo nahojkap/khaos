@@ -106,7 +106,7 @@ unit: ## Go's unit tests; the docker package's also against this Docker, with a 
 	$(GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock -e KHAOS_TEST_CONTAINER=khaos-unit \
 	  -e KHAOS_TEST_IMAGE=$(GO_IMAGE) -e KHAOS_TEST_REMOVE=khaos-unit-rm \
 	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; \
-	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad khaos-unit-new >/dev/null 2>&1; exit $$rc
+	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad khaos-unit-new khaos-unit-gw >/dev/null 2>&1; exit $$rc
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh up

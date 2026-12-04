@@ -289,6 +289,63 @@ grep -E '^(CapEff|NoNewPrivs):' /proc/1/status; cat /sys/fs/cgroup/pids.max; rea
 	if err := e.Network(ctx, "khaos-none"); !errors.Is(err, docker.ErrNotFound) {
 		t.Errorf("network, missing: %v", err)
 	}
+	realGateway(ctx, t, e, image)
+}
+
+// realGateway: what the controller as a Tailscale gateway is made with — capabilities, a
+// device, a sysctl, published ports — created, then started, and on its network.
+func realGateway(ctx context.Context, t *testing.T, e docker.Engine, image string) {
+	t.Helper()
+	const name = "khaos-unit-gw"
+	t.Cleanup(func() { _ = e.Remove(context.WithoutCancel(ctx), name, true) })
+	s := docker.Spec{
+		Name: name, Image: image, Network: "bridge", Cmd: []string{"sleep", "120"},
+		CapAdd: []string{"NET_ADMIN"}, Sysctls: map[string]string{"net.ipv4.ip_forward": "1"},
+		Ports: []docker.Port{{HostPort: "47222", Port: "22/tcp"}, {HostIP: "127.0.0.1", HostPort: "47641", Port: "47641/udp"}},
+	}
+	tun := false
+	if st, err := os.Stat("/dev/net/tun"); err == nil && st.Mode()&fs.ModeCharDevice != 0 {
+		s.Devices, tun = []string{"/dev/net/tun"}, true
+	}
+	if err := e.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.Container(ctx, name)
+	if err != nil || !slices.Equal(c.SSHPorts, []string{"47222"}) || !slices.Equal(c.Published["22/tcp"], []string{"0.0.0.0:47222"}) ||
+		!slices.Equal(c.Published["47641/udp"], []string{"127.0.0.1:47641"}) || len(c.Published) != 2 {
+		t.Errorf("ports: %+v %v", c, err)
+	}
+	if err := e.Start(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := e.Container(ctx, name); err != nil || c.State != "running" {
+		t.Errorf("started: %+v %v", c, err)
+	}
+	if err := e.Start(ctx, "khaos-none"); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("start, missing: %v", err)
+	}
+	var out bytes.Buffer
+	if _, err := e.Exec(ctx, name, docker.Exec{Argv: []string{"sh", "-c", "cat /proc/sys/net/ipv4/ip_forward; grep ^CapEff: /proc/1/status; test -c /dev/net/tun && echo tun || echo no-tun"}, Stdout: &out}); err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(out.String())
+	if len(f) != 4 || f[0] != "1" {
+		t.Fatalf("%q", out.String())
+	}
+	var capEff uint64
+	if _, err := fmt.Sscanf(f[2], "%x", &capEff); err != nil || capEff&(1<<12) == 0 { // CAP_NET_ADMIN is 12
+		t.Errorf("no NET_ADMIN: %s %v", f[2], err)
+	}
+	if want := map[bool]string{true: "tun", false: "no-tun"}[tun]; f[3] != want {
+		t.Errorf("device: %s, want %s", f[3], want)
+	}
+	on, err := e.Attached(ctx, "bridge")
+	if err != nil || !slices.ContainsFunc(on, func(c docker.Container) bool { return c.Name == name }) {
+		t.Errorf("attached: %+v %v", on, err)
+	}
+	if on, err := e.Attached(ctx, "khaos-none"); err != nil || len(on) != 0 {
+		t.Errorf("attached, no such network: %+v %v", on, err)
+	}
 }
 
 // realCopy: CopyFile into a running container (not a read-only one: 'docker cp' can't).
