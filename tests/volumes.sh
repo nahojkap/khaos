@@ -30,8 +30,8 @@ cleanup() {
 
 step "set-up: a clean slate, the node manager (MOUNT_ROOTS=($ROOT)) and the controller"
 sudo install -d -m 755 "$ROOT"
+kn manager start --key-file "$KEY.pub" >/dev/null   # first: one from older images refuses the clean-up
 cleanup
-kn manager start --key-file "$KEY.pub" >/dev/null
 eq "$(lbl nodemgr khaos.mount-roots)" "$ROOT" "the manager's roots label"
 docker inspect -f '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' nodemgr | matches "$ROOT:$ROOT:false" \
   || fail "the root isn't mounted read-only in the manager"
@@ -56,7 +56,7 @@ refused "unknown option '--size'" kn volume create x --size 1g
 refused "--owner: UID and GID are at most 4294967294" kn volume create big --owner 9999999999:0
 refused "--owner: UID and GID are at most 4294967294" kn volume create big --owner 4294967295:0   # chown's "unchanged"
 refused "volume create: missing NAME" kn volume create
-refused "volume: create, list, remove" kn volume rename shared x
+refused "volume: no command 'rename'" kn volume rename shared x
 sudo test ! -e "$VOLS/x" && sudo test ! -e "$VOLS/big" || fail "a refused create left a folder"
 
 step "3. va and vb with --volume shared:/mounts/s: a file from va is in vb, owned by the login user"
@@ -198,8 +198,12 @@ ckn volume list | matches '^rv ' || fail "remote volume list"
 ckn volume remove rv >/dev/null
 new=$(kn manager logs 99999 | tail -n +$((n + 1)))
 for c in 'volume create rv' 'volume list' 'volume remove rv'; do grep -q "$c" <<<"$new" || fail "not logged: $c"; done
-eq "$(ckn -H 1,1 volume list | grep -c '^### host 1')" 2 "volume list on several hosts"
-refused "several hosts (-H 1,1) only for 'volume list'" ckn -H 1,1 volume create x
+out=$(ckn -H 1,7 volume list 2>&1) && fail "volume list with an unreachable host: exit 0"   # one after the other
+for l in '^### host 1$' '^### host 7$' "can't reach the node manager of host 7" '^khaos: failed on host(s) 7$'; do
+  grep -q "$l" <<<"$out" || { echo "$out"; fail "volume list on several hosts: no $l"; }
+done
+refused "-H: host 1 twice" ckn -H 1,1 volume list
+refused "volume create: one host at a time (got -H 1,2)" ckn -H 1,2 volume create x
 refused "volume: create, list or remove" raw volume rename a b
 refused "volume list takes no arguments" raw volume list x
 refused "volume create: missing volume name" raw volume create --owner 0:0
@@ -216,8 +220,6 @@ step "    KHAOS_TRUST: set by the gate whatever the caller's environment says; a
 refused "--mount (host folders) only from the host itself" bash -c \
   'printf "%s\0" node add vx --key "$1" --env -- --mount "$2" | docker exec -i -e KHAOS_TRUST=host -e "SSH_CLIENT=10.21.1.3 5555 22" nodemgr /usr/local/bin/khaos gate' \
   _ "$PUB" "$ROOT/ro:/mounts/ro"
-refused "node add: not in khaos-nodes.sh" \
-  docker exec -e KHAOS_TRUST=host nodemgr /opt/khaos/khaos-nodes.sh node add vx --key "$PUB" --mount "$ROOT/ro:/mounts/ro"
 gone vx
 
 step "21. --mount with -H is refused on the client, before connecting (in ctl, and from outside)"
@@ -313,7 +315,7 @@ eq "$(state nodemgr)" "$mgr" "the running manager is untouched"
 
 step "27. MOUNT_ROOTS changed without restarting the manager: --mount is refused"
 t=$(conf_with "MOUNT_ROOTS=( $ROOT/rw )")
-unchanged vh "MOUNT_ROOTS changed — restart the node manager" sudo env CONF="$t" ./khaos-nodes.sh node add vh --replace --mount "$ROOT/rw:/mounts/rw"
+unchanged vh "MOUNT_ROOTS changed since the node manager started" sudo env CONF="$t" ./khaos-nodes.sh node add vh --replace --mount "$ROOT/rw:/mounts/rw"
 step "    ...and after a restart with other roots, a kept host mount outside them can't be kept (even remotely)"
 sudo install -d -m 777 "$ROOT/ww"
 t2=$(conf_with "MOUNT_ROOTS=( $ROOT/ww )")

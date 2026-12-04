@@ -36,12 +36,10 @@ kn manager logs 99999 | tail -n +$((log0 + 1)) | matches -F -- '--ts-authkey <re
 kn manager logs 99999 | matches -F "$TSKEY" && fail "the key is in the audit log"
 docker inspect ctl nodemgr | matches -F "$TSKEY" && fail "the key is in docker inspect"
 
-step "2. the gate takes it off the arguments; khaos-nodes.sh refuses it there"
+step "2. the gate takes it off the arguments; on a command line, only from a file"
 refused "controller: --ts-authkey more than once" host_gate controller start --ts-authkey a --ts-authkey b
 refused "controller: --ts-authkey needs a value" host_gate controller start --ts-authkey
-refused "controller start: not in khaos-nodes.sh" mgr_script controller start --ts-authkey x
-out=$(kn controller start --ts-authkey "$TSKEY" 2>&1)
-grep -q -- "--ts-authkey on the command line ends up in your shell history" <<<"$out" || { echo "$out"; fail "no warning"; }
+refused "controller start: unknown option '--ts-authkey'" kn controller start --ts-authkey "$TSKEY"
 
 step "3. the controller image: 'tailscale up' gets file:PATH, not the key; sshd's env has no TS_AUTHKEY"
 docker run -d --name khaos-tstest --network none -e TS_MODE=remote -e TS_USERSPACE=1 \

@@ -98,7 +98,7 @@ for bad in nope 'exa mple.com' 'a-.com' 'a..com' '.com' 'ex/ample.com'; do
   refused "not a domain: '$bad'" kn proxy domains add ok.example.net "$bad"
 done
 refused "--global" kn proxy domains add --global x.com
-refused "proxy: domains list, domains add, domains remove, start, stop, logs, state, sync" kn proxy domains
+refused "proxy domains: which command? (list, add, remove)" kn proxy domains
 eq "$(sums)" "$s" "the lists"
 
 step "5. remote, from ctl: list, add, remove, state, sync; never start or stop"

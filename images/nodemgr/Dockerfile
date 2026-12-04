@@ -14,7 +14,7 @@
 # nodemgr@10.21.<id>.4, with this host's sync key) and merges them. A sync key can
 # only read that list.
 #
-# Build from the folder holding khaos-setup.sh and khaos-nodes.sh (after khaos-base, the
+# Build from the folder holding khaos-setup.sh (after khaos-base, the
 # khaos-node image without its agent CLIs: see images/khaos-node/Dockerfile, and
 # khaos-bin, the khaos binary: images/khaos-bin/Dockerfile):
 #   docker build -f images/nodemgr/Dockerfile -t khaos-nodemgr .
@@ -42,14 +42,14 @@ RUN apt-get update \
 
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=khaosbin /khaos /usr/local/bin/khaos
-COPY khaos-setup.sh khaos-nodes.sh /opt/khaos/
+COPY khaos-setup.sh /opt/khaos/
 
 # nodemgr may run exactly one thing as root: the gate, 'khaos gate'
 COPY images/nodemgr/sudoers /etc/sudoers.d/khaos-nodes
 
 COPY images/nodemgr/sshd_config /etc/ssh/sshd_config
 # modes set here, not with COPY --chmod: that needs BuildKit (Docker 20's default builder lacks it)
-RUN chmod 755 /opt/khaos/khaos-setup.sh /opt/khaos/khaos-nodes.sh \
+RUN chmod 755 /opt/khaos/khaos-setup.sh \
  && chown root:root /etc/sudoers.d/khaos-nodes && chmod 440 /etc/sudoers.d/khaos-nodes \
  && visudo -cf /etc/sudoers.d/khaos-nodes >/dev/null
 

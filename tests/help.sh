@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# tests/help.sh — 'khaos-nodes.sh COMMAND' on its own (or COMMAND --help|-h|help) prints
-# that command's part of the help.
+# tests/help.sh — a command group on its own ('khaos node'), with --help or -h, or as
+# 'khaos help GROUP', prints that group's help: its commands, then its topic.
 #
-# Needs neither Docker, root nor a khaos.conf (the help comes before all of that), so it
-# runs anywhere; in 'make demo' it also checks the copy in the controller (ctl).
+# Needs bin/khaos ('make bin'), but neither root nor a khaos.conf (the help comes before
+# all of that), so it runs anywhere; in 'make demo' it also checks khaos in the
+# controller (ctl). Through khaos-nodes.sh, which runs bin/khaos.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=tests/lib.sh
@@ -11,94 +12,89 @@ cd "$(dirname "$0")/.."
 export CONF=/nonexistent/khaos.conf   # not a khaos host: nothing but the help may work
 out="" rc=0
 
-# hc_run OUT-VAR RC-VAR ARGS... — run khaos-nodes.sh ARGS
-hc_run() { local o r=0; o=$(./khaos-nodes.sh "${@:3}" 2>&1) || r=$?; printf -v "$1" '%s' "$o"; printf -v "$2" '%s' "$r"; }
+# k OUT-VAR RC-VAR ARGS... — run khaos ARGS
+k() { local o r=0; o=$(./khaos-nodes.sh "${@:3}" 2>&1) || r=$?; printf -v "$1" '%s' "$o"; printf -v "$2" '%s' "$r"; }
 has()   { grep -qE -- "$2" <<<"$1" || { printf '%s\n' "$1"; fail "no line matching: $2"; }; }
 hasnt() { ! grep -qE -- "$2" <<<"$1" || { printf '%s\n' "$1"; fail "a line matches: $2"; }; }
 
-# COMMAND  a line that must be there  a line that must not (another command's)
+# GROUP  a line that must be there  a line that must not (another group's)
 cases=(
-  "node|^  node add NAME|^  volume create"
-  "volume|^  volume create V|^  node add "
-  "cred|^  cred set PROVIDER|^  trust-group list"
-  "trust-group|^  trust-group list|^  cred set"
-  "controller|^  controller start|^  manager start"
-  "manager|^  manager start|^  controller start"
-  "proxy|^  proxy domains add|^  node add "
+  "node|^  add +Create a khaos node|^  create "
+  "volume|^  create +Create a managed volume|^  add "
+  "cred|^  set +Store a credential|^  rekey "
+  "trust-group|^  link +Make G on the -H hosts one group|^  set "
+  "controller|^  start +Create the controller from khaos.conf|^  logs "
+  "manager|^  start +Start the node manager|^  domains add "
+  "proxy|^  domains add +Let khaos nodes reach|^  rekey "
 )
-# the sections each command's help is made of (the headings in khaos-nodes.sh)
-sections=(
-  "node|^Commands:|^Key options |^Other node add options:|^Mounts \(node add"
-  "controller|^The controller |^Key options |^The controller's settings "
-  "manager|^Key options |^Mount settings "
+# each group's topic: the prose under its commands
+topics=(
+  "node|^Mounts \(node add;|^Keys \(node add, node keys"
+  "controller|^  CONTROLLER_TAILSCALE=1 |^  CONTROLLER_TS_PORT=41641 "
+  "manager|^  MOUNT_ROOTS=\(/srv/share\) |^  TMPFS_MAX=1g "
+  "cred|^Credentials are long-lived tokens"
+  "proxy|^The edge proxy is khaos's only way out"
 )
 
-checks() {   # the checks below, with whichever awk is first in PATH
-  step "a command on its own: its help (exit 1), and only its"
-  for c in "${cases[@]}"; do
-    IFS='|' read -r cmd want other <<<"$c"
-    hc_run out rc "$cmd"
-    eq "$rc" 1 "khaos-nodes.sh $cmd"
-    has "$out" "$want"
-    hasnt "$out" "$other"
-    has "$out" "^Which host \(-H, -i, -J, --via\) and everything else: khaos-nodes.sh --help$"
-    hasnt "$out" "^Usage:"                  # not the whole help
-    hasnt "$out" "xx|isn't a khaos host"    # no error, no attempt to reach a host
-  done
-  for s in "${sections[@]}"; do
-    cmd=${s%%|*}
-    IFS='|' read -ra res <<<"${s#*|}"
-    out=$(./khaos-nodes.sh "$cmd" 2>&1) || true
-    for re in "${res[@]}"; do has "$out" "$re"; done
-  done
-
-  step "COMMAND --help, -h, help: the same, exit 0; also with -H (still on this side)"
-  for cmd in node volume cred trust-group controller manager proxy; do
-    bare=$(./khaos-nodes.sh "$cmd" 2>&1) || true
-    for h in --help -h help; do
-      hc_run out rc "$cmd" "$h"
-      eq "$rc" 0 "khaos-nodes.sh $cmd $h"
-      eq "$out" "$bare" "khaos-nodes.sh $cmd $h"
-    done
-    hc_run out rc -H 7 "$cmd"
-    eq "$rc" 1 "khaos-nodes.sh -H 7 $cmd"
-    eq "$out" "$bare" "khaos-nodes.sh -H 7 $cmd"
-  done
-
-  step "not help: a subcommand, or more after --help, still goes on as before"
-  hc_run out rc node list
-  eq "$rc" 1; has "$out" "isn't a khaos host"
-  hc_run out rc volume --help extra
-  eq "$rc" 1; has "$out" "isn't a khaos host"
-  hc_run out rc node bogus
-  eq "$rc" 1; has "$out" "usage: .*node add[|]remove"
-  hc_run out rc
-  eq "$rc" 1; has "$out" "^Usage:  khaos-nodes.sh "
-  hc_run out rc --help
-  eq "$rc" 1; has "$out" "^Usage:  khaos-nodes.sh "
-
-  step "a normal command doesn't run the help at all (no awk warnings or errors)"
-  hc_run out rc node list
-  hasnt "$out" "awk"
-}
-
-# with every awk here, as 'awk': gawk unescapes 'awk -v' values, mawk doesn't
-shims=$(mktemp -d); trap 'rm -rf "$shims"' EXIT
-seen=" "
-for a in awk gawk mawk; do
-  p=$(command -v "$a") || continue
-  p=$(readlink -f "$p")
-  [[ $seen != *" $p "* ]] || continue
-  seen+="$p "
-  mkdir "$shims/${p##*/}"; ln -s "$p" "$shims/${p##*/}/awk"
-  step "with ${p##*/} as awk"
-  PATH="$shims/${p##*/}:$PATH" checks
+step "a group on its own: its help on stdout (exit 2), only its commands, then its topic"
+for c in "${cases[@]}"; do
+  IFS='|' read -r g want other <<<"$c"
+  k out rc "$g"
+  eq "$rc" 2 "khaos $g"
+  has "$out" "^Usage: khaos $g "
+  has "$out" "$want"
+  hasnt "$out" "$other"
+  has "$out" "^More: khaos help $g COMMAND$"
+  hasnt "$out" "^khaos: |isn't a khaos host"   # no error, no attempt to reach a host
+done
+for t in "${topics[@]}"; do
+  g=${t%%|*}
+  IFS='|' read -ra res <<<"${t#*|}"
+  out=$(./khaos-nodes.sh "$g" 2>&1) || true
+  for re in "${res[@]}"; do has "$out" "$re"; done
 done
 
+step "GROUP --help, -h, help GROUP: the same, exit 0; with -H still here, nothing reached"
+for g in node volume cred trust-group controller manager proxy; do
+  bare=$(./khaos-nodes.sh "$g" 2>&1) || true
+  for args in "$g --help" "$g -h" "help $g"; do
+    # shellcheck disable=SC2086  # the words of args
+    k out rc $args
+    eq "$rc" 0 "khaos $args"
+    eq "$out" "$bare" "khaos $args"
+  done
+  k out rc -H 7 "$g"
+  eq "$rc" 2 "khaos -H 7 $g"
+  eq "$out" "$bare" "khaos -H 7 $g"
+done
+
+step "a command's help: its usage, options and examples"
+k out rc node add --help
+eq "$rc" 0 "node add --help"
+has "$out" "^Usage: khaos node add NAME "
+has "$out" "^  --ssh-config +also in your ~/.ssh/config and known_hosts$"
+has "$out" "^More: khaos help node$"
+k out rc help hosts
+eq "$rc" 0 "help hosts"
+has "$out" "^  -H ID\[,ID\] +the hosts with these HOST_IDs"
+
+step "not help: a command, or an unknown one, goes on as before"
+k out rc node list
+eq "$rc" 1; has "$out" "isn't a khaos host"
+k out rc volume --help extra
+eq "$rc" 0; has "$out" "^Usage: khaos volume "   # --help anywhere before --
+k out rc node bogus
+eq "$rc" 2; has "$out" "^khaos: node: no command 'bogus' \(see khaos help node\)$"
+k out rc
+eq "$rc" 2; has "$out" "^khaos: no command \(see khaos help\)$"
+k out rc --help
+eq "$rc" 0; has "$out" "^Usage: khaos \[OPTIONS\] COMMAND"
+has "$out" "^More: khaos help COMMAND; which host: khaos help hosts$"
+
 if docker container inspect ctl >/dev/null 2>&1 && [[ $(docker inspect -f '{{.State.Running}}' ctl) == true ]]; then
-  step "in the controller: khaos-nodes node prints the node help"
+  step "in the controller: khaos node prints the node help"
   out=$(docker exec -u admin ctl khaos-nodes node 2>&1) && fail "exit 0 for a bare 'node' in ctl"
-  has "$out" "^  node add NAME"
-  has "$out" "everything else: khaos-nodes --help$"
+  has "$out" "^  add +Create a khaos node"
+  has "$out" "^More: khaos help node COMMAND$"
 fi
 echo "help: ok"

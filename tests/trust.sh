@@ -258,7 +258,7 @@ for n in ctl nodemgr; do refused "trust-group rekey: $n is not a khaos node" raw
 refused "link/unlink run on the client" raw trust-group link dev
 refused "trust-group: list, apply, rekey, export or import" raw trust-group foo
 refused "at least two hosts" ckn -H 1 trust-group link dev
-refused "a host twice" ckn -H 1,1 trust-group link dev
+refused "-H: host 1 twice" ckn -H 1,1 trust-group link dev
 
 step "17. a sync key can't run trust-group commands"
 if sudo test -f "$STATE/sync/authorized_keys"; then

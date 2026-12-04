@@ -71,13 +71,14 @@ mine=$("$PWD/bin/khaos" version)
 st_run out rc manager status
 eq "$rc" 1 "exit status (another version)"
 has "$out" "^  xx version    khaos 9\.9\.9, not this khaos's $(re "${mine#khaos }"): the host's commands are refused — make images, then manager start$"
-refused "the node manager runs 9.9.9, not this $mine ($PWD/bin/khaos) — build both in one go: cd $PWD && make images, then: ./khaos-nodes.sh manager start" kn node list
+refused "khaos: the node manager runs khaos 9.9.9, not this khaos's ${mine#khaos }" kn node list
+refused "fix: build both in one go: cd $PWD && make images, then: khaos manager start" kn node list
 # the image rebuilt, the manager not recreated yet
 t=$(conf_with 'NODE_MGR_IMAGE=khaos-node:latest'); tmps+=("$t")
-refused "the node manager runs 9.9.9, not this $mine ($PWD/bin/khaos), from an older image than khaos-node:latest — recreate it: ./khaos-nodes.sh manager start" \
-  sudo env CONF="$t" ./khaos-nodes.sh node list
+refused "why: it was made from an older image than khaos-node:latest" sudo env CONF="$t" ./khaos-nodes.sh node list
+refused "fix: recreate it: khaos manager start" sudo env CONF="$t" ./khaos-nodes.sh node list
 fw=$(rules)
-refused "./khaos-nodes.sh manager start" kn controller start
+refused "khaos manager start" kn controller start
 eq "$(rules)" "$fw" "the firewall (untouched)"
 docker exec nodemgr mv -f /usr/local/bin/khaos.real /usr/local/bin/khaos
 st_run out rc manager status
@@ -136,7 +137,7 @@ st_run out rc manager status
 eq "$rc" 1 "exit status (none)"
 has "$out" '^  xx container  none — khaos-nodes.sh manager start'
 kn manager start --key-file "$KEY.pub" >/dev/null
-refused "'manager' runs on the host itself" docker exec -u admin ctl khaos-nodes manager status
+refused "'manager status' runs on the host itself, not in a controller" docker exec -u admin ctl khaos-nodes manager status
 
 step "5. controller status: all fine — ok lines, exit 0"
 st_run out rc controller status
@@ -147,7 +148,7 @@ has "$out" '^  ok settings   as in khaos.conf, on the current khaos-controller:l
 has "$out" '^  ok ssh        admin, 1 key\(s\)$'
 has "$out" '^  ok tailscale  off \(not a gateway\)$'
 hasnt "$out" '^  (!!|xx) '
-refused "'controller' runs on the host itself" docker exec -u admin ctl khaos-nodes controller status
+refused "'controller status' runs on the host itself, not in a controller" docker exec -u admin ctl khaos-nodes controller status
 
 step "6. controller status: khaos.conf changed — !!; khaos.conf wrong — xx"
 C=$(conf_with 'CONTROLLER_PUBLISH=2222'); tmps+=("$C")
