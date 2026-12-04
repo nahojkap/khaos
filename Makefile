@@ -203,6 +203,10 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	docker exec -i ctl sh -c 'mkdir -p ~admin/.ssh && cat >~admin/.ssh/id_ed25519' <$(KEY)
 	docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <$(KEY).pub
 	docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
+	@echo "--- ...and its khaos the node manager's host key: none at first, so nothing is sent; then imported"
+	docker exec -u admin ctl khaos node list 2>&1 | grep -q "khaos doesn't know its host key yet"
+	$(SUDO) ./khaos-nodes.sh manager status --machine | docker exec -i -u admin ctl khaos host import -
+	docker exec -u admin ctl khaos host list | grep -q "^1  *$$($(SUDO) ./khaos-nodes.sh manager status --machine | sed -n 's/^fingerprint=//p')$$"
 	@echo "--- refused: 'controller' from anywhere but the host (khaos in ctl, and the node manager's gate)"
 	docker exec -u admin ctl khaos-nodes controller start 2>&1 | grep -q "'controller start' runs on the host itself, not in a controller"
 	docker exec -u admin ctl khaos -H 1 controller stop 2>&1 | grep -q "'controller stop' runs on the host itself (without -H)"
@@ -331,6 +335,14 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	@echo "--- from outside (this container, not root): KHAOS_JUMP through ctl, for -H and --ssh-config"
 	ssh-keygen -R 10.21.1.3 >/dev/null 2>&1 || true
 	ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes admin@10.21.1.3 true
+	@echo "    (the node manager's host key: fetched through the jump, recorded only with its fingerprint)"
+	./khaos-nodes.sh host remove 1 >/dev/null 2>&1 || true
+	KHAOS_JUMP=admin@10.21.1.3 ./khaos-nodes.sh -H 1 node list 2>&1 | grep -q "khaos doesn't know its host key yet"
+	fp=$$($(SUDO) ./khaos-nodes.sh manager status --machine | sed -n 's/^fingerprint=//p'); \
+	  ! KHAOS_JUMP=admin@10.21.1.3 ./khaos-nodes.sh host add 1 --fingerprint SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA </dev/null && \
+	  ! ./khaos-nodes.sh host list | grep -q '^1 ' && \
+	  KHAOS_JUMP=admin@10.21.1.3 ./khaos-nodes.sh host add 1 --fingerprint "$$fp" && \
+	  ./khaos-nodes.sh host list | grep -q "^1  *$$fp$$"
 	KHAOS_JUMP=admin@10.21.1.3 ./khaos-nodes.sh -H 1 node add out --key-file $(KEY).pub --ssh-config
 	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.3$$'
 	ssh -o BatchMode=yes out.h1 hostname
@@ -430,6 +442,7 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	@echo "--- --purge: its keys and host key are gone too"
 	$(SUDO) ./khaos-nodes.sh controller stop --purge
 	! sudo test -e $(STATE)/nodes/ctl
+	./khaos-nodes.sh host remove 1   # your own khaos's record, from 'host add' above
 
 suite: up $(IMAGES) hostbin ## one suite in tests/, from a clean start: make suite SUITE=volumes
 	sudo install -d -m 755 /srv/khaos-test   # MOUNT_ROOTS in the dev conf
