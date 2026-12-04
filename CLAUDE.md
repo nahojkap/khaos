@@ -73,17 +73,19 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   manager's gate is `khaos gate` (`internal/gate`: a rule changes with its row in
   `rules_test.go`); it reads khaos.conf with `internal/conf`, never a shell. A ported
   group runs in the gate's process (`Command.Manager` in the table: `volume`,
-  `trust-group` but link/unlink (the client's), `proxy`, `node`, and `cred` but login
-  and share (the host's)); on the host it still goes through
+  `trust-group` but link/unlink (the client's), `proxy`, `node`, `controller` but status,
+  and `cred` but login and share (the host's)); on the host it still goes through
   `khaos-nodes.sh`'s `manager_run`, which refuses a node manager whose `khaos version`
   isn't the host's `bin/khaos`'s (`make images` builds both; `make hostbin`: only
-  `bin/khaos`). `manager` runs on the host (`Command.Run`, `internal/manager`): its
-  `khaos-nodes.sh manager …` runs `bin/khaos`. The node manager's main process is `khaos sync` (the
+  `bin/khaos`). `manager` and `controller status` run on the host (`Command.Run`,
+  `internal/manager`, `internal/controller`): khaos-nodes.sh runs `bin/khaos` for them.
+  `controller start|stop` run in the gate; on the host, khaos-nodes.sh first reads
+  `CONTROLLER_*`, finds the LAN address and applies the firewall. The node manager's main process is `khaos sync` (the
   proxy domains). Which credentials a node gets is `internal/grant` (cred, trust and node
   share it; a command group imports no other: `internal/cli` composes them, e.g. node
-  add and remove with trust, volume and cred; the login container with node and proxy).
-  `cmd_info` (for `controller start`) and `node info` both show ctl and the node
-  manager: keep them byte-identical. Go runs in
+  add and remove with trust, volume and cred; the login container with node and proxy;
+  the controller and the node manager with node). In the node manager, khaos-nodes.sh
+  runs nothing any more. Go runs in
   Docker only: `make unit`, `make bin`; versions are pinned in `images/khaos-bin/Dockerfile`
   (Go) and the Makefile (golangci-lint).
 - Before finishing a change: `make lint` (and `make unit` for Go), for networking changes `make test`
