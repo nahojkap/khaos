@@ -292,6 +292,22 @@ grep -E '^(CapEff|NoNewPrivs):' /proc/1/status; cat /sys/fs/cgroup/pids.max; rea
 	}
 	realGateway(ctx, t, e, image)
 	realAttach(ctx, t, e, image)
+	realPull(ctx, t, e)
+}
+
+// realPull: an image from its registry, and one that isn't there
+func realPull(ctx context.Context, t *testing.T, e docker.Engine) {
+	t.Helper()
+	const ref = "hello-world:latest"
+	if err := e.Pull(ctx, ref); err != nil {
+		t.Fatalf("pull %s: %v", ref, err)
+	}
+	if img, err := e.Image(ctx, ref); err != nil || img.ID == "" {
+		t.Errorf("after the pull: %+v %v", img, err)
+	}
+	if err := e.Pull(ctx, "ghcr.io/nahojkap/khaos-none:x"); err == nil {
+		t.Error("pulled an image that isn't there")
+	}
 }
 
 // realAttach: a container made with a terminal, started with one ('cred login').
@@ -456,5 +472,36 @@ func TestFakeRun(t *testing.T) {
 	f.OnOutput = func(s docker.Spec) (string, int, error) { return s.Image, 2, nil }
 	if out, code, err := f.Output(ctx, docker.Spec{Image: "i"}); out != "i" || code != 2 || err != nil || len(f.Outputs) != 1 {
 		t.Errorf("%q %d %v", out, code, err)
+	}
+}
+
+func TestEnsure(t *testing.T) {
+	for ref, want := range map[string]bool{
+		"ghcr.io/o/khaos-node:latest": true, "ghcr.io/o/khaos-nodemgr@sha256:aa": true, "localhost:5000/x": true,
+		"reg.example:443/x:1": true, "khaos-node:latest": false, "alpine:3": false, "library/alpine": false, "o/img": false,
+	} {
+		if docker.FromRegistry(ref) != want {
+			t.Errorf("FromRegistry(%s) != %v", ref, want)
+		}
+	}
+	ctx := context.Background()
+	e := &dockertest.Engine{
+		Images:   map[string]docker.Image{"here:1": {ID: "sha256:here"}},
+		Pullable: map[string]docker.Image{"ghcr.io/o/x:1": {ID: "sha256:x"}},
+	}
+	var said []string
+	say := func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) }
+	if img, err := docker.Ensure(ctx, e, "here:1", say); err != nil || img.ID != "sha256:here" || e.Pulled != nil {
+		t.Errorf("here: %+v %v %q", img, err, e.Pulled)
+	}
+	if img, err := docker.Ensure(ctx, e, "ghcr.io/o/x:1", say); err != nil || img.ID != "sha256:x" || !slices.Equal(said, []string{"pulling ghcr.io/o/x:1"}) {
+		t.Errorf("pulled: %+v %v %q", img, err, said)
+	}
+	// not from a registry: never pulled; from one but not there: the pull's error
+	if _, err := docker.Ensure(ctx, e, "khaos-none:x", say); !errors.Is(err, docker.ErrNotFound) || len(e.Pulled) != 1 {
+		t.Errorf("local: %v %q", err, e.Pulled)
+	}
+	if _, err := docker.Ensure(ctx, e, "ghcr.io/o/none:1", say); err == nil || !strings.Contains(err.Error(), "can't pull ghcr.io/o/none:1") {
+		t.Errorf("not in the registry: %v", err)
 	}
 }

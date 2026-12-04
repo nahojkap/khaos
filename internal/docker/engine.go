@@ -77,6 +77,15 @@ func (e *engine) Start(ctx context.Context, name string) error {
 	return notFound(err)
 }
 
+func (e *engine) Pull(ctx context.Context, ref string) error {
+	r, err := e.c.ImagePull(ctx, ref, client.ImagePullOptions{})
+	if err != nil {
+		return notFound(err)
+	}
+	defer func() { _ = r.Close() }()
+	return r.Wait(ctx)
+}
+
 func (e *engine) StartAttached(ctx context.Context, name string, t Terminal) (int, error) {
 	if _, err := e.Container(ctx, name); err != nil { // the attach would fail with "404"
 		return 0, err

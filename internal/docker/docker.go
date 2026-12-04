@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"strings"
 	"syscall"
 	"time"
 
@@ -87,6 +88,8 @@ type Engine interface {
 	Attached(ctx context.Context, network string) ([]Container, error)
 	// Start starts a container that's there and stopped.
 	Start(ctx context.Context, name string) error
+	// Pull pulls an image from its registry, until it's there.
+	Pull(ctx context.Context, ref string) error
 	// StartAttached starts a container that's there and stopped, made Interactive, with
 	// t as its terminal ('docker start -ai'), and gives its exit status once it ends.
 	StartAttached(ctx context.Context, name string, t Terminal) (int, error)
@@ -173,4 +176,30 @@ func Explain(what string, err error) error {
 		e.Why = err.Error()
 	}
 	return e
+}
+
+// FromRegistry says whether ref names its registry ("ghcr.io/o/khaos-node:x",
+// "localhost:5000/x"), as Docker reads it: one that doesn't is local (khaos-node:latest)
+// or Docker Hub's, which khaos never pulls.
+func FromRegistry(ref string) bool {
+	host, _, ok := strings.Cut(ref, "/")
+	return ok && (strings.ContainsAny(host, ".:") || host == "localhost")
+}
+
+// Ensure is the image ref, pulled first if it isn't here and FromRegistry; say is told
+// before a pull.
+func Ensure(ctx context.Context, e Engine, ref string, say func(format string, args ...any)) (Image, error) {
+	img, err := e.Image(ctx, ref)
+	if !errors.Is(err, ErrNotFound) || !FromRegistry(ref) {
+		return img, err
+	}
+	say("pulling %s", ref)
+	if err := e.Pull(ctx, ref); err != nil {
+		// not ErrNotFound for the caller: its "build it" doesn't apply to a registry's
+		return Image{}, &errs.Error{
+			What: "can't pull " + ref, Why: err.Error(), Cause: errors.New(err.Error()),
+			Fix: []string{"is this host online, and the image in the registry? docker pull " + ref + " says more"},
+		}
+	}
+	return e.Image(ctx, ref)
 }

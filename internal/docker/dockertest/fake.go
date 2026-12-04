@@ -47,6 +47,9 @@ type Engine struct {
 	Copies []Copy
 	// Started are the Starts, in order: the container then runs.
 	Started []string
+	// Pullable are the images a Pull gets, by reference; Pulled the Pulls, in order.
+	Pullable map[string]docker.Image
+	Pulled   []string
 	// OnAttach is what a StartAttached container does with its input: its output and
 	// exit status.
 	OnAttach func(name, in string) (out string, exit int)
@@ -258,6 +261,24 @@ func (f *Engine) StartAttached(ctx context.Context, name string, t docker.Termin
 		}
 	}
 	return exit, nil
+}
+
+// Pull records the pull and, unless OnPull fails, has the image: Images[ref] from
+// Pullable[ref] (missing there: not found).
+func (f *Engine) Pull(_ context.Context, ref string) error {
+	if f.Err != nil {
+		return f.Err
+	}
+	f.Pulled = append(f.Pulled, ref)
+	img, ok := f.Pullable[ref]
+	if !ok {
+		return fmt.Errorf("pull %s: %w", ref, docker.ErrNotFound)
+	}
+	if f.Images == nil {
+		f.Images = map[string]docker.Image{}
+	}
+	f.Images[ref] = img
+	return nil
 }
 
 // CopyFile records the copy into a container of All, unless OnCopy fails.
