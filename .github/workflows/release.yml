@@ -1,0 +1,228 @@
+# A khaos release (docs/adr/0002, "Versions, releases, images"), on a tag vX.Y.Z on main:
+#   1. the infrastructure images (khaos-base, -controller, -nodemgr, -proxy, -wg) for amd64
+#      and arm64, pushed to ghcr.io/<owner>/ as :X.Y.Z, signed with cosign (keyless);
+#   2. khaos for linux and darwin, amd64 and arm64, with those images' digests built in:
+#      it runs them, by digest, and nothing else;
+#   3. SHA256SUMS of the binaries and install.sh, signed with minisign (the key's public
+#      half is release/minisign.pub, also in install.sh); each binary also signed with
+#      cosign (khaos-OS-ARCH.sigstore.json);
+#   4. install.sh run against these files, the real signature checked, before anything is
+#      published; then the GitHub release, marked latest (install.sh's line downloads
+#      from releases/latest).
+# On a pull request that changes this, install.sh or the khaos binary's build, or run by
+# hand: a dry run — everything built and checked, a throwaway minisign key, nothing pushed.
+#
+# Needs the secrets MINISIGN_SECRET_KEY (the secret key file's contents) and
+# MINISIGN_PASSWORD, read only by the step that signs, on a tag.
+name: khaos release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/release.yml", "install.sh", "images/khaos-bin/**", "release/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    # for a tag's run; a dry run uses none of them (every step that would is skipped), and
+    # a cosign signature it could make wouldn't pass the check: that wants refs/tags/v*
+    permissions:
+      contents: write   # the GitHub release
+      packages: write   # ghcr.io
+      id-token: write   # cosign, keyless
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # is the tag on main?
+
+      - name: the release's version (from the tag; a dry run without one)
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          registry="ghcr.io/${OWNER,,}"
+          if [ "$EVENT" = push ]; then
+            [[ $REF =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+              || { echo "::error::a release tag is vX.Y.Z, not $REF"; exit 1; }
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+              || { echo "::error::$REF isn't on main"; exit 1; }
+            v=${REF#v}; push=true
+          else
+            v=0.0.0-dryrun; push=false
+          fi
+          { echo "version=$v"; echo "push=$push"; echo "registry=$registry"; } >>"$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: steps.v.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: the infrastructure images, amd64 and arm64
+        id: bake
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        with:
+          targets: base,controller,nodemgr,proxy,wg
+          push: ${{ steps.v.outputs.push }}
+          set: |
+            *.platform=linux/amd64,linux/arm64
+            *.labels.org.opencontainers.image.revision=${{ github.sha }}
+            *.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            base.tags=${{ steps.v.outputs.registry }}/khaos-base:${{ steps.v.outputs.version }}
+            controller.tags=${{ steps.v.outputs.registry }}/khaos-controller:${{ steps.v.outputs.version }}
+            nodemgr.tags=${{ steps.v.outputs.registry }}/khaos-nodemgr:${{ steps.v.outputs.version }}
+            proxy.tags=${{ steps.v.outputs.registry }}/khaos-proxy:${{ steps.v.outputs.version }}
+            wg.tags=${{ steps.v.outputs.registry }}/khaos-wg:${{ steps.v.outputs.version }}
+
+      - name: "their digests (a dry run's are made up: nothing was pushed)"
+        id: digests
+        # each digest on its own: the whole metadata is too big for the environment
+        env:
+          PUSH: ${{ steps.v.outputs.push }}
+          D_base: ${{ steps.v.outputs.push == 'true' && fromJSON(steps.bake.outputs.metadata).base['containerimage.digest'] || '' }}
+          D_controller: ${{ steps.v.outputs.push == 'true' && fromJSON(steps.bake.outputs.metadata).controller['containerimage.digest'] || '' }}
+          D_nodemgr: ${{ steps.v.outputs.push == 'true' && fromJSON(steps.bake.outputs.metadata).nodemgr['containerimage.digest'] || '' }}
+          D_proxy: ${{ steps.v.outputs.push == 'true' && fromJSON(steps.bake.outputs.metadata).proxy['containerimage.digest'] || '' }}
+          D_wg: ${{ steps.v.outputs.push == 'true' && fromJSON(steps.bake.outputs.metadata).wg['containerimage.digest'] || '' }}
+        run: |
+          all=""
+          for t in base controller nodemgr proxy wg; do
+            if [ "$PUSH" = true ]; then
+              v="D_$t"; d=${!v}
+            else
+              d="sha256:$(printf '%s' "$t" | sha256sum | cut -d' ' -f1)"
+            fi
+            [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::$t: no digest"; exit 1; }
+            all+="${all:+ }$t=$d"
+          done
+          # what khaos runs (not base: it's what the others, and khaos-node, are built from)
+          run=$(tr ' ' '\n' <<<"$all" | grep -v '^base=' | paste -sd, -)
+          { echo "all=$all"; echo "run=$run"; } >>"$GITHUB_OUTPUT"
+
+      - if: steps.v.outputs.push == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: sign the images with cosign, and check the signatures
+        if: steps.v.outputs.push == 'true'
+        env:
+          ALL: ${{ steps.digests.outputs.all }}
+          REGISTRY: ${{ steps.v.outputs.registry }}
+          IDENTITY: ^${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@refs/tags/v
+        run: |
+          for td in $ALL; do
+            ref="$REGISTRY/khaos-${td%%=*}@${td#*=}"
+            cosign sign --yes "$ref"
+            cosign verify "$ref" --certificate-identity-regexp "$IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          done
+
+      - name: khaos for linux and darwin, amd64 and arm64, with the images' digests in it
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          REGISTRY: ${{ steps.v.outputs.registry }}
+          DIGESTS: ${{ steps.digests.outputs.run }}
+        run: |
+          mkdir -p dist
+          for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            docker buildx build -q -f images/khaos-bin/Dockerfile \
+              --build-arg GOOS="${p%/*}" --build-arg GOARCH="${p#*/}" --build-arg VERSION="$VERSION" \
+              --build-arg REGISTRY="$REGISTRY" --build-arg DIGESTS="$DIGESTS" \
+              --output "type=local,dest=out/${p%/*}-${p#*/}" .
+            mv "out/${p%/*}-${p#*/}/khaos" "dist/khaos-${p%/*}-${p#*/}"
+          done
+          cp install.sh dist/
+          # this machine's: its version, and the images it runs
+          [ "$(dist/khaos-linux-amd64 version)" = "khaos $VERSION" ]
+          dist/khaos-linux-amd64 version --images | tee "$RUNNER_TEMP/images"
+          for td in ${DIGESTS//,/ }; do
+            grep -qx "${td%%=*}=$REGISTRY/khaos-${td%%=*}@${td#*=}" "$RUNNER_TEMP/images" \
+              || { echo "::error::khaos doesn't run ${td%%=*} by its digest"; exit 1; }
+          done
+          file dist/khaos-* | tee /dev/stderr | grep -c 'statically linked\|Mach-O' | grep -qx 4
+
+      - name: SHA256SUMS, signed with minisign (a dry run with a throwaway key)
+        env:
+          PUSH: ${{ steps.v.outputs.push }}
+          MINISIGN_SECRET_KEY: ${{ steps.v.outputs.push == 'true' && secrets.MINISIGN_SECRET_KEY || '' }}
+          MINISIGN_PASSWORD: ${{ steps.v.outputs.push == 'true' && secrets.MINISIGN_PASSWORD || '' }}
+        run: |
+          sudo apt-get install -y -q minisign >/dev/null
+          (cd dist && sha256sum khaos-* install.sh >SHA256SUMS)
+          key=$RUNNER_TEMP/minisign.key
+          umask 077
+          if [ "$PUSH" = true ]; then
+            [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::no MINISIGN_SECRET_KEY secret"; exit 1; }
+            printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
+            printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$key" -m dist/SHA256SUMS -t "khaos ${GITHUB_REF_NAME}" >/dev/null
+            pub=release/minisign.pub
+          else
+            minisign -G -W -p "$RUNNER_TEMP/dry.pub" -s "$key" >/dev/null
+            minisign -S -s "$key" -m dist/SHA256SUMS -t "khaos dry run" >/dev/null
+            pub=$RUNNER_TEMP/dry.pub
+          fi
+          rm -f "$key"
+          minisign -Vm dist/SHA256SUMS -p "$pub"
+          cp "$pub" "$RUNNER_TEMP/release.pub"
+
+      - name: install.sh against these files (the real key on a tag), before anything is published
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          key=$(tail -n1 "$RUNNER_TEMP/release.pub")
+          sed "s|^KHAOS_PUBKEY=.*|KHAOS_PUBKEY=\"$key\"|" dist/install.sh >"$RUNNER_TEMP/install.sh"
+          if [ "${{ steps.v.outputs.push }}" = true ]; then
+            cmp -s dist/install.sh "$RUNNER_TEMP/install.sh" || { echo "::error::install.sh's key isn't release/minisign.pub's"; exit 1; }
+          fi
+          KHAOS_INSTALL_BASE="file://$PWD/dist" sh "$RUNNER_TEMP/install.sh" --prefix "$RUNNER_TEMP/p"
+          [ "$("$RUNNER_TEMP/p/bin/khaos" version)" = "khaos $VERSION" ]
+
+      - name: sign the binaries with cosign
+        if: steps.v.outputs.push == 'true'
+        run: |
+          for b in dist/khaos-*-*; do
+            cosign sign-blob --yes --bundle "$b.sigstore.json" "$b" >/dev/null
+          done
+
+      - name: the GitHub release (latest)
+        if: steps.v.outputs.push == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.v.outputs.version }}
+          REGISTRY: ${{ steps.v.outputs.registry }}
+          ALL: ${{ steps.digests.outputs.all }}
+        run: |
+          {
+            echo "khaos $VERSION"
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh | sh"
+            echo '```'
+            echo
+            echo "Its images (khaos runs them by digest; signed with cosign):"
+            echo
+            for td in $ALL; do echo "- \`$REGISTRY/khaos-${td%%=*}:$VERSION\` (\`${td#*=}\`)"; done
+            echo
+            echo "SHA256SUMS is signed with minisign (release/minisign.pub); each binary with cosign (*.sigstore.json)."
+          } >"$RUNNER_TEMP/notes"
+          gh release create "$TAG" dist/* --verify-tag --latest --title "khaos $VERSION" --notes-file "$RUNNER_TEMP/notes"

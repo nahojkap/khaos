@@ -48,7 +48,8 @@ All of it is plain Bash, iptables, Docker, WireGuard and CoreDNS. No orchestrato
   - [Remote clients via Tailscale](#remote-clients-via-tailscale)
 - [Repository layout](#repository-layout)
 - [Requirements](#requirements)
-- [Quick start (one host)](#quick-start-one-host)
+- [Installing khaos](#installing-khaos)
+- [Quick start (one host, from the checkout)](#quick-start-one-host-from-the-checkout)
 - [Adding hosts](#adding-hosts)
 - [Managing nodes](#managing-nodes)
   - [Shared data: volumes, tmpfs, host folders](#shared-data-volumes-tmpfs-host-folders)
@@ -480,7 +481,41 @@ can jump through another host's `ctl`.
 - For remote clients: a Tailscale account.
 - IPv4 only.
 
-## Quick start (one host)
+## Installing khaos
+
+A release of khaos is one binary, verified as it's installed:
+
+```sh
+curl -fsSL https://github.com/nahojkap/khaos/releases/latest/download/install.sh | sh
+```
+
+It needs `minisign` (`apt install minisign`, `brew install minisign`): `install.sh` checks
+the release's `SHA256SUMS` against the release key it carries (`release/minisign.pub`:
+`RWT48xTTBCbG9nyzfY2fLP080pjKu84QD/sj+PAfoPhV8iC6MxeQWBut`), then the binary's checksum,
+and installs nothing otherwise. The line doesn't check `install.sh` itself; to do that,
+download it with `SHA256SUMS` and `SHA256SUMS.minisig` from the release, check them
+(`minisign -Vm SHA256SUMS -P <the key>`, `sha256sum -c --ignore-missing SHA256SUMS`), read
+it, run it. Options after `sh -s --`: `--version vX.Y.Z`, `--prefix DIR` (default
+`/usr/local`).
+
+- **A client** (a laptop, a remote client): that's all; then `khaos host add ID` for each host.
+- **A host** still needs the repository's checkout (`khaos-setup.sh`, `khaos.conf`): install
+  the release into it, so khaos finds them (`… | sh -s -- --prefix "$PWD"` in the checkout,
+  then `sudo ln -sf "$PWD/bin/khaos" /usr/local/bin/khaos`). A release runs its own
+  images, by digest, and pulls them; `make images` isn't needed.
+
+Every binary and image is also signed with cosign (keyless, by the release workflow):
+
+```sh
+cosign verify-blob khaos-linux-amd64 --bundle khaos-linux-amd64.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/nahojkap/khaos/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/nahojkap/khaos-nodemgr:X.Y.Z \
+  --certificate-identity-regexp '^https://github.com/nahojkap/khaos/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+## Quick start (one host, from the checkout)
 
 ```bash
 # 1. configuration
@@ -1115,6 +1150,13 @@ make down      # tear down    (make clean also removes state and images)
 CI (`.github/workflows/ci.yml`) runs `make lint` on every push, and `make test`,
 `make demo-core` and each suite on pull requests to `main` and on `main`, on
 GitHub-hosted runners (images built once with `docker-bake.hcl`, from a shared cache).
+
+**Releasing khaos**: push a tag `vX.Y.Z` on `main`. `.github/workflows/release.yml` builds
+the infrastructure images (amd64, arm64) and pushes them to ghcr.io, signed with cosign;
+builds khaos for linux and darwin (amd64, arm64) with their digests built in; signs
+`SHA256SUMS` with minisign (the secrets `MINISIGN_SECRET_KEY` and `MINISIGN_PASSWORD`);
+checks `install.sh` against all of it; and makes the GitHub release, marked latest. A
+pull request that changes it runs it dry (nothing pushed, a throwaway key).
 
 **Releasing khaos-node** (the workload image, on a release line of its own): push a tag
 `node-YYYY.MM.DD` from `main`. `.github/workflows/node-release.yml` builds it for amd64
