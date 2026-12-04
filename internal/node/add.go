@@ -142,7 +142,7 @@ func (n *Nodes) Add(ctx context.Context, a AddSpec) (err error) {
 			return docker.Explain("can't remove "+name, err)
 		}
 	}
-	if err := n.prepareKeys(&a); err != nil {
+	if err := n.PrepareKeys(a.Name, a.User.String(), a.Keys, a.From); err != nil {
 		return err
 	}
 	// home and /workspace live on the host, so they survive --replace and image
@@ -181,7 +181,7 @@ func (n *Nodes) Add(ctx context.Context, a AddSpec) (err error) {
 	if err := p.release(); err != nil { // the node's labels record its volumes now
 		return err
 	}
-	if err := n.started(ctx, name); err != nil {
+	if err := n.Started(ctx, name); err != nil {
 		return err
 	}
 	n.UI.Printf("\n")
@@ -325,17 +325,17 @@ func (n *Nodes) trustImage(ctx context.Context, img string) error {
 	return nil
 }
 
-// prepareKeys writes the node's login keys (the new ones, or the existing file, renamed
-// if the login user changed), and makes its host-key folder.
-func (n *Nodes) prepareKeys(a *AddSpec) error {
-	name, user := a.Name, a.User.String()
+// PrepareKeys writes a node's login keys for user (keys, each with from="from" if it isn't
+// ""; with none, the existing file, renamed if the login user changed), and makes its
+// host-key folder. The controller's too.
+func (n *Nodes) PrepareKeys(name model.NodeName, user string, keys []string, from string) error {
 	akdir := filepath.Join(n.dir(name.String()), "authorized_keys")
-	if a.Keys != nil {
-		lines := make([]string, len(a.Keys))
-		for i, k := range a.Keys {
+	if keys != nil {
+		lines := make([]string, len(keys))
+		for i, k := range keys {
 			lines[i] = k
-			if a.From != "" {
-				lines[i] = fmt.Sprintf("from=\"%s\" %s", a.From, k)
+			if from != "" {
+				lines[i] = fmt.Sprintf("from=\"%s\" %s", from, k)
 			}
 		}
 		if err := n.writeKeys(name, user, lines, false); err != nil {
@@ -363,7 +363,7 @@ func (n *Nodes) prepareKeys(a *AddSpec) error {
 		if existing == "" {
 			return &errs.Error{What: "no SSH keys given — use --key, --key-file or --github"}
 		}
-		if a.From != "" {
+		if from != "" {
 			n.UI.Warnf("--from only applies to keys given in this command; existing keys unchanged")
 		}
 		if existing != user {
@@ -451,8 +451,9 @@ func (n *Nodes) spec(a *AddSpec, img string, tags []model.Tag, wants model.Wants
 	}
 }
 
-// started waits for the new node's host key, then for its name to resolve.
-func (n *Nodes) started(ctx context.Context, name string) error {
+// Started waits for a new node's host key, then for its name (NAME.h<ID>, the
+// controller's too) to resolve.
+func (n *Nodes) Started(ctx context.Context, name string) error {
 	pub := filepath.Join(n.dir(name), "hostkeys", "ssh_host_ed25519_key.pub")
 	ok := false
 	for i := time.Duration(0); i < startWait; i += tick {
