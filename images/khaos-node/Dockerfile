@@ -18,6 +18,11 @@
 # Build:   docker build --target base -t khaos-base .   &&   docker build -t khaos-node .
 # Extend:  FROM khaos-node  ...  CMD ["your-app"]   (ENV RUN_AS=<user> to drop root for the app)
 
+# What khaos-node is built FROM: the base stage below by default; a khaos-node release
+# passes a released khaos-base instead (ghcr.io/<owner>/khaos-base@sha256:…), the one the
+# newest khaos release runs and supports.
+ARG NODE_BASE=base
+
 FROM debian:trixie-slim AS base
 
 ARG SSH_USER=admin
@@ -89,7 +94,7 @@ LABEL khaos.node-interface="1" \
       khaos.tool.hc="${HC_VERSION}"
 
 # ---------------------------------------------------------------- khaos-node --
-FROM base
+FROM ${NODE_BASE}
 
 # Claude Code and GitHub Copilot CLI: standalone binaries (no Node.js needed), pinned,
 # with the checksums kept here. Both reach the internet only through the edge proxy
