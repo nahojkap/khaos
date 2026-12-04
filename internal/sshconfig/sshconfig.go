@@ -230,6 +230,35 @@ func (f Files) Known(name string) bool {
 	return false
 }
 
+// Entries are known_hosts' plain (not hashed) names and their keys ("TYPE BASE64"), in
+// the file's order; a line with several names gives each.
+func (f Files) Entries() [][2]string {
+	text, _ := read(f.KnownHosts)
+	var out [][2]string
+	for _, l := range strings.Split(text, "\n") {
+		fields := strings.Fields(l)
+		if len(fields) < 3 || strings.HasPrefix(fields[0], "#") || strings.HasPrefix(fields[0], "@") {
+			continue
+		}
+		for _, h := range strings.Split(fields[0], ",") {
+			if !strings.HasPrefix(h, "|") {
+				out = append(out, [2]string{h, fields[1] + " " + fields[2]})
+			}
+		}
+	}
+	return out
+}
+
+// Lookup is the key known_hosts has for a plain name.
+func (f Files) Lookup(name string) (string, bool) {
+	for _, e := range f.Entries() {
+		if e[0] == name {
+			return e[1], true
+		}
+	}
+	return "", false
+}
+
 // read is a file's text; "" if it isn't there.
 func read(path string) (string, error) {
 	b, err := os.ReadFile(path) // #nosec G304 -- the user's own ssh files

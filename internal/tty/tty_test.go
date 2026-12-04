@@ -117,3 +117,18 @@ func TestRawAndSize(t *testing.T) {
 		t.Error("the Read didn't end with Close")
 	}
 }
+
+func TestLine(t *testing.T) {
+	m := pty(t)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_, _ = m.WriteString("yes\n")
+	}()
+	got, err := Line("record it? [y/N] ")
+	if err != nil || got != "yes" {
+		t.Fatalf("%q, %v", got, err)
+	}
+	if s := screen(t, m); !strings.HasPrefix(s, "record it? [y/N] ") || !strings.Contains(s, "yes") {
+		t.Errorf("the terminal showed %q", s)
+	}
+}
