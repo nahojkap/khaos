@@ -85,7 +85,8 @@ LOG_DROPS=1                   # log dropped packets (rate limited) with prefix "
 # being that host's ctl on the tailnet. WG_MTU: the tunnel and the khaos
 # network; 1220 = Tailscale's 1280 less WireGuard's 60 bytes, so packets aren't fragmented.
 WG_IF=khaos-wg   WG_PORT=51820   WG_MTU=1220
-WG_IMAGE=khaos-wg:latest      # runs `wg` when wireguard-tools isn't installed (images/wg-tools)
+WG_IMAGE=""                   # runs `wg` when wireguard-tools isn't installed; empty: khaos's own
+                              # (khaos version --images: a release's by digest, else khaos-wg:latest)
 WG_PEERS=()
 
 DNS_ENABLE=1
@@ -109,6 +110,13 @@ fi
 CONF=$(readlink -f "$CONF")
 # shellcheck source=/dev/null
 source "$CONF"
+
+# the WireGuard image: the one khaos runs (the checkout's bin/khaos, else khaos on PATH)
+if [[ -z $WG_IMAGE ]]; then
+  _k=$(dirname "$(readlink -f "$0")")/bin/khaos; [[ -x $_k ]] || _k=$(command -v khaos || true)
+  [[ -z $_k ]] || WG_IMAGE=$("$_k" version --images 2>/dev/null | sed -n 's/^wg=//p')
+  WG_IMAGE=${WG_IMAGE:-khaos-wg:latest}
+fi
 
 # HOST_ID has no default, so two hosts never end up with the same one by accident.
 # Asked for once (when someone is at the terminal) and saved in $CONF; at boot, it's there.
@@ -182,7 +190,13 @@ need_docker() {
 # Ubuntu) lets wg read keys only under /etc/wireguard/.
 WG_KEY_CTR=/etc/wireguard/$WG_IF.key
 WG_BIN=$(type -P wg || true); [[ -x $WG_BIN ]] || WG_BIN=""
-wg_available() { [[ -n $WG_BIN ]] || docker image inspect "$WG_IMAGE" >/dev/null 2>&1; }
+# a registry's image (a release's, by digest) is pulled when it isn't here yet
+wg_image() {
+  docker image inspect "$WG_IMAGE" >/dev/null 2>&1 && return 0
+  [[ ${WG_IMAGE%%/*} == *[.:]* && $WG_IMAGE == */* ]] || return 1
+  log "pulling $WG_IMAGE"; docker pull -q "$WG_IMAGE" >/dev/null
+}
+wg_available() { [[ -n $WG_BIN ]] || wg_image; }
 need_wg() {
   wg_available \
     || die "wg not found — install wireguard-tools, or build $WG_IMAGE: docker build -t $WG_IMAGE images/wg-tools/ (make images)"
@@ -385,7 +399,7 @@ wg_up() {
   # the host's wg may not be allowed to read the key (Ubuntu's AppArmor profile for wg
   # allows only /etc/wireguard): then $WG_IMAGE, which sees it there, from here on
   if [[ -n $WG_BIN ]] && ! "$WG_BIN" set "$WG_IF" private-key "$WG_KEY" listen-port "$WG_PORT" 2>/dev/null; then
-    docker image inspect "$WG_IMAGE" >/dev/null 2>&1 \
+    wg_image \
       || die "$WG_BIN can't read $WG_KEY (AppArmor's wg profile?) — build $WG_IMAGE: docker build -t $WG_IMAGE images/wg-tools/ (make images)"
     warn "$WG_BIN can't read $WG_KEY (AppArmor's wg profile?) — using $WG_IMAGE"
     WG_BIN=""

@@ -104,6 +104,11 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   the controller and node manager) changes only on an incompatible change to what khaos
   relies on in a node; `khaos.tool.*` are the pinned versions, bumped by a weekly pull
   request (`node-pins.yml`, `images/khaos-node/pins.sh`; `tests/pins.sh` tests it).
+- Images: a release build of khaos knows its infrastructure images (`internal/version`:
+  registry and digests, set at link time by the khaos-bin build's REGISTRY and DIGESTS)
+  and runs them by digest, pulling what's missing (`docker.Ensure`); a development build
+  runs `make images`'s `khaos-*:latest`. khaos.conf's `*_IMAGE` overrides are for
+  development. `khaos version --images` lists them (khaos-setup.sh takes WG_IMAGE from it).
 - CI (`.github/workflows/ci.yml`): `make lint` on every push; `make test`, `make demo-core`
   and each suite as its own job on pull requests to main and on main, straight on
   GitHub-hosted runners (throwaway VMs, the one place besides this container where the

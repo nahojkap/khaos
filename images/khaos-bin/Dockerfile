@@ -16,8 +16,15 @@ COPY internal internal
 ARG GOOS=linux
 ARG GOARCH=
 ARG VERSION=0.0.0-dev
-RUN CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -buildvcs=false \
-      -ldflags "-s -w -X github.com/nahojkap/khaos/internal/version.Version=$VERSION" \
+# a release's: where its images are (ghcr.io/OWNER) and their digests
+# (controller=sha256:…,nodemgr=…,proxy=…,wg=…); empty in a development build
+ARG REGISTRY=
+ARG DIGESTS=
+RUN case "$REGISTRY$DIGESTS" in *[!A-Za-z0-9.:/,=_-]*) echo "REGISTRY, DIGESTS: unexpected characters" >&2; exit 1 ;; esac \
+ && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -buildvcs=false \
+      -ldflags "-s -w -X github.com/nahojkap/khaos/internal/version.Version=$VERSION \
+        -X github.com/nahojkap/khaos/internal/version.Registry=$REGISTRY \
+        -X github.com/nahojkap/khaos/internal/version.digests=$DIGESTS" \
       -o /khaos ./cmd/khaos
 
 FROM scratch

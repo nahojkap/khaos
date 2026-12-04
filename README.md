@@ -1027,7 +1027,8 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `DNS_DOMAIN` | `khaos.internal` | DNS domain |
 | `LOG_DROPS` | `1` | log dropped packets (`journalctl -k \| grep khaos-drop`) |
 | `STATE_DIR` | `/etc/khaos` | keys, peers, DNS files, node data |
-| `NODE_IMAGE` / `CONTROLLER_IMAGE` / `NODE_MGR_IMAGE` | `khaos-node` / `khaos-controller` / `khaos-nodemgr` | images used by `khaos` |
+| `NODE_IMAGE` / `CONTROLLER_IMAGE` / `NODE_MGR_IMAGE` / `PROXY_IMAGE` | khaos's own (`khaos version --images`) | the images khaos runs. A release runs its own infrastructure images, by digest, pulled when needed, and `ghcr.io/nahojkap/khaos-node:latest`; a development build what `make images` builds. Setting them is for development: `manager status` and `controller status` say when they differ from a release's |
+| `WG_IMAGE` | khaos's (`wg=` in `khaos version --images`) | runs `wg` for `khaos-setup.sh` when wireguard-tools isn't installed |
 | `NODE_PROXY` | — | default HTTP(S) proxy for new nodes; `proxy start` sets it |
 | `SYNC_INTERVAL` | `30` | seconds between proxy-domain syncs (node manager) |
 | `PROXY_MODE` | `allowlist` | edge proxy: `allowlist` or `open`; private ranges are always blocked |
