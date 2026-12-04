@@ -46,6 +46,8 @@ jobs:
       - run: make unit
       - name: tests/help.sh (bin/khaos; neither root nor a khaos host)
         run: make bin && tests/help.sh
+      - name: tests/pins.sh (khaos-node's pins against made-up releases, no network)
+        run: tests/pins.sh
 
   # the sandbox tests: on pull requests to main, on main, and on demand
   images:

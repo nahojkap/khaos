@@ -102,7 +102,8 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
   tags (`.github/workflows/node-release.yml`: amd64+arm64 to ghcr.io, cosign keyless,
   a GitHub release never marked latest). `khaos.node-interface` (on khaos-base, cleared on
   the controller and node manager) changes only on an incompatible change to what khaos
-  relies on in a node; `khaos.tool.*` are the pinned versions.
+  relies on in a node; `khaos.tool.*` are the pinned versions, bumped by a weekly pull
+  request (`node-pins.yml`, `images/khaos-node/pins.sh`; `tests/pins.sh` tests it).
 - CI (`.github/workflows/ci.yml`): `make lint` on every push; `make test`, `make demo-core`
   and each suite as its own job on pull requests to main and on main, straight on
   GitHub-hosted runners (throwaway VMs, the one place besides this container where the
