@@ -262,3 +262,26 @@ func TestGate(t *testing.T) {
 		t.Errorf("exit %d, %q", code, errOut.String())
 	}
 }
+
+// the reference has a section for every command, and the help's other parts
+func TestMarkdown(t *testing.T) {
+	r := run(t, nil, "help", "--markdown")
+	if r.exit != 0 || !strings.HasPrefix(r.out, "# Command reference\n") {
+		t.Fatalf("%+v", r)
+	}
+	for _, c := range Table() {
+		if strings.Contains(c.Path, " ") || c.Run != nil || c.Manager != nil {
+			if !strings.Contains(r.out, "\n### khaos "+c.Path+"\n") {
+				t.Errorf("no section for %s", c.Path)
+			}
+		}
+	}
+	for _, want := range []string{"| `-H ID[,ID]` |", "## Which host\n", "\nMounts (node add;", "| `--ssh-config` | also in your ~/.ssh/config and known_hosts |"} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("no %q", want)
+		}
+	}
+	if r := run(t, nil, "help", "node", "--markdown"); r.exit != 2 || !strings.Contains(r.err, "help --markdown: every command, no COMMAND") {
+		t.Errorf("with a command: %+v", r)
+	}
+}

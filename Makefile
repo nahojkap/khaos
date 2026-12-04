@@ -28,7 +28,7 @@ $(error usage: make suite SUITE=<one of: $(SUITES)>)
 endif
 endif
 
-.PHONY: help lint go-lint unit bin images hostbin up test demo demo-core suite down clean
+.PHONY: help lint go-lint unit bin images hostbin up test demo demo-core suite down clean docs
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -100,6 +100,11 @@ go-lint: ## golangci-lint; go.mod and go.sum tidy; khaos builds for every platfo
 	$(GO_RUN) $(GO_IMAGE) go mod tidy -diff
 	for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do \
 	  $(GO_RUN) -e CGO_ENABLED=0 -e GOOS=$${p%/*} -e GOARCH=$${p#*/} $(GO_IMAGE) go build -o /dev/null ./cmd/khaos || exit 1; done
+	@echo "the docs: the command reference current (make docs), links resolve, every page reachable from the README"
+	$(GO_RUN) $(GO_IMAGE) go test -count=1 -run 'TestDocs|TestAnchor' ./internal/cli
+
+docs: ## docs/reference/commands.md, from the command table (make lint checks it's current)
+	$(GO_RUN) $(GO_IMAGE) go run ./cmd/khaos help --markdown >docs/reference/commands.md
 
 unit: ## Go's unit tests; the docker package's also against this Docker, with a container of their own
 	$(GO_RUN) $(GO_IMAGE) go test -race ./...

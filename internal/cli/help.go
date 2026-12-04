@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -65,6 +66,13 @@ func columns(b *strings.Builder, rows [][2]string) {
 }
 
 func runHelp(_ context.Context, in *Input) error {
+	if _, ok := in.Options["--markdown"]; ok {
+		if len(in.Args) > 0 {
+			return usage("help", in, errors.New("help --markdown: every command, no COMMAND"))
+		}
+		in.App.UI.Printf("%s", markdown(in.App.Table))
+		return nil
+	}
 	if len(in.Args) == 0 {
 		in.App.UI.Printf("%s", overview(in.App.Table))
 		return nil
@@ -97,4 +105,82 @@ func groupHelp(g *Command, table []*Command) string {
 	columns(&b, rows)
 	fmt.Fprintf(&b, "\nMore: khaos help %s COMMAND\n", g.Path)
 	return b.String()
+}
+
+// markdown is every command's help as one Markdown page, docs/reference/commands.md:
+// from the table, as 'khaos help' has it, so the two can't drift ('make docs'; lint
+// checks it's current).
+func markdown(table []*Command) string {
+	var b strings.Builder
+	b.WriteString("# Command reference\n\n")
+	b.WriteString("Every khaos command, its options and examples: generated from khaos's command\n")
+	b.WriteString("table (`make docs`, which runs `khaos help --markdown`), so it says what `khaos help`\n")
+	b.WriteString("says. Don't edit it by hand. How `-H` and the rest choose a host:\n")
+	b.WriteString("[`khaos help hosts`](#which-host).\n\n")
+	b.WriteString("Usage: `" + overviewUsage + "`\n\n")
+	options(&b, globalOptions)
+	var groups, others []*Command
+	for _, c := range table {
+		switch {
+		case !strings.Contains(c.Path, " ") && c.Run == nil && c.Manager == nil:
+			groups = append(groups, c)
+		case !strings.Contains(c.Path, " "):
+			others = append(others, c)
+		}
+	}
+	for _, g := range groups {
+		summary := g.Summary
+		if !strings.HasPrefix(summary, "khaos") { // khaos is lowercase, even first
+			summary = strings.ToUpper(summary[:1]) + summary[1:]
+		}
+		fmt.Fprintf(&b, "## %s\n\n%s.\n\n", g.Path, summary)
+		if t, ok := topic(g.Path); ok {
+			fmt.Fprintf(&b, "```text\n%s```\n\n", t)
+		}
+		for _, c := range table {
+			if strings.HasPrefix(c.Path, g.Path+" ") {
+				command(&b, c)
+			}
+		}
+	}
+	b.WriteString("## Other commands\n\n")
+	for _, c := range others {
+		command(&b, c)
+	}
+	if t, ok := topic("hosts"); ok {
+		fmt.Fprintf(&b, "## Which host\n\n```\n%s```\n", t)
+	}
+	return b.String()
+}
+
+// command is one command's section of the reference.
+func command(b *strings.Builder, c *Command) {
+	parts := []string{"khaos", c.Path}
+	if c.Args != "" {
+		parts = append(parts, c.Args)
+	}
+	if len(c.Options) > 0 {
+		parts = append(parts, "[OPTIONS]")
+	}
+	fmt.Fprintf(b, "### khaos %s\n\n`%s`\n\n%s\n\n", c.Path, strings.Join(parts, " "), c.Summary)
+	options(b, c.Options)
+	if len(c.Examples) > 0 {
+		b.WriteString("```sh\n")
+		for _, e := range c.Examples {
+			b.WriteString(e + "\n")
+		}
+		b.WriteString("```\n\n")
+	}
+}
+
+// options is an options table; nothing for none.
+func options(b *strings.Builder, opts []Option) {
+	if len(opts) == 0 {
+		return
+	}
+	b.WriteString("| Option | |\n|---|---|\n")
+	for _, o := range opts {
+		fmt.Fprintf(b, "| `%s` | %s |\n", o.label(), strings.ReplaceAll(o.Summary, "|", `\|`))
+	}
+	b.WriteString("\n")
 }
