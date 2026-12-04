@@ -1,6 +1,6 @@
 FROM mcr.microsoft.com/devcontainers/base:debian
 
-# Everything khaos-setup.sh, khaos-nodes.sh and their tests use, plus lint tools
+# Everything khaos-setup.sh, khaos and their tests use, plus lint tools
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       iptables iproute2 wireguard-tools \

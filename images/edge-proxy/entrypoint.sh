@@ -10,7 +10,7 @@
 #   PROXY_MAX_FDS   open-file limit for Squid (default 65536, capped at the hard limit)
 #
 # The allow-list is /etc/squid/allow/allowed-domains (mounted from the host,
-# managed with 'khaos-nodes.sh proxy domains ...'): one per line,
+# managed with 'khaos proxy domains ...'): one per line,
 # "example.com" = exactly that host, ".example.com" = it and all subdomains.
 set -euo pipefail
 

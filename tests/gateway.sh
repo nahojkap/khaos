@@ -60,7 +60,7 @@ refused "CONTROLLER_TAILSCALE must be 0 or 1" ks "$bad_t" apply
 
 step "3. controller start: refused with peers (khaos.conf, or the peers file) and no gateway"
 refused "this host has WireGuard peers, so its controller must be a Tailscale gateway" \
-  sudo env CONF="$peers_t" ./khaos-nodes.sh controller start
+  sudo env CONF="$peers_t" ./bin/khaos controller start
 printf '%s\n' "# test" "$PEER" | sudo tee "$STATE/peers" >/dev/null
 refused "this host has WireGuard peers" kn controller start
 refused "this host has WireGuard peers" ctl_gate   # the node manager's check (a gateway passes: unit tests)

@@ -9,9 +9,9 @@
 #
 # and manages khaos nodes on any host through its node manager, once its host key is
 # recorded (compare the fingerprint with 'khaos manager status' on that host):
-#   khaos-nodes host add 1; khaos-nodes host add 2
-#   khaos-nodes -H 1,2 node list
-#   khaos-nodes -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
+#   khaos host add 1; khaos host add 2
+#   khaos -H 1,2 node list
+#   khaos -H 2 node add web --key-file ~/.ssh/id_ed25519.pub
 #
 # Prerequisites in the Tailscale admin console:
 #   - each gateway's route (10.21.<ID>.0/24) approved

@@ -1,6 +1,6 @@
 # khaos-controller: the controller image (never for khaos nodes) — each host's one
-# controller, ctl: khaos-node plus khaos-nodes (manage khaos nodes on any
-# host via its node manager: khaos-nodes -H <id>; defaults to its own host), tmux, jq,
+# controller, ctl: khaos-node plus khaos (manage khaos nodes on any host via its node
+# manager: khaos -H <id>; defaults to its own host), tmux, jq,
 # rsync — and Tailscale, which links remote clients to the controller networks; khaos is
 # never advertised or forwarded to.
 #
@@ -18,9 +18,9 @@
 #
 # Build (after khaos-base, the khaos-node image without its agent CLIs: see
 # images/khaos-node/Dockerfile, and khaos-bin: images/khaos-bin/Dockerfile), from the
-# folder holding khaos-nodes.sh:
+# folder holding khaos:
 #   docker build -f images/controller-node/Dockerfile -t khaos-controller .
-# Controller: sudo ./khaos-nodes.sh controller start --key-file ~/.ssh/id_ed25519.pub
+# Controller: sudo khaos controller start --key-file ~/.ssh/id_ed25519.pub
 #             (settings, e.g. CONTROLLER_TAILSCALE=1 for the gateway, in khaos.conf)
 # Remote:     see images/controller-node/remote-client.compose.yaml
 #
@@ -49,9 +49,7 @@ COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/lo
 COPY images/controller-node/ts-entrypoint.sh /usr/local/bin/ts-entrypoint.sh
 COPY images/controller-node/ts-nat.sh /usr/local/bin/khaos-ts-nat
 COPY --from=khaosbin /khaos /usr/local/bin/khaos
-COPY khaos-nodes.sh /opt/khaos/khaos-nodes.sh
-RUN chmod 755 /usr/local/bin/ts-entrypoint.sh /usr/local/bin/khaos-ts-nat /opt/khaos/khaos-nodes.sh \
- && ln -s /opt/khaos/khaos-nodes.sh /usr/local/bin/khaos-nodes
+RUN chmod 755 /usr/local/bin/ts-entrypoint.sh /usr/local/bin/khaos-ts-nat
 
 ENV TS_MODE=off \
     TS_STATE_DIR=/var/lib/tailscale \

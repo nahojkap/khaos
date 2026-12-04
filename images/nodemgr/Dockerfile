@@ -1,8 +1,8 @@
 # khaos-nodemgr: the node manager. One per host, on the CONTROLLER network, started
-# with 'khaos-nodes.sh manager start'. Lets controllers anywhere (other hosts, remote
+# with 'khaos manager start'. Lets controllers anywhere (other hosts, remote
 # controllers via Tailscale) add/remove/manage this host's KHAOS nodes over SSH:
 #
-#   khaos-nodes.sh -H <host-id> node add web --key-file ~/.ssh/id_ed25519.pub
+#   khaos -H <host-id> node add web --key-file ~/.ssh/id_ed25519.pub
 #
 # It holds the Docker socket and /etc/khaos, so SSH is locked down: one user
 # (nodemgr), key-only, no shell, no tty, no forwarding, no sftp — every login runs
@@ -45,13 +45,13 @@ COPY --from=khaosbin /khaos /usr/local/bin/khaos
 COPY khaos-setup.sh /opt/khaos/
 
 # nodemgr may run exactly one thing as root: the gate, 'khaos gate'
-COPY images/nodemgr/sudoers /etc/sudoers.d/khaos-nodes
+COPY images/nodemgr/sudoers /etc/sudoers.d/khaos-gate
 
 COPY images/nodemgr/sshd_config /etc/ssh/sshd_config
 # modes set here, not with COPY --chmod: that needs BuildKit (Docker 20's default builder lacks it)
 RUN chmod 755 /opt/khaos/khaos-setup.sh \
- && chown root:root /etc/sudoers.d/khaos-nodes && chmod 440 /etc/sudoers.d/khaos-nodes \
- && visudo -cf /etc/sudoers.d/khaos-nodes >/dev/null
+ && chown root:root /etc/sudoers.d/khaos-gate && chmod 440 /etc/sudoers.d/khaos-gate \
+ && visudo -cf /etc/sudoers.d/khaos-gate >/dev/null
 
 ENV SSH_USER=nodemgr \
     SSH_SUDO=0 \
