@@ -42,8 +42,13 @@ func (e *engine) APIVersion(ctx context.Context) (string, error) {
 }
 
 func (e *engine) Containers(ctx context.Context, label string) ([]Container, error) {
+	return e.list(ctx, "label", label)
+}
+
+// list is every container, stopped ones too, that the filter matches, sorted by name.
+func (e *engine) list(ctx context.Context, filter, value string) ([]Container, error) {
 	res, err := e.c.ContainerList(ctx, client.ContainerListOptions{
-		All: true, Filters: make(client.Filters).Add("label", label),
+		All: true, Filters: make(client.Filters).Add(filter, value),
 	})
 	if err != nil {
 		return nil, err
@@ -61,6 +66,15 @@ func (e *engine) Containers(ctx context.Context, label string) ([]Container, err
 	}
 	slices.SortFunc(out, func(a, b Container) int { return cmp.Compare(a.Name, b.Name) })
 	return out, nil
+}
+
+func (e *engine) Attached(ctx context.Context, net string) ([]Container, error) {
+	return e.list(ctx, "network", net)
+}
+
+func (e *engine) Start(ctx context.Context, name string) error {
+	_, err := e.c.ContainerStart(ctx, name, client.ContainerStartOptions{})
+	return notFound(err)
 }
 
 func (e *engine) Container(ctx context.Context, name string) (Container, error) {
@@ -88,6 +102,18 @@ func (e *engine) Container(ctx context.Context, name string) (Container, error) 
 	if r.HostConfig != nil {
 		for _, b := range r.HostConfig.PortBindings[network.MustParsePort("22/tcp")] {
 			c.SSHPorts = append(c.SSHPorts, b.HostPort)
+		}
+		for p, bs := range r.HostConfig.PortBindings {
+			for _, b := range bs {
+				ip := "0.0.0.0"
+				if b.HostIP.IsValid() {
+					ip = b.HostIP.String()
+				}
+				if c.Published == nil {
+					c.Published = map[string][]string{}
+				}
+				c.Published[p.String()] = append(c.Published[p.String()], ip+":"+b.HostPort)
+			}
 		}
 	}
 	// Docker also finds a container by an ID's prefix, which a node name can look like
@@ -278,6 +304,28 @@ func (e *engine) create(ctx context.Context, s Spec) (string, error) {
 		// {} as the docker CLI sends it: some daemons keep a nil map as null, and
 		// '{{index .HostConfig.PortBindings …}}' on null fails (khaos-nodes.sh's cmd_info)
 		PortBindings: network.PortMap{},
+		CapAdd:       s.CapAdd,
+		Sysctls:      s.Sysctls,
+	}
+	for _, d := range s.Devices {
+		hc.Devices = append(hc.Devices, container.DeviceMapping{PathOnHost: d, PathInContainer: d, CgroupPermissions: "rwm"})
+	}
+	for _, p := range s.Ports {
+		port, err := network.ParsePort(p.Port)
+		if err != nil {
+			return "", fmt.Errorf("port %q: %w", p.Port, err)
+		}
+		b := network.PortBinding{HostPort: p.HostPort}
+		if p.HostIP != "" {
+			if b.HostIP, err = netip.ParseAddr(p.HostIP); err != nil {
+				return "", fmt.Errorf("address %q: %w", p.HostIP, err)
+			}
+		}
+		if cfg.ExposedPorts == nil {
+			cfg.ExposedPorts = network.PortSet{}
+		}
+		cfg.ExposedPorts[port] = struct{}{}
+		hc.PortBindings[port] = append(hc.PortBindings[port], b)
 	}
 	if s.PidsLimit > 0 {
 		hc.PidsLimit = &s.PidsLimit

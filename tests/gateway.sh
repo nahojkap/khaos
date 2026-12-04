@@ -63,8 +63,7 @@ refused "this host has WireGuard peers, so its controller must be a Tailscale ga
   sudo env CONF="$peers_t" ./khaos-nodes.sh controller start
 printf '%s\n' "# test" "$PEER" | sudo tee "$STATE/peers" >/dev/null
 refused "this host has WireGuard peers" kn controller start
-refused "this host has WireGuard peers" mgr_fn 'controller_check admin 1 0 0 0 "" "" ""'
-mgr_fn 'controller_check admin 1 1 0 1 "" "" ""' || fail "a gateway with peers was refused"
+refused "this host has WireGuard peers" ctl_gate   # the node manager's check (a gateway passes: unit tests)
 restore_peers
 kn controller start >/dev/null   # no peers: fine without a gateway
 

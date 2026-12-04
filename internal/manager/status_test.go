@@ -42,7 +42,7 @@ func healthy(t *testing.T) *fixture {
 	return f
 }
 
-func status(t *testing.T, f *fixture) (string, error) {
+func runStatus(t *testing.T, f *fixture) (string, error) {
 	t.Helper()
 	err := f.m.Status(context.Background())
 	return f.ui.Stdout(), err
@@ -58,7 +58,7 @@ func has(t *testing.T, out, re string) {
 
 func TestStatusHealthy(t *testing.T) {
 	f := healthy(t)
-	out, err := status(t, f)
+	out, err := runStatus(t, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestStatusWarnings(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.state, LogName)); err != nil {
 		t.Fatal(err)
 	}
-	out, err := status(t, f)
+	out, err := runStatus(t, f)
 	if err != nil {
 		t.Fatalf("warnings only: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestStatusWarnings(t *testing.T) {
 	delete(f.engine.Images, "khaos-nodemgr:latest")
 	f.engine.All[0].Labels[model.LabelConf] = ""
 	f.m.Color = true
-	out, _ = status(t, f)
+	out, _ = runStatus(t, f)
 	has(t, out, `  ok mounts     host folders for --mount: /srv/a /srv/b`)
 	has(t, out, `  \x1b\[1;33m!!\x1b\[0m image      khaos-nodemgr:latest isn't on this host any more \(it runs 0123456789ab\)`)
 	has(t, out, `  \x1b\[1;33m!!\x1b\[0m conf       started with another khaos.conf, not .*`)
@@ -138,7 +138,7 @@ func TestStatusBroken(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := healthy(t)
 			c.prep(f)
-			out, err := status(t, f)
+			out, err := runStatus(t, f)
 			if what(err) != "the node manager isn't all right: the xx lines" {
 				t.Errorf("%v", err)
 			}
@@ -163,7 +163,7 @@ func TestStatusSync(t *testing.T) {
 	}
 	f := healthy(t)
 	f.m.Peers = ids("12", "7", "1", "7")
-	out, err := status(t, f)
+	out, err := runStatus(t, f)
 	if what(err) != "the node manager isn't all right: the xx lines" {
 		t.Errorf("no sync key: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestStatusSync(t *testing.T) {
 	if err := os.Chtimes(down, at, at); err != nil {
 		t.Fatal(err)
 	}
-	out, err = status(t, f)
+	out, err = runStatus(t, f)
 	if err != nil {
 		t.Errorf("a warning only: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestStatusSync(t *testing.T) {
 	}
 	f.engine.All[0].State = "exited"
 	*f.ui = uitest.Recorder{}
-	out, _ = status(t, f)
+	out, _ = runStatus(t, f)
 	has(t, out, `  xx sync       host 7: not syncing \(the manager isn't running\)`)
 	has(t, out, `  xx sync       host 12: not syncing \(the manager isn't running\)`)
 }
@@ -200,7 +200,7 @@ func TestStatusSync(t *testing.T) {
 func TestStatusDockerDown(t *testing.T) {
 	f := healthy(t)
 	f.engine.Err = errors.New("no daemon")
-	if _, err := status(t, f); what(err) != "can't look at nodemgr" {
+	if _, err := runStatus(t, f); what(err) != "can't look at nodemgr" {
 		t.Errorf("%v", err)
 	}
 }

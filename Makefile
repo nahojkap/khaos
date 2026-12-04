@@ -106,7 +106,7 @@ unit: ## Go's unit tests; the docker package's also against this Docker, with a 
 	$(GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock -e KHAOS_TEST_CONTAINER=khaos-unit \
 	  -e KHAOS_TEST_IMAGE=$(GO_IMAGE) -e KHAOS_TEST_REMOVE=khaos-unit-rm \
 	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; \
-	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad khaos-unit-new >/dev/null 2>&1; exit $$rc
+	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad khaos-unit-new khaos-unit-gw >/dev/null 2>&1; exit $$rc
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh up
@@ -123,15 +123,14 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	@echo "--- the node manager is always at .4 (no --ip)"
 	$(SUDO) ./khaos-nodes.sh manager start --ip 10.21.1.9 2>&1 | grep -q "unknown option '--ip'"
 	[ "$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos-controller").IPAddress}}' nodemgr)" = 10.21.1.4 ]
-	@echo "--- the khaos binary: in the manager and controller images, its version their label's; unported commands go to the script"
+	@echo "--- the khaos binary: in the manager and controller images, its version their label's; khaos-nodes.sh in the manager runs nothing"
 	for i in khaos-nodemgr khaos-controller; do \
 	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
 	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
 	    || { echo "$$i: $$v"; exit 1; }; done
-	out=$$(docker exec nodemgr khaos node info nodemgr --machine 2>&1); \
-	  want=$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh node info nodemgr --machine 2>&1); \
-	  echo "$$out" | grep -qx "short=nodemgr.ctl.h1" && [ "$$out" = "$$want" ] \
-	    || { printf 'khaos:\n%s\nkhaos-nodes.sh:\n%s\n' "$$out" "$$want"; exit 1; }
+	for c in "node info nodemgr" "controller start" "volume list"; do \
+	  out=$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh $$c 2>&1); \
+	  echo "$$out" | grep -q "not in khaos-nodes.sh (the node manager's khaos runs it)" || { echo "$$c: $$out"; exit 1; }; done
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
@@ -155,7 +154,7 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	[ "$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos-controller").IPAddress}} {{.HostConfig.RestartPolicy.Name}}' ctl)" = "10.21.1.3 always" ]
 	@echo "--- apply again: nothing to change; --replace: recreated, same host key"
 	id=$$(docker inspect -f '{{.Id}}' ctl); \
-	  $(SUDO) ./khaos-nodes.sh controller start | grep -q 'ctl is up to date' && \
+	  $(SUDO) ./khaos-nodes.sh controller start 2>&1 | grep -q 'ctl is up to date' && \
 	  [ "$$(docker inspect -f '{{.Id}}' ctl)" = "$$id" ]
 	fp=$$(sudo ssh-keygen -lf $(STATE)/nodes/ctl/hostkeys/ssh_host_ed25519_key.pub); id=$$(docker inspect -f '{{.Id}}' ctl); \
 	  $(SUDO) ./khaos-nodes.sh controller start --replace && \
@@ -363,7 +362,7 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	sed -n '/>>> khaos-nodes: out /,/<<< khaos-nodes: out /p' ~/.ssh/config | grep -q '^  ProxyJump admin@10.21.1.3$$'
 	$(SUDO) ./khaos-nodes.sh node list 2>&1 | grep -q 'the controller ctl is exited'
 	@echo "    ('controller start' starts it again)"
-	$(SUDO) ./khaos-nodes.sh controller start | grep -q 'starting ctl'
+	$(SUDO) ./khaos-nodes.sh controller start 2>&1 | grep -q 'starting ctl'
 	$(SUDO) ./khaos-nodes.sh node remove out --purge --ssh-config
 	@echo "--- the controller is back for the rest of the demo"
 	for i in $$(seq 1 20); do ssh -o BatchMode=yes -o ConnectTimeout=2 admin@10.21.1.3 true 2>/dev/null && break; sleep 1; done
@@ -422,10 +421,10 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	$(SUDO) ./khaos-nodes.sh node add late --key-file $(KEY).pub 2>&1 | grep -q 'no controller yet'
 	@echo "--- 'controller start' brings it back with the same keys and host key, like 'manager start'"
 	sum=$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum); \
-	  $(SUDO) ./khaos-nodes.sh controller start | grep -q 'starting the controller ctl' && \
+	  $(SUDO) ./khaos-nodes.sh controller start 2>&1 | grep -q 'starting the controller ctl' && \
 	  [ "$$(docker inspect -f '{{.State.Running}}' ctl)" = true ] && \
 	  [ "$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum)" = "$$sum" ]
-	$(SUDO) ./khaos-nodes.sh controller stop | grep -q "keys kept; 'controller start' brings it back"
+	$(SUDO) ./khaos-nodes.sh controller stop 2>&1 | grep -q "keys kept; 'controller start' brings it back"
 	@echo "--- the old names are gone: 'controller apply' and 'controller remove'"
 	$(SUDO) ./khaos-nodes.sh controller apply 2>&1 | grep -q 'usage: .*controller start .*controller stop'
 	$(SUDO) ./khaos-nodes.sh controller remove 2>&1 | grep -q 'usage: .*controller start .*controller stop'

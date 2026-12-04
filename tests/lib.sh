@@ -42,6 +42,18 @@ mgr_fn() {
   docker exec -e CONF=/opt/khaos/khaos.conf -e NODEMGR=1 nodemgr bash -c \
     'set -euo pipefail; eval "$(sed "/^# -* main --\$/,\$d" /opt/khaos/khaos-nodes.sh)"; '"$1" _ "${@:2}"
 }
+# ctl_gate OPTION VALUE... — 'controller start' straight to the node manager's gate, as the
+# host's khaos-nodes.sh sends it: the dev conf's settings, with these instead. For refusals:
+# one that passes recreates the controller.
+ctl_gate() {
+  local -A opts=([--user]=admin [--sudo]=1 [--tailscale]=0 [--ts-routes]="" [--ts-ssh]=0
+              [--ts-dns]="1.1.1.1 9.9.9.9" [--wg-port]=51820 [--ts-port]="" [--ts-addr]=""
+              [--internet]=0 [--publish]="" [--proxy]="" [--image]=khaos-controller:latest)
+  while (( $# )); do opts[$1]=$2; shift 2; done
+  local a=(controller start) k
+  for k in "${!opts[@]}"; do a+=("$k" "${opts[$k]}"); done
+  printf '%s\0' "${a[@]}" | docker exec -i -e KHAOS_CALLER=host:test nodemgr /usr/local/bin/khaos gate
+}
 # mgr_script ARGS... — khaos-nodes.sh itself in the node manager, as the gate falls back to it
 mgr_script() { docker exec nodemgr /opt/khaos/khaos-nodes.sh "$@"; }
 conf_with() {   # conf_with LINE — a copy of the dev conf in /tmp, with LINE added (path on stdout)

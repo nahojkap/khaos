@@ -31,6 +31,9 @@ type Container struct {
 	Restarts  int
 	ExitCode  int      // its last
 	SSHPorts  []string // the host ports its 22/tcp is published on
+	// Published is where its ports are published, by "PORT/PROTO": "ADDR:PORT" each
+	// (ADDR 0.0.0.0 for every address), as 'docker port' shows them.
+	Published map[string][]string
 }
 
 // Image is what khaos reads of an image.
@@ -80,6 +83,10 @@ type Engine interface {
 	CopyFile(ctx context.Context, name, file string, data []byte, mode fs.FileMode) error
 	// Network is nil if the network is there, ErrNotFound if it isn't.
 	Network(ctx context.Context, name string) error
+	// Attached are the containers on a network, stopped ones too, sorted by name.
+	Attached(ctx context.Context, network string) ([]Container, error)
+	// Start starts a container that's there and stopped.
+	Start(ctx context.Context, name string) error
 }
 
 // Spec is a container to create.
@@ -105,6 +112,16 @@ type Spec struct {
 	CapDrop     []string // capabilities taken away ("ALL")
 	SecurityOpt []string // e.g. "no-new-privileges"
 	PidsLimit   int64    // 0: none
+	CapAdd      []string // capabilities given ("NET_ADMIN")
+	Devices     []string // host devices, at the same path, rwm ("/dev/net/tun")
+	Sysctls     map[string]string
+	Ports       []Port // published
+}
+
+// Port is a container's port published on the host: HostIP "" is every address.
+type Port struct {
+	HostIP, HostPort string
+	Port             string // "22/tcp", "41641/udp"
 }
 
 // Mount is a bind mount (Source a host path) or, with Tmpfs, a tmpfs.

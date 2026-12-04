@@ -39,7 +39,7 @@ docker inspect ctl nodemgr | matches -F "$TSKEY" && fail "the key is in docker i
 step "2. the gate takes it off the arguments; khaos-nodes.sh refuses it there"
 refused "controller: --ts-authkey more than once" host_gate controller start --ts-authkey a --ts-authkey b
 refused "controller: --ts-authkey needs a value" host_gate controller start --ts-authkey
-refused "--ts-authkey is read by the node manager's gate" mgr_fn 'cmd_controller start --ts-authkey x'
+refused "controller start: not in khaos-nodes.sh" mgr_script controller start --ts-authkey x
 out=$(kn controller start --ts-authkey "$TSKEY" 2>&1)
 grep -q -- "--ts-authkey on the command line ends up in your shell history" <<<"$out" || { echo "$out"; fail "no warning"; }
 

@@ -45,6 +45,8 @@ type Engine struct {
 	// OnCopy answers a CopyFile before it's recorded. Nil: it's copied.
 	OnCopy func(Copy) error
 	Copies []Copy
+	// Started are the Starts, in order: the container then runs.
+	Started []string
 }
 
 // Copy is a CopyFile the fake was asked for.
@@ -178,11 +180,52 @@ func (f *Engine) add(s docker.Spec, state string) error {
 	if i, ok := f.Images[s.Image]; ok {
 		img = i.ID
 	}
-	f.All = append(f.All, docker.Container{
+	c := docker.Container{
 		ID: "id-" + s.Name, Name: s.Name, Image: img, ImageRef: s.Image, State: state,
 		Labels: s.Labels, Env: s.Env, IPs: map[string]string{s.Network: s.IP},
-	})
+	}
+	for _, p := range s.Ports {
+		ip := cmp.Or(p.HostIP, "0.0.0.0")
+		if c.Published == nil {
+			c.Published = map[string][]string{}
+		}
+		c.Published[p.Port] = append(c.Published[p.Port], ip+":"+p.HostPort)
+		if p.Port == "22/tcp" {
+			c.SSHPorts = append(c.SSHPorts, p.HostPort)
+		}
+	}
+	f.All = append(f.All, c)
 	return nil
+}
+
+// Attached are the containers of All with an address on the network (an empty one too).
+func (f *Engine) Attached(_ context.Context, net string) ([]docker.Container, error) {
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	var out []docker.Container
+	for _, c := range f.All {
+		if _, ok := c.IPs[net]; ok {
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(a, b docker.Container) int { return cmp.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// Start records the start and makes the container running.
+func (f *Engine) Start(_ context.Context, name string) error {
+	if f.Err != nil {
+		return f.Err
+	}
+	for i := range f.All {
+		if f.All[i].Name == name {
+			f.All[i].State = "running"
+			f.Started = append(f.Started, name)
+			return nil
+		}
+	}
+	return fmt.Errorf("container %s: %w", name, docker.ErrNotFound)
 }
 
 // CopyFile records the copy into a container of All, unless OnCopy fails.

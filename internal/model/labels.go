@@ -16,6 +16,7 @@ const (
 	LabelTailscale  = "khaos.tailscale"
 	LabelMountRoots = "khaos.mount-roots" // the node manager's: MOUNT_ROOTS it has, comma-separated
 	LabelConf       = "khaos.conf"        // the node manager's: khaos.conf's path on the host
+	LabelCtlConfig  = "khaos.ctl-config"  // the controller's: a hash of what it was made from
 )
 
 // The values of LabelNode.

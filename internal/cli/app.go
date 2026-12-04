@@ -61,6 +61,10 @@ type App struct {
 	// OutColor: stdout is a terminal, and NO_COLOR isn't set.
 	OutColor bool
 	Sleep    func(time.Duration)
+	// LANAddr is the host's default route's address (lanAddr); Firewall its KHAOS-FWD
+	// chain (firewall).
+	LANAddr  func(ctx context.Context) string
+	Firewall func(ctx context.Context) (string, error)
 }
 
 // New is the real App.
@@ -72,6 +76,7 @@ func New(u ui.UI) *App {
 	}
 	a.RefreshDNS = a.refreshDNS
 	a.Home, a.HostDNS, a.Euid, a.Sleep = home(), a.hostDNS, os.Geteuid, time.Sleep
+	a.LANAddr, a.Firewall = lanAddr, firewall
 	if st, err := os.Stdout.Stat(); err == nil && os.Getenv("NO_COLOR") == "" {
 		a.OutColor = st.Mode()&os.ModeCharDevice != 0
 	}
@@ -126,9 +131,15 @@ func (a *App) run(ctx context.Context, g Globals, rest []string) error {
 		return a.runPorted(ctx, c, g, rest[n:])
 	}
 	if subs := a.local(rest[0]); subs != nil {
-		// a group whose commands run here: the script has none of it
-		if a.wantsHelp(c, rest[1:]) {
+		// a group with commands that run here: the script has none of it
+		if a.wantsHelp(c, rest[n:]) {
 			return nil
+		}
+		if c.Manager != nil {
+			return &errs.Error{
+				What: c.Path + ": runs in the node manager",
+				Fix:  []string{"on the host: khaos-nodes.sh " + c.Path + " …"},
+			}
 		}
 		return errs.Usagef(fmt.Sprintf("khaos %s %s …", rest[0], strings.Join(subs, "|")), "%s: %s", rest[0], strings.Join(subs, ", "))
 	}
@@ -149,14 +160,19 @@ func (a *App) match(args []string) (*Command, int) {
 	return c, n
 }
 
-// local are the commands of a group that run here (Run), by their last words; nil for
-// a group without any.
+// local are the commands of a group with one that runs here (Run), by their last
+// words; nil for a group without any.
 func (a *App) local(group string) []string {
 	var out []string
+	here := false
 	for _, x := range a.Table {
-		if words := strings.Fields(x.Path); len(words) > 1 && words[0] == group && x.Run != nil {
+		if words := strings.Fields(x.Path); len(words) > 1 && words[0] == group {
 			out = append(out, strings.Join(words[1:], " "))
+			here = here || x.Run != nil
 		}
+	}
+	if !here {
+		return nil
 	}
 	return out
 }
