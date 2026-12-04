@@ -30,3 +30,13 @@ const (
 
 // LabelImageVersion is the khaos version an infrastructure image belongs to.
 const LabelImageVersion = "org.opencontainers.image.version"
+
+// LabelNodeInterface is a node image's node interface: the version of what khaos relies on
+// inside a node (the entrypoint, sshd and /etc/ssh/trust/%u, creds.env, hc, /workspace).
+// khaos-base sets it; images built FROM khaos-node or khaos-base inherit it; the
+// controller's and node manager's images clear it.
+const LabelNodeInterface = "khaos.node-interface"
+
+// NodeInterfaces are the node interfaces this khaos runs: 'node add' refuses an image
+// with another, or none.
+var NodeInterfaces = []string{"1"}

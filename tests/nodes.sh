@@ -18,7 +18,7 @@ cleanup() {
   local n
   for n in "${NODES[@]}"; do kn node remove "$n" --purge >/dev/null 2>&1 || true; done
   docker exec ctl rm -f /tmp/k2 /tmp/k2.pub >/dev/null 2>&1 || true
-  docker rmi khaos-test-ctl:x >/dev/null 2>&1 || true
+  docker rmi khaos-test-ctl:x khaos-test-iface:9 khaos-test-iface:none >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 # login NODE [KEY-IN-CTL] — log in from ctl as admin, with ctl's key or the one given
@@ -119,6 +119,11 @@ refused "--env: 'X' — NAME=VALUE" kn node add kd --key-file "$KEY.pub" --env X
 docker tag khaos-controller:latest khaos-test-ctl:x
 refused "khaos-test-ctl:x is for the controller or the node manager only" kn node add kd --key-file "$KEY.pub" --image khaos-test-ctl:x
 refused "image 'khaos-none:x' not found" kn node add kd --key-file "$KEY.pub" --image khaos-none:x
+# not node images this khaos runs: another node interface, or none (built here, nothing pulled)
+printf 'FROM khaos-node:latest\nLABEL khaos.node-interface=9\n' | docker build -q -t khaos-test-iface:9 - >/dev/null
+printf 'FROM khaos-node:latest\nLABEL khaos.node-interface=""\n' | docker build -q -t khaos-test-iface:none - >/dev/null
+refused "its node interface is 9; this khaos runs 1" kn node add kd --key-file "$KEY.pub" --image khaos-test-iface:9
+refused "it has no khaos.node-interface label" kn node add kd --key-file "$KEY.pub" --image khaos-test-iface:none
 refused "container 'kc' exists — use --replace to recreate it" kn node add kc --key-file "$KEY.pub"
 gone kd
 sudo test ! -e "$STATE/nodes/kd" || fail "a refused add left kd's folder"

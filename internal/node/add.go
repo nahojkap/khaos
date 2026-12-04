@@ -267,6 +267,18 @@ func (n *Nodes) CheckImage(ctx context.Context, ref string) (string, error) {
 			return "", &errs.Error{What: ref + " is for the controller or the node manager only — never run it on khaos"}
 		}
 	}
+	// what khaos relies on in the node: an interface this khaos knows
+	if have := img.Labels[model.LabelNodeInterface]; !slices.Contains(model.NodeInterfaces, have) {
+		why := "it has no " + model.LabelNodeInterface + " label: it isn't built FROM khaos-node (or khaos-base)"
+		if have != "" {
+			why = fmt.Sprintf("its node interface is %s; this khaos runs %s", util.Printable(have), strings.Join(model.NodeInterfaces, ", "))
+		}
+		return "", &errs.Error{
+			What: "image '" + ref + "' isn't a khaos node image this khaos can run",
+			Why:  why,
+			Fix:  []string{"rebuild it FROM a current khaos-node, or use one: docker pull ghcr.io/nahojkap/khaos-node:latest (or make images)"},
+		}
+	}
 	return ref, nil
 }
 

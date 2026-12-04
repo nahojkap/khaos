@@ -55,8 +55,11 @@ func setupAdd(t *testing.T, cs ...docker.Container) *adder {
 	all := append([]docker.Container{node(Controller, model.KindController, "running"), mgr}, cs...)
 	a.fixture = setup(t, all...)
 	a.engine.Images = map[string]docker.Image{
-		"khaos-node:latest": {ID: "sha256:node"}, "mine:1": {ID: "sha256:mine"},
+		"khaos-node:latest": {ID: "sha256:node", Labels: map[string]string{model.LabelNodeInterface: "1"}}, "mine:1": {ID: "sha256:mine", Labels: map[string]string{model.LabelNodeInterface: "1"}},
 		"khaos-controller:latest": {ID: "sha256:ctl"}, "ctl-again:x": {ID: "sha256:ctl"}, "khaos-nodemgr:latest": {ID: "sha256:mgr"},
+		// not node images this khaos runs: no label, another interface, a cleared one
+		"plain:1": {ID: "sha256:plain"}, "future:1": {ID: "sha256:f", Labels: map[string]string{model.LabelNodeInterface: "2"}},
+		"cleared:1": {ID: "sha256:c", Labels: map[string]string{model.LabelNodeInterface: ""}},
 	}
 	a.vols = filepath.Join(a.state, "volumes")
 	a.lockFile = filepath.Join(a.vols, ".lock")
@@ -355,6 +358,9 @@ func TestAddRefused(t *testing.T) {
 		{img("khaos-controller:latest"), "khaos-controller:latest is for the controller or the node manager only — never run it on khaos"},
 		{img("ctl-again:x"), "ctl-again:x is for the controller or the node manager only"},
 		{img("khaos-nodemgr:latest"), "khaos-nodemgr:latest is for the controller or the node manager only"},
+		{img("plain:1"), "image 'plain:1' isn't a khaos node image this khaos can run"},
+		{img("future:1"), "image 'future:1' isn't a khaos node image this khaos can run"},
+		{img("cleared:1"), "image 'cleared:1' isn't a khaos node image this khaos can run"},
 		{noKeys, "no SSH keys given — use --key, --key-file or --github"},
 		{remoteMount, "--mount (host folders) only from the host itself"},
 		{many, "17 mounts — at most 16 per node"},
@@ -644,5 +650,24 @@ func TestAddStart(t *testing.T) {
 	a.engine.OnExec = func(dockertest.Call) (string, string, int) { return "", "", 127 }
 	if err := a.n.Add(ctx, spec("web")); err != nil || len(a.engine.Calls) != 1 || a.ui.Texts(uitest.Warn) != nil {
 		t.Errorf("%v %d %q", err, len(a.engine.Calls), a.ui.Texts(uitest.Warn))
+	}
+}
+
+// why an image isn't one this khaos runs, and what to do
+func TestCheckImageInterface(t *testing.T) {
+	a := setupAdd(t)
+	for ref, why := range map[string]string{
+		"plain:1":   "it has no khaos.node-interface label: it isn't built FROM khaos-node (or khaos-base)",
+		"cleared:1": "it has no khaos.node-interface label: it isn't built FROM khaos-node (or khaos-base)",
+		"future:1":  "its node interface is 2; this khaos runs 1",
+	} {
+		_, err := a.n.CheckImage(context.Background(), ref)
+		var e *errs.Error
+		if !errors.As(err, &e) || e.Why != why || !strings.Contains(strings.Join(e.Fix, " "), "FROM a current khaos-node") {
+			t.Errorf("%s: %+v", ref, err)
+		}
+	}
+	if got, err := a.n.CheckImage(context.Background(), "mine:1"); err != nil || got != "mine:1" {
+		t.Errorf("mine:1: %q %v", got, err)
 	}
 }
