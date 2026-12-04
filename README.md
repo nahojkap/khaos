@@ -1088,34 +1088,10 @@ drops it from the environment: `sudo env CONF=/path/khaos.conf ./khaos-setup.sh 
 | `hosts` / `dns-watch` | regenerate DNS records now / keep them in sync |
 | `install-service` | systemd units for boot and DNS sync |
 
-**`khaos`** — `[-H ID[,ID]] [-i KEY] [-J JUMP] [--via ADDR] [--debug] <command>` (`khaos help`, `khaos help COMMAND`)
-
-| Command | |
-|---|---|
-| `node add NAME [options] [-- CMD…]` | create a khaos node (`--ip`, `--alias`, `--user`, `--no-sudo`, `--proxy`, `--env NAME=VALUE`, `--run-as`, `--image`, `--replace`, `--ssh-config`, `--tag`/`--no-tags`, `--creds all\|none\|P,…`); needs the host's controller. Its home and `/workspace` are kept on the host; `--replace` keeps them, its host key and its keys (unless new ones are given). `--image`: built `FROM khaos-node` (its `khaos.node-interface` label must be one this khaos runs; never the controller's or node manager's image) |
-| `node add … --workspace V` · `--volume V:DST[:ro\|:rw]` · `--tmpfs DST[:SIZE]` · `--mount SRC:DST[:ro\|:rw]` | mounts ([Shared data](#shared-data-volumes-tmpfs-host-folders)); `--replace` keeps each kind unless given anew or cleared with `--no-workspace` / `--no-volumes` / `--no-tmpfs` / `--no-mounts`. `--mount`: host only |
-| `volume create V [--owner UID:GID] [--mode MODE]` · `volume list` · `volume remove V` | managed volumes on a host (also with `-H`; several IDs only for `list`); `remove` deletes the data and is refused while a node uses it |
-| `cred set P [--value-file F\|-] [--tag T] [--nodes LIST]` · `cred remove P` · `cred list` · `cred push\|clear [--tag T] [--nodes LIST]` | credentials (P: `claude`, `copilot`, `codex`, `gemini`, `github`), stored per host and written into khaos nodes ([Credentials](#credentials-log-in-once-per-host)); also with `-H` |
-| `cred login claude [--to IDS] [--tag T] [--nodes LIST]` · `cred share P --to IDS […]` | sign in with `claude setup-token` in a throwaway container / send this host's value to other hosts (host only) |
-| `node add … --trust-group G[:lead]` · `--no-trust-group` | join (as a member, or its lead) or leave a trust group ([Trust groups](#trust-groups-nodes-that-drive-each-others-terminals)); kept on `--replace` |
-| `trust-group list [G]` · `apply [G]` · `rekey NODE` | members and their state / write their files again / a new trust key (also with `-H`; several IDs only for `list`) |
-| `-H A,B[,…] trust-group link G` · `unlink G` | one group across those hosts (every pair), through each node manager with your access; a snapshot of each side |
-| `node keys NAME` | replace (`--append`, `--clear`) authorized keys, live |
-| `node remove NAME [--purge] [--ssh-config]` | remove a node; its home and `/workspace` are kept. `--purge` deletes them too, with its keys and host key |
-| `node info NAME` / `node list` | details, mounts, tags, trust group, known_hosts line, ssh config / all nodes (with `MOUNTS` and `TAGS` columns) |
-| `node status [NAME…]` | khaos nodes: state, health (sshd), since when, restarts, and whether their image was rebuilt since they started (then `node add NAME --replace`). Exit 1 if one is stopped or unhealthy; also with `-H` |
-| `--ssh-config` on `node add`, `node remove`, `controller start`, `controller stop`, `manager start`, `manager stop` | right after the command, write the node into your `~/.ssh/config` (marked block) and its host key into `~/.ssh/known_hosts` — or take both out again. Replaces old entries for its names and IP (Docker reuses IPs). `ProxyJump` is your `-J` / `KHAOS_JUMP`, on a host too (under sudo: `--preserve-env=KHAOS_JUMP`), else on a host that host's `ctl` (its host key pinned too); none in a controller, and none for `ctl`'s own entry (its fixed address). Handled where you type it (with `-H` from a controller), never sent to the node manager; needs a single host; under sudo it edits the invoking user's files |
-| `controller start [key options] [--ts-authkey-file FILE] [--replace]` | create or update the host's one controller, `ctl` at `.3`, from `CONTROLLER_*` in `khaos.conf` (host only). Recreated only when its settings or image changed; keeps its host key and keys; starts it if stopped. Refused while anything else is on the controller network |
-| `controller stop [--purge]` | remove its container, keeping its keys and host key (`--purge`: those too); `controller start` brings it back (host only; refused while khaos nodes exist) |
-| `manager start [key options]` / `manager stop` | the node manager, always at `.4` (host only); its image must be `bin/khaos`'s version |
-| `controller status` · `manager status` | health checks, one line each: `ok`, `!!` (works, but look at it) or `xx` (broken; exit 1). Read straight from Docker on the host, so they work while the node manager is down (host only). **Controller:** running and healthy; made from `khaos.conf` as it is now (else `controller start`); its keys; as a gateway: logged in, its subnet route approved, the tunnel relayed, and how it reaches each peer's gateway: direct, through Tailscale's relay (slower), offline, missing from the tailnet, or through the khaos tunnel itself (a loop: Tailscale inside the tunnel that runs over Tailscale). **Manager:** running and healthy; current image, `khaos.conf` and `MOUNT_ROOTS` (else `manager start`); its khaos is the host's version (`bin/khaos`); its keys; the proxy-domain sync with each peer host; its last log entry |
-| `manager logs [N]` | the node manager's audit log: every node, volume, cred, trust-group and proxy command, the host's own too, secrets redacted (host only; also in `docker logs nodemgr`) |
-| `proxy start [--mode allowlist\|open] [--ip IP]` / `proxy stop` | the edge proxy (host only). `start` also brings `khaos.conf` in line: `"tcp:IP:3128"` in `KHAOS_TO_EDGE` / `CTRL_TO_EDGE` if not already allowed (then `khaos-setup.sh apply`), and `NODE_PROXY=http://IP:3128` |
-| `proxy start --update-nodes` | give existing khaos nodes without a proxy the settings in `/etc/profile.d/khaos-proxy.sh`: new SSH sessions use it. A container's environment can't change, so the node's app gets it only when the node is recreated (`node add NAME --replace`, with `NODE_PROXY` set). Nodes with their own `--proxy` are left alone |
-| `proxy domains list` · `add [--local] DOMAIN…` · `remove [--local] DOMAIN…` | allowed domains: global (synced) or this host only (also with `-H`) |
-| `proxy sync` | pull the other hosts' lists now (also with `-H`) |
-| `proxy logs [N]` | recent proxy requests (also with `-H`) |
-| `host add ID [--via ADDR] [--fingerprint SHA256:…] [--replace]` · `host import FILE\|-` · `host list` · `host remove ID` | the node managers' host keys this client trusts: `-H` reaches only those ([Managing nodes](#managing-nodes)) |
+**`khaos`**: every command, its options and examples, as `khaos help` has them:
+[docs/reference/commands.md](docs/reference/commands.md) (generated from khaos's command
+table). On a terminal: `khaos help`, `khaos help GROUP`, `khaos COMMAND --help`, and
+`khaos help hosts` for how `-H` and the rest pick a host.
 
 **`Host key verification failed` on a jump.** The controller you jump through was
 recreated with a new host key (`controller stop --purge`, then `start`) and
