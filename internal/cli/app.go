@@ -325,6 +325,14 @@ func unknown(name string) error {
 func runGate(ctx context.Context, in *Input) error { return in.App.Gate().Run(ctx) }
 
 func runVersion(_ context.Context, in *Input) error {
+	if _, ok := in.Options["--images"]; ok {
+		// what khaos runs, for khaos-setup.sh (the WireGuard image) and the curious
+		for _, name := range version.Infrastructure {
+			in.App.UI.Printf("%s=%s\n", name, version.Image(name))
+		}
+		in.App.UI.Printf("node=%s\n", version.NodeImage())
+		return nil
+	}
 	in.App.UI.Printf("khaos %s\n", version.Version)
 	return nil
 }

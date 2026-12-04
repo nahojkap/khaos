@@ -22,6 +22,7 @@ import (
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 // What the host does around a command, which its node manager can't: khaos.conf is
@@ -160,7 +161,7 @@ func ctlSettings(cf *conf.Conf) controller.Settings {
 		TSSSH: scalar(cf, "CONTROLLER_TS_SSH", "0"), TSDNS: scalar(cf, "TS_GATEWAY_DNS", "1.1.1.1 9.9.9.9"),
 		WGPort: scalar(cf, "WG_PORT", "51820"), TSPort: scalar(cf, "CONTROLLER_TS_PORT", ""),
 		Internet: scalar(cf, "CONTROLLER_INTERNET", "0"), Publish: scalar(cf, "CONTROLLER_PUBLISH", ""),
-		Proxy: scalar(cf, "NODE_PROXY", ""), Image: scalar(cf, "CONTROLLER_IMAGE", "khaos-controller:latest"),
+		Proxy: scalar(cf, "NODE_PROXY", ""), Image: scalar(cf, "CONTROLLER_IMAGE", version.Image("controller")),
 	}
 }
 

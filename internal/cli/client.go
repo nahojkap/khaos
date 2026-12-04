@@ -436,7 +436,7 @@ func (a *App) managerReady(ctx context.Context, d docker.Engine, h *host) error 
 		theirs = "an unknown version"
 	}
 	what := fmt.Sprintf("the node manager runs khaos %s, not this khaos's %s", theirs, version.Version)
-	want, _ := confValue(h.conf, "NODE_MGR_IMAGE", "khaos-nodemgr:latest", model.ImageRE)
+	want, _ := confValue(h.conf, "NODE_MGR_IMAGE", version.Image("nodemgr"), model.ImageRE)
 	if img, err := d.Image(ctx, want); err != nil || img.ID != c.Image {
 		return &errs.Error{What: what, Why: "it was made from an older image than " + want, Fix: []string{"recreate it: khaos manager start"}}
 	}

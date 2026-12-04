@@ -508,7 +508,10 @@ func Table() []*Command {
 		},
 		{
 			Path: "version", Summary: "The version of this khaos.", Run: runVersion,
-			Examples: []string{"khaos version"},
+			Options: []Option{
+				{"--images", "", "the images it runs (a release's: by digest), NAME=REF lines"},
+			},
+			Examples: []string{"khaos version", "khaos version --images"},
 		},
 		{
 			Path: "help", Args: "[COMMAND]", Summary: "This help, or a command's.", MaxArgs: 2, Run: runHelp,

@@ -174,7 +174,7 @@ func runCredLoginCreate(ctx context.Context, in *Input) error {
 // check and the proxy's domains.
 func loginSettings(in *Input, e docker.Engine) (*cred.Login, error) {
 	cf := in.Request.Conf
-	n := &node.Nodes{Docker: e}
+	n := &node.Nodes{Docker: e, UI: in.App.UI} // its UI says when it pulls the image
 	if err := addSettings(in, n); err != nil {
 		return nil, err
 	}

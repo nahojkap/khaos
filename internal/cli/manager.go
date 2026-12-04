@@ -91,8 +91,11 @@ func mgr(in *Input, path string) (*nodemgr.Manager, error) {
 		StateDir: h.stateDir, Host: h.id, CtrlNet: h.ctrlNet, CtrlPrefix: h.ctrlPrefx, Domain: h.domain,
 		Conf: h.confReal, Version: version.Version, UI: a.UI, Color: a.OutColor, Now: a.Now, Sleep: a.Sleep,
 	}
-	if m.Image, err = confValue(h.conf, "NODE_MGR_IMAGE", "khaos-nodemgr:latest", model.ImageRE); err != nil {
+	if m.Image, err = confValue(h.conf, "NODE_MGR_IMAGE", version.Image("nodemgr"), model.ImageRE); err != nil {
 		return nil, err
+	}
+	if version.Released() && m.Image != version.Image("nodemgr") {
+		m.Release = version.Image("nodemgr")
 	}
 	m.Roots, _ = h.conf.Array("MOUNT_ROOTS")
 	if m.Interval, err = syncInterval(h.conf); err != nil {
