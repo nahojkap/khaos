@@ -164,3 +164,32 @@ func (p *probe) Write(b []byte) (int, error) {
 	p.writes = append(p.writes, string(b))
 	return len(b), nil
 }
+
+func TestHostKey(t *testing.T) {
+	// the server's key lands in the known_hosts file it's given, under the alias
+	// (as ssh does: hashed, unless told not to)
+	r, file := fakeSSH(t, `h="|1|c2FsdA==|aGFzaA=="; for a in "$@"; do case $a in UserKnownHostsFile=*) f=${a#*=};; HashKnownHosts=no) h=khaos-h2;; esac; done
+echo "$h ssh-ed25519 AAAAKEY" >"$f"
+echo "nodemgr@10.21.2.4: Permission denied (keyboard-interactive)." >&2; exit 255`)
+	key, err := r.HostKey(context.Background(), target, "a@j", "khaos-h2")
+	if err != nil || key != "ssh-ed25519 AAAAKEY" {
+		t.Fatalf("%q %v", key, err)
+	}
+	argv := file("argv")
+	for _, want := range []string{
+		"StrictHostKeyChecking=accept-new", "HostKeyAlias=khaos-h2", "HostKeyAlgorithms=ssh-ed25519",
+		"BatchMode=yes", "IdentityFile=/dev/null", "GlobalKnownHostsFile=/dev/null", "-J\na@j\n--\nnodemgr@10.21.2.4\ntrue\n",
+	} {
+		if !strings.Contains(argv, want) {
+			t.Errorf("no %q in argv:\n%s", want, argv)
+		}
+	}
+	// nothing reached: classified, no key
+	r, _ = fakeSSH(t, `echo "ssh: connect to host 10.21.2.4 port 22: Connection refused" >&2; exit 255`)
+	if key, err := r.HostKey(context.Background(), target, "", "khaos-h2"); key != "" || err == nil || !strings.Contains(err.Error(), "isn't running") {
+		t.Errorf("%q %v", key, err)
+	}
+	if _, err := r.HostKey(context.Background(), Target{Addr: "-oProxyCommand=x"}, "", "khaos-h2"); errs.ExitCode(err) != errs.ExitUsage {
+		t.Errorf("an option as the address: %v", err)
+	}
+}
