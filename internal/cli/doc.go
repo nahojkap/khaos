@@ -1,6 +1,8 @@
 // Package cli has the command table — every command declared once — and what reads it:
-// argument parsing, help, and the choice between a command's Go code and the fallback.
+// argument parsing, help, and where a command runs.
 //
-// During the port a group that isn't ported yet is run by khaos-nodes.sh with the same
-// arguments and environment. The table decides which: a group is ported when it has a Run.
+// A command's Run runs where khaos does (on the host: manager, controller status; on the
+// client: trust-group link). A Manager runs in the node manager, from its gate; from a
+// command line, the client sends it there (client.go): this host's with docker exec,
+// others' over SSH.
 package cli

@@ -23,6 +23,9 @@ type Error struct {
 	Usage string   // the one usage line, for a usage error
 	Cause error    // shown only with --debug
 	Exit  int      // 0 means ExitFailed
+	// Shown: the user has seen why already (a node manager said it): Render adds
+	// nothing, but with --debug.
+	Shown bool
 }
 
 // Error is what failed and why, on one line.
@@ -66,6 +69,9 @@ func Render(err error, debug bool) string {
 	var e *Error
 	if !errors.As(err, &e) {
 		e = &Error{What: err.Error()}
+	}
+	if e.Shown && !debug {
+		return ""
 	}
 	fmt.Fprintf(&b, "khaos: %s\n", e.What)
 	if e.Why != "" {

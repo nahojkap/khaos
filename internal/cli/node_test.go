@@ -100,9 +100,6 @@ func TestNodeAddThroughTheGate(t *testing.T) {
 	if e := m.err.String(); !strings.Contains(e, "==> starting khaos node uc\n") || !strings.Contains(e, "==> trust group dev:\n") {
 		t.Errorf("%q", e)
 	}
-	if m.execs != nil {
-		t.Errorf("went to the script: %q", m.execs)
-	}
 }
 
 func TestNodeAddUsage(t *testing.T) {
@@ -138,8 +135,8 @@ func TestNodeAddUsage(t *testing.T) {
 			t.Errorf("%q: exit %d, %s", c.args, code, m.err.String())
 		}
 	}
-	if m.engine.Ran != nil || m.execs != nil {
-		t.Errorf("ran: %+v %q", m.engine.Ran, m.execs)
+	if m.engine.Ran != nil {
+		t.Errorf("ran: %+v", m.engine.Ran)
 	}
 }
 

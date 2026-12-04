@@ -20,7 +20,6 @@ import (
 const (
 	testKey = "AAAAC3NzaC1lZDI1NTE5AAAAICaNSHteD8du/vLpRkQYQlh9LhAjS3oXfBDFwyC6tARq"
 	testFP  = "SHA256:Ern95cOwq7Lc2OXGeU1sHOH4gWGjpeUHv2vWoU0FvPo"
-	script  = "/opt/khaos/khaos-nodes.sh"
 	stamp   = "2026-12-02T08:00:00+00:00"
 )
 
@@ -28,8 +27,7 @@ type world struct {
 	dir, state string
 	g          *Gate
 	ui         *uitest.Recorder
-	execs      [][]string // argv
-	envs       [][]string
+	reqs       []*Request // the commands handed on
 	umask      int
 }
 
@@ -47,13 +45,12 @@ func newWorld(t *testing.T, env ...string) *world {
 	write(t, filepath.Join(w.dir, "console"), "")
 	write(t, filepath.Join(w.dir, "auth"), "publickey ssh-ed25519 "+testKey+"\n")
 	w.g = &Gate{
-		Env: env, UI: w.ui, Roles: roles, Script: script,
-		Exec: func(path string, argv, env []string) error {
-			if path != argv[0] {
-				t.Errorf("exec %s as %s", path, argv[0])
+		Env: env, UI: w.ui, Roles: roles,
+		Ported: func([]string) Handler {
+			return func(_ context.Context, r *Request) error {
+				w.reqs = append(w.reqs, r)
+				return nil
 			}
-			w.execs, w.envs = append(w.execs, argv), append(w.envs, env)
-			return errors.New("exec: no such file")
 		},
 		Umask: func(m int) int { w.umask = m; return 0 },
 		Now: func() time.Time {
@@ -110,40 +107,22 @@ func envOf(env []string, k string) (string, bool) {
 }
 
 func TestHostCredSet(t *testing.T) {
+	// what the caller's environment says doesn't count: who called does
 	w := newWorld(t, "KHAOS_CALLER=host:admin", "PATH=/usr/bin", "KHAOS_TRUST=remote", "KHAOS_CLIENT=forged",
 		"KHAOS_CRED_VALUE=stale", "KHAOS_TS_AUTHKEY=stale", "NODEMGR=0")
-	err := w.run(t, "cred", "set", "gemini", "--value", "S3CR3T", "--tag", "t")
-	if err == nil || !strings.Contains(err.Error(), "can't run "+script) {
-		t.Errorf("after a failed exec: %v", err)
+	if err := w.run(t, "cred", "set", "gemini", "--value", "S3CR3T", "--tag", "t"); err != nil {
+		t.Fatal(err)
 	}
 	if w.umask != 0o022 {
 		t.Errorf("umask %o", w.umask)
 	}
-	if want := [][]string{{script, "cred", "set", "gemini", "--tag", "t"}}; !reflect.DeepEqual(w.execs, want) {
-		t.Fatalf("exec %q, want %q", w.execs, want)
+	if len(w.reqs) != 1 {
+		t.Fatalf("handed on %d times", len(w.reqs))
 	}
-	env := w.envs[0]
-	for k, want := range map[string]string{
-		"NODEMGR": "1", "KHAOS_TRUST": "host", "KHAOS_CLIENT": "host:admin -", "KHAOS_CALLER": "host:admin",
-		EnvCredValue: "S3CR3T", "PATH": "/usr/bin",
-	} {
-		if got, _ := envOf(env, k); got != want {
-			t.Errorf("%s=%q, want %q", k, got, want)
-		}
-	}
-	if _, ok := envOf(env, EnvTSAuthKey); ok {
-		t.Error("the caller's KHAOS_TS_AUTHKEY was passed on")
-	}
-	for _, k := range gateEnv {
-		n := 0
-		for _, e := range env {
-			if strings.HasPrefix(e, k+"=") {
-				n++
-			}
-		}
-		if n > 1 {
-			t.Errorf("%s %d times", k, n)
-		}
+	r := w.reqs[0]
+	if !reflect.DeepEqual(r.Args, []string{"cred", "set", "gemini", "--tag", "t"}) || r.Trust != TrustHost ||
+		r.Client != "host:admin -" || r.StateDir != w.state || len(r.Secrets) != 1 || r.Secrets[EnvCredValue].Reveal() != "S3CR3T" {
+		t.Errorf("%+v", r)
 	}
 	want := stamp + " host:admin - cred set gemini --value <redacted> --tag t"
 	if got := w.log(t); !reflect.DeepEqual(got, []string{want}) {
@@ -163,19 +142,11 @@ func TestSSHCallerCantPoseAsTheHost(t *testing.T) {
 		t.Errorf("--mount: %v", err)
 	}
 	_ = w.run(t, "node", "add", "vx", "--key", "K")
-	if len(w.execs) != 1 {
-		t.Fatalf("execs %q", w.execs)
+	if len(w.reqs) != 1 {
+		t.Fatalf("handed on %d times", len(w.reqs))
 	}
-	env := w.envs[0]
-	for k, want := range map[string]string{"KHAOS_TRUST": "remote", "KHAOS_CLIENT": "10.21.2.3 " + testFP} {
-		if got, _ := envOf(env, k); got != want {
-			t.Errorf("%s=%q, want %q", k, got, want)
-		}
-	}
-	for _, k := range []string{"KHAOS_CALLER", EnvCredValue} {
-		if v, ok := envOf(env, k); ok {
-			t.Errorf("%s=%s passed on", k, v)
-		}
+	if r := w.reqs[0]; r.Trust != TrustRemote || r.Client != "10.21.2.3 "+testFP || r.Secrets != nil {
+		t.Errorf("%+v", r)
 	}
 	got := w.log(t)
 	want := []string{
@@ -194,8 +165,8 @@ func TestDenied(t *testing.T) {
 	if !errors.As(err, &e) || e.Exit != errs.ExitUsage || !strings.HasPrefix(e.What, "'controller' is not allowed") {
 		t.Errorf("%#v", err)
 	}
-	if w.execs != nil {
-		t.Errorf("ran %q", w.execs)
+	if w.reqs != nil {
+		t.Errorf("ran %+v", w.reqs)
 	}
 	log := strings.Join(w.log(t), "\n")
 	if !strings.Contains(log, "DENIED: 'controller' is not allowed") || strings.Contains(log, "S3CR3T") {
@@ -227,8 +198,8 @@ func TestSyncKey(t *testing.T) {
 		t.Errorf("node list: %v", err)
 	}
 	_ = w.run(t, "proxy", "state")
-	if want := [][]string{{script, "proxy", "state"}}; !reflect.DeepEqual(w.execs, want) {
-		t.Errorf("exec %q", w.execs)
+	if len(w.reqs) != 1 || !reflect.DeepEqual(w.reqs[0].Args, []string{"proxy", "state"}) || w.reqs[0].Trust != TrustRemote {
+		t.Errorf("handed on %+v", w.reqs)
 	}
 	if got := w.log(t); len(got) != 1 || !strings.Contains(got[0], "DENIED: sync keys") {
 		t.Errorf("log %q: only the denial, not every sync", got)
@@ -262,8 +233,8 @@ func TestInput(t *testing.T) {
 	if err := w.g.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "no command") {
 		t.Errorf("%v", err)
 	}
-	if w.execs != nil {
-		t.Errorf("ran %q", w.execs)
+	if w.reqs != nil {
+		t.Errorf("ran %+v", w.reqs)
 	}
 }
 
@@ -272,8 +243,8 @@ func TestConf(t *testing.T) {
 	w := newWorld(t, "KHAOS_CALLER=host:admin")
 	write(t, w.g.Conf, "STATE_DIR=$(touch /tmp/pwned)\n")
 	err := w.run(t, "node", "list")
-	if err == nil || !strings.Contains(err.Error(), "can't read the host's khaos.conf") || w.execs != nil {
-		t.Errorf("%v %q", err, w.execs)
+	if err == nil || !strings.Contains(err.Error(), "can't read the host's khaos.conf") || w.reqs != nil {
+		t.Errorf("%v %+v", err, w.reqs)
 	}
 	// none: /etc/khaos, as for the scripts
 	if err := os.Remove(w.g.Conf); err != nil {
@@ -289,8 +260,8 @@ func TestLogUnwritable(t *testing.T) {
 	w := newWorld(t, "KHAOS_CALLER=host:admin")
 	write(t, w.g.Conf, "STATE_DIR="+filepath.Join(w.dir, "missing")+"\n")
 	_ = w.run(t, "node", "list")
-	if len(w.execs) != 1 {
-		t.Errorf("not run: %q", w.execs)
+	if len(w.reqs) != 1 {
+		t.Errorf("not run: %+v", w.reqs)
 	}
 	if got := w.ui.Texts(uitest.Warn); len(got) != 1 || !strings.Contains(got[0], "can't write the audit log") {
 		t.Errorf("warnings %q", got)
@@ -309,8 +280,8 @@ func TestLogUnwritable(t *testing.T) {
 func TestDockerFails(t *testing.T) {
 	w := newWorld(t, "SSH_CLIENT=10.21.2.3 51000 22")
 	err := w.run(t, "node", "remove", "broken")
-	if err == nil || errs.ExitCode(err) != errs.ExitFailed || w.execs != nil {
-		t.Errorf("%v %q", err, w.execs)
+	if err == nil || errs.ExitCode(err) != errs.ExitFailed || w.reqs != nil {
+		t.Errorf("%v %+v", err, w.reqs)
 	}
 	if got := w.log(t); len(got) != 1 || !strings.Contains(got[0], "FAILED: can't check the command: node remove broken") {
 		t.Errorf("log %q", got)
@@ -408,7 +379,7 @@ func TestEngineRoles(t *testing.T) {
 	}
 }
 
-// a ported command runs in this process, after the audit line; the script isn't exec'd
+// a command runs in this process, after the audit line
 func TestPorted(t *testing.T) {
 	w := newWorld(t, "SSH_CLIENT=10.21.2.3 51000 22")
 	w.g.Env = append(w.g.Env, "SSH_USER_AUTH="+filepath.Join(w.dir, "auth"))
@@ -436,13 +407,12 @@ func TestPorted(t *testing.T) {
 		t.Errorf("the request's conf: HOST_ID %q", host)
 	}
 	got.Conf = nil
-	if !reflect.DeepEqual(got, want) || logged != 1 || w.execs != nil {
-		t.Errorf("request %+v (want %+v), %d log lines when it ran, execs %q", got, want, logged, w.execs)
+	if !reflect.DeepEqual(got, want) || logged != 1 {
+		t.Errorf("request %+v (want %+v), %d log lines when it ran", got, want, logged)
 	}
-	// not ported: the script
-	_ = w.run(t, "node", "list")
-	if len(w.execs) != 1 || w.execs[0][1] != "node" {
-		t.Errorf("execs %q", w.execs)
+	// allowed, but not a command khaos has: refused after the audit line
+	if err := w.run(t, "node", "list"); errs.ExitCode(err) != errs.ExitUsage || !strings.Contains(err.Error(), "'node' isn't a command of this node manager") {
+		t.Errorf("no code: %v", err)
 	}
 	// denied: never asked
 	asked = nil

@@ -1,0 +1,17 @@
+Credentials are long-lived tokens and API keys for the coding agents and gh, stored per
+host (root-only, $STATE_DIR/creds) and copied into khaos nodes as
+~/.config/khaos/creds.env, which login shells read. Providers: claude ('claude
+setup-token''s token, or an API key), copilot (a fine-grained GitHub token), codex (an
+OpenAI API key), gemini (a Gemini API key), github (a GitHub token for gh and git).
+
+The value is asked for, without echo, unless --value-file gives it (- for stdin); it
+never goes on a command line. --tag and --nodes (names or globs: web,dev-*; both:
+both must match) limit which nodes get it, until it's set again.
+
+On the host itself only (sending to other hosts takes your SSH access to their node
+managers, as -H does): 'cred login claude' signs in with 'claude setup-token' in a
+throwaway container (through the proxy: allow claude.ai platform.claude.com
+api.anthropic.com) and stores the token it shows; 'cred share' sends this host's value
+to other hosts.
+
+Which host: khaos help hosts

@@ -74,8 +74,15 @@ func TestRun(t *testing.T) {
 	if err != nil || out.String() != "out\n" || errOut.String() != "note\n" {
 		t.Fatalf("%v, out %q, err %q", err, out.String(), errOut.String())
 	}
-	want := "-T\n-o\nConnectTimeout=10\n-o\nBatchMode=yes\n-i\nkey\n-J\nadmin@b\n--\nnodemgr@10.21.2.4\nnodemgr\n"
-	if got := file("argv"); got != want {
+	argv := strings.Split(file("argv"), "\n")
+	if len(argv) < 3 || argv[1] != "-E" || !strings.Contains(argv[2], "khaos-ssh-") {
+		t.Fatalf("argv %q: no -E log file", argv)
+	}
+	if _, err := os.Stat(argv[2]); err == nil {
+		t.Errorf("the log file %s is still there", argv[2])
+	}
+	want := "-T\n-E\nLOG\n-o\nConnectTimeout=10\n-o\nBatchMode=yes\n-i\nkey\n-J\nadmin@b\n--\nnodemgr@10.21.2.4\nnodemgr\n"
+	if got := strings.Replace(file("argv"), argv[2], "LOG", 1); got != want {
 		t.Errorf("argv %q, want %q", got, want)
 	}
 	if got := file("stdin"); got != "cred\x00set\x00x; rm -rf /\x00--value\x00tok-MARKER\x00\x00" {
@@ -90,6 +97,8 @@ func TestRunFailures(t *testing.T) {
 		exit        int
 	}{
 		{"echo 'Connection refused: tok-MARKER' >&2; exit 255", "isn't running", 1},
+		// ssh's own messages, in its -E log: "$3"
+		{"echo 'ssh: connect to host x port 22: Connection refused tok-MARKER' >\"$3\"; exit 255", "isn't running", 1},
 		{"echo 'nodemgr: no tok-MARKER' >&2; exit 2", "nodemgr: no <redacted>", 2},
 	} {
 		r, _ := fakeSSH(t, c.script)
@@ -102,6 +111,11 @@ func TestRunFailures(t *testing.T) {
 		}
 		if all := errs.Render(err, true) + errOut.String(); strings.Contains(all, "MARKER") {
 			t.Errorf("a secret in: %s", all)
+		}
+		// the node manager's own message is shown as it came, so nothing more; ssh's
+		// failure is khaos's to explain
+		if shown := errs.Render(err, false) == ""; shown != (c.exit == 2) {
+			t.Errorf("%s: shown %v: %q", c.script, shown, errs.Render(err, false))
 		}
 	}
 	if err := (Runner{"/nonexistent/ssh"}).Run(context.Background(), call); err == nil || !strings.Contains(err.Error(), "can't run ssh") {
@@ -121,4 +135,32 @@ func TestRunRefuses(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+func TestRunStreams(t *testing.T) {
+	// stderr comes on as it's written, a line at a time; a secret split across two
+	// writes is still redacted; an unfinished last line too
+	r, _ := fakeSSH(t, "printf 'step 1\\n' >&2; sleep 0.3; printf 'tok-MA' >&2; printf 'RKER done\\nlast' >&2")
+	pw := &probe{}
+	err := r.Run(context.Background(), Call{Target: target, Secrets: []string{"tok-MARKER"}, Stderr: pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(pw.writes, "|"); got != "step 1\n|<redacted> done\n|last" {
+		t.Errorf("writes %q", got)
+	}
+	// without a Stderr, a failure isn't Shown: its Why is the last line
+	r, _ = fakeSSH(t, "echo 'khaos: no such node' >&2; exit 1")
+	err = r.Run(context.Background(), Call{Target: target})
+	var e *errs.Error
+	if !errors.As(err, &e) || e.Shown || e.Why != "khaos: no such node" {
+		t.Errorf("%+v", e)
+	}
+}
+
+type probe struct{ writes []string }
+
+func (p *probe) Write(b []byte) (int, error) {
+	p.writes = append(p.writes, string(b))
+	return len(b), nil
 }

@@ -30,15 +30,37 @@ type Command struct {
 	// Many are the options that may be given more than once: their values are in
 	// Input.All, in order, not in Input.Options.
 	Many []string
-	// Run is the Go code; nil for a group khaos-nodes.sh still has.
+	// Run is Go code that runs where khaos does; nil for a group, or a node manager's
+	// command.
 	Run func(ctx context.Context, in *Input) error
-	// Manager is Go code that runs only in the node manager, from its gate. From a
-	// command line elsewhere the group still goes to khaos-nodes.sh, which takes it there.
+	// Manager is Go code that runs only in the node manager, from its gate; from a
+	// command line, the client sends it there (both: Run, which sends it itself).
 	Manager func(ctx context.Context, in *Input) error
+	// Gate are the options the gate takes, when they aren't Options (the client reads
+	// what it sends).
+	Gate []Option
+	// HostOnly: the node manager's command only from its own host, never with -H.
+	// OneHost: one host at a time. Hosts: a Run that takes -H (the client's own).
+	HostOnly, OneHost, Hosts bool
+}
+
+// gateOptions are the options the gate takes: Gate, else Options but the client's own.
+func (c *Command) gateOptions() []Option {
+	if c.Gate != nil {
+		return c.Gate
+	}
+	var out []Option
+	for _, o := range c.Options {
+		if o.Name != sshOption.Name {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // Input is a parsed command line.
 type Input struct {
+	Raw     []string // the arguments as given
 	Args    []string
 	Tail    []string            // the arguments after "--" (the end of Args); nil without one
 	Options map[string]string   // by name; a flag's value is ""
@@ -100,6 +122,7 @@ func Table() []*Command {
 				{"--no-mounts", "", "with --replace: no host folders"},
 				{"--tmpfs", "DST[:SIZE]", "scratch space in RAM at DST (default 64m)"},
 				{"--no-tmpfs", "", "with --replace: no tmpfs"},
+				sshOption,
 			},
 			Many: []string{"--key", "--key-file", "--github", "--tag", "--env", "--volume", "--mount", "--tmpfs"},
 			Examples: []string{
@@ -150,13 +173,14 @@ func Table() []*Command {
 			Summary: "Remove a khaos node; its keys, home and /workspace stay for 'node add'.",
 			Options: []Option{
 				{"--purge", "", "delete its keys, host key, home and /workspace too"},
+				sshOption,
 			},
 			Examples: []string{"khaos node remove web1", "khaos node remove web1 --purge"},
 			Topic:    "node",
 		},
 		{Path: "volume", Summary: "managed volumes that nodes share"},
 		{
-			Path: "volume create", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runVolumeCreate,
+			Path: "volume create", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runVolumeCreate, OneHost: true,
 			Summary: "Create a managed volume, a folder that nodes on its host can share.",
 			Options: []Option{
 				{"--owner", "UID:GID", "its owner, numeric (default 1000:1000, the login user)"},
@@ -170,7 +194,7 @@ func Table() []*Command {
 			Examples: []string{"khaos volume list", "khaos -H 1,2 volume list"},
 		},
 		{
-			Path: "volume remove", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runVolumeRemove,
+			Path: "volume remove", Args: "NAME", MinArgs: 1, MaxArgs: 1, Manager: runVolumeRemove, OneHost: true,
 			Summary:  "Delete a volume and its data; refused while a node uses it.",
 			Examples: []string{"khaos volume remove shared"},
 		},
@@ -209,15 +233,37 @@ func Table() []*Command {
 			Topic:    "cred",
 		},
 		{
-			Path: "cred login-create", Args: "PROVIDER", MinArgs: 1, MaxArgs: 1, Manager: runCredLoginCreate,
-			Summary:  "The login container, for the host's 'cred login' (claude only).",
-			Examples: []string{"khaos-nodes.sh cred login claude   (runs it)"},
+			Path: "cred login", Args: "claude", MinArgs: 1, MaxArgs: 1, Run: runCredLogin,
+			Summary: "Sign in with 'claude setup-token' in a throwaway container; store the token.",
+			Options: []Option{
+				{"--to", "ID[,ID]", "other hosts to send it to, as 'cred set' there"},
+				{"--tag", "T", "only the nodes with this tag"},
+				{"--nodes", "LIST", "only these nodes: names or globs, comma-separated"},
+			},
+			Examples: []string{"sudo khaos cred login claude", "sudo khaos cred login claude --to 2,3"},
 			Topic:    "cred",
 		},
 		{
-			Path: "cred login-done", Manager: runCredLoginDone,
+			Path: "cred share", Args: "PROVIDER", MinArgs: 1, MaxArgs: 1, Run: runCredShare,
+			Summary: "Send this host's stored credential to other hosts, as 'cred set' there.",
+			Options: []Option{
+				{"--to", "ID[,ID]", "other hosts to send it to, as 'cred set' there"},
+				{"--tag", "T", "only the nodes with this tag"},
+				{"--nodes", "LIST", "only these nodes: names or globs, comma-separated"},
+			},
+			Examples: []string{"sudo khaos cred share github --to 2,3"},
+			Topic:    "cred",
+		},
+		{
+			Path: "cred login-create", Args: "PROVIDER", MinArgs: 1, MaxArgs: 1, Manager: runCredLoginCreate, HostOnly: true,
+			Summary:  "The login container, for the host's 'cred login' (claude only).",
+			Examples: []string{"khaos cred login claude   (runs it)"},
+			Topic:    "cred",
+		},
+		{
+			Path: "cred login-done", Manager: runCredLoginDone, HostOnly: true,
 			Summary:  "Remove the login container, after the host's 'cred login'.",
-			Examples: []string{"khaos-nodes.sh cred login claude   (runs it)"},
+			Examples: []string{"khaos cred login claude   (runs it)"},
 			Topic:    "cred",
 		},
 		{
@@ -238,25 +284,25 @@ func Table() []*Command {
 			Topic:    "trust-group",
 		},
 		{
-			Path: "trust-group apply", Args: "[G]", MaxArgs: 1, Manager: runTrustApply,
+			Path: "trust-group apply", Args: "[G]", MaxArgs: 1, Manager: runTrustApply, OneHost: true,
 			Summary:  "Write the members' trust files again from the records.",
 			Examples: []string{"khaos trust-group apply", "khaos trust-group apply dev"},
 			Topic:    "trust-group",
 		},
 		{
-			Path: "trust-group rekey", Args: "NODE", MinArgs: 1, MaxArgs: 1, Manager: runTrustRekey,
+			Path: "trust-group rekey", Args: "NODE", MinArgs: 1, MaxArgs: 1, Manager: runTrustRekey, OneHost: true,
 			Summary:  "Make a new trust key in the node; its group's members accept only that one.",
 			Examples: []string{"khaos trust-group rekey web1"},
 			Topic:    "trust-group",
 		},
 		{
-			Path: "trust-group export", Args: "G", MinArgs: 1, MaxArgs: 1, Manager: runTrustExport,
+			Path: "trust-group export", Args: "G", MinArgs: 1, MaxArgs: 1, Manager: runTrustExport, OneHost: true,
 			Summary:  "This host's members of G, for 'trust-group link': public keys only.",
 			Examples: []string{"khaos -H 2 trust-group export dev"},
 			Topic:    "trust-group",
 		},
 		{
-			Path: "trust-group import", Args: "G", MinArgs: 1, MaxArgs: 1, Manager: runTrustImport,
+			Path: "trust-group import", Args: "G", MinArgs: 1, MaxArgs: 1, Manager: runTrustImport, OneHost: true,
 			Summary: "Trust another host's members of G, as its export has them (half of link).",
 			Options: []Option{
 				{"--host", "ID", "the host whose members these are (a WireGuard peer)"},
@@ -265,6 +311,18 @@ func Table() []*Command {
 			},
 			Many:     []string{"--member"},
 			Examples: []string{"khaos -H 1,2 trust-group link dev   (runs export and import)"},
+			Topic:    "trust-group",
+		},
+		{
+			Path: "trust-group link", Args: "G", MinArgs: 1, MaxArgs: 1, Run: runTrustLink, Hosts: true,
+			Summary:  "Make G on the -H hosts one group: each trusts the others' members.",
+			Examples: []string{"khaos -H 1,2 trust-group link dev"},
+			Topic:    "trust-group",
+		},
+		{
+			Path: "trust-group unlink", Args: "G", MinArgs: 1, MaxArgs: 1, Run: runTrustUnlink, Hosts: true,
+			Summary:  "Undo link: the -H hosts no longer trust each other's members of G.",
+			Examples: []string{"khaos -H 1,2 trust-group unlink dev"},
 			Topic:    "trust-group",
 		},
 		{Path: "proxy", Summary: "the edge proxy and its allowed domains"},
@@ -293,7 +351,7 @@ func Table() []*Command {
 			Topic:    "proxy",
 		},
 		{
-			Path: "proxy start", Manager: runProxyStart,
+			Path: "proxy start", Manager: runProxyStart, HostOnly: true,
 			Summary: "Start the edge proxy (again), with the allowed domains; on the host itself.",
 			Options: []Option{
 				{"--ip", "IP", "its address in the edge subnet (default PROXY_IP, or .10)"},
@@ -301,13 +359,13 @@ func Table() []*Command {
 				{"--image", "IMAGE", "its image (default PROXY_IMAGE)"},
 				{"--update-nodes", "", "khaos nodes without a proxy get it for new SSH sessions"},
 			},
-			Examples: []string{"khaos-nodes.sh proxy start", "khaos-nodes.sh proxy start --mode open --update-nodes"},
+			Examples: []string{"sudo khaos proxy start", "sudo khaos proxy start --mode open --update-nodes"},
 			Topic:    "proxy",
 		},
 		{
-			Path: "proxy stop", Manager: runProxyStop,
+			Path: "proxy stop", Manager: runProxyStop, HostOnly: true,
 			Summary:  "Stop the edge proxy: khaos has no way out then. On the host itself.",
-			Examples: []string{"khaos-nodes.sh proxy stop"},
+			Examples: []string{"sudo khaos proxy stop"},
 			Topic:    "proxy",
 		},
 		{
@@ -317,7 +375,7 @@ func Table() []*Command {
 			Topic:    "proxy",
 		},
 		{
-			Path: "proxy state", Manager: runProxyState,
+			Path: "proxy state", Manager: runProxyState, HostOnly: true,
 			Summary:  "The global list's state, which the other hosts' node managers read.",
 			Examples: []string{"khaos proxy state"},
 			Topic:    "proxy",
@@ -330,9 +388,18 @@ func Table() []*Command {
 		},
 		{Path: "controller", Summary: "this host's controller, ctl"},
 		{
-			Path: "controller start", Manager: runControllerStart,
-			Summary: "Create the controller, or recreate it if its settings or image changed.",
-			Options: append([]Option{
+			Path: "controller start", Run: runControllerHost, Manager: runControllerStart,
+			Summary: "Create the controller from khaos.conf (again if that or its image changed).",
+			Options: []Option{
+				{"--key", "KEY", "a public key (one or more lines)"},
+				{"--key-file", "FILE", "public keys from FILE"},
+				{"--github", "USER", "USER's public keys on GitHub"},
+				{"--from", "PATTERNS", "only from these addresses (authorized_keys from=)"},
+				{"--ts-authkey-file", "FILE", "a Tailscale auth key to log in with (else TS_AUTHKEY)"},
+				{"--replace", "", "recreate it, even if nothing changed"},
+				sshOption,
+			},
+			Gate: append([]Option{
 				{"--key", "KEY", "a public key (one or more lines)"},
 				{"--key-file", "FILE", "public keys from FILE"},
 				{"--github", "USER", "USER's public keys on GitHub"},
@@ -340,17 +407,18 @@ func Table() []*Command {
 				{"--ts-authkey", "KEY", "a Tailscale auth key to log in with"},
 				{"--replace", "", "recreate it, even if nothing changed"},
 			}, controllerOptions...),
-			Many:     []string{"--key"},
-			Examples: []string{"sudo khaos-nodes.sh controller start --key-file ~/.ssh/id_ed25519.pub", "sudo khaos-nodes.sh controller start --replace"},
+			Many:     []string{"--key", "--key-file", "--github"},
+			Examples: []string{"sudo khaos controller start --key-file ~/.ssh/id_ed25519.pub", "sudo khaos controller start --replace"},
 			Topic:    "controller",
 		},
 		{
-			Path: "controller stop", Manager: runControllerStop,
+			Path: "controller stop", Manager: runControllerStop, HostOnly: true,
 			Summary: "Remove the controller (only with no khaos nodes); its keys stay.",
 			Options: []Option{
 				{"--purge", "", "delete its keys, host key and Tailscale state too"},
+				sshOption,
 			},
-			Examples: []string{"sudo khaos-nodes.sh controller stop"},
+			Examples: []string{"sudo khaos controller stop"},
 			Topic:    "controller",
 		},
 		{
@@ -369,14 +437,16 @@ func Table() []*Command {
 				{"--github", "USER", "USER's public keys on GitHub"},
 				{"--from", "PATTERNS", "only from these addresses (authorized_keys from=)"},
 				{"--image", "IMAGE", "its image (default NODE_MGR_IMAGE)"},
+				sshOption,
 			},
-			Many:     []string{"--key", "--key-file"},
+			Many:     []string{"--key", "--key-file", "--github"},
 			Examples: []string{"sudo khaos manager start --key-file ~/.ssh/id_ed25519.pub", "sudo khaos manager start"},
 			Topic:    "manager",
 		},
 		{
 			Path: "manager stop", Run: runManagerStop,
 			Summary:  "Remove the node manager; its keys and host key stay.",
+			Options:  []Option{sshOption},
 			Examples: []string{"sudo khaos manager stop"},
 			Topic:    "manager",
 		},

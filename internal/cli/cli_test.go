@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/version"
@@ -20,73 +21,68 @@ import (
 type result struct {
 	exit     int
 	out, err string
-	script   []string // the argv the script was exec'd with
-	env      []string
 }
 
 func run(t *testing.T, env []string, args ...string) result {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	var r result
-	a := &App{
-		Table: Table(), UI: &ui.Term{Out: &out, Err: &errOut}, Env: env, Script: "/s/khaos-nodes.sh",
-		Exec: func(path string, argv, env []string) error {
-			if path != argv[0] {
-				t.Errorf("exec %s as %s", path, argv[0])
-			}
-			r.script, r.env = argv, env
-			return errors.New("exec: no such file")
-		},
-	}
-	r.exit = a.Main(context.Background(), args)
+	a := &App{Table: Table(), UI: &ui.Term{Out: &out, Err: &errOut}, Env: env}
+	r := result{exit: a.Main(context.Background(), args)}
 	r.out, r.err = out.String(), errOut.String()
 	return r
 }
 
 func TestVersion(t *testing.T) {
-	if r := run(t, nil, "version"); r.exit != 0 || r.out != "khaos "+version.Version+"\n" || r.script != nil {
+	if r := run(t, nil, "version"); r.exit != 0 || r.out != "khaos "+version.Version+"\n" {
 		t.Errorf("%+v", r)
 	}
 }
 
-func TestFallbackKeepsArgumentsAndEnvironment(t *testing.T) {
-	env := []string{"NODEMGR=1", "KHAOS_TRUST=host", "KHAOS_CRED_VALUE=v"}
-	for _, c := range []struct{ in, want []string }{
-		{[]string{"node", "list"}, []string{"node", "list"}},
-		{
-			[]string{"-H", "1,2", "-i", "k", "-J", "j", "--via", "v", "node", "add", "web", "--", "sh", "-c", "a; b $c"},
-			[]string{"-H", "1,2", "-i", "k", "-J", "j", "--via", "v", "node", "add", "web", "--", "sh", "-c", "a; b $c"},
-		},
-		{[]string{"cred", "set", "x", "--debug", ""}, []string{"cred", "set", "x", "--debug", ""}},
-		{[]string{"--debug", "volume", "list"}, []string{"volume", "list"}},
-		{[]string{"volume"}, []string{"volume"}},
-		{[]string{"proxy", "--help"}, []string{"proxy", "--help"}},
-		{[]string{"help", "node"}, []string{"node", "--help"}},
-	} {
-		r := run(t, env, c.in...)
-		if want := append([]string{"/s/khaos-nodes.sh"}, c.want...); !slices.Equal(r.script, want) || !slices.Equal(r.env, env) {
-			t.Errorf("%q: exec %q with %q", c.in, r.script, r.env)
+// a group on its own: its help on stdout, a usage error (and nothing else, before any
+// host is reached); --help: the same, exit 0; an unknown command of it: a usage error
+func TestGroups(t *testing.T) {
+	for _, g := range []string{"node", "volume", "cred", "trust-group", "proxy", "controller", "manager"} {
+		help := run(t, nil, "help", g)
+		if help.exit != 0 || !strings.HasPrefix(help.out, "Usage: khaos "+g+" ") || !strings.Contains(help.out, "\nCommands:\n") {
+			t.Errorf("help %s: %+v", g, help)
+		}
+		for _, args := range [][]string{{g}, {"-H", "7", g}} {
+			if r := run(t, nil, args...); r.exit != 2 || r.out != help.out || r.err != "" {
+				t.Errorf("%q: %+v", args, r)
+			}
+		}
+		for _, h := range []string{"--help", "-h"} {
+			if r := run(t, nil, g, h); r.exit != 0 || r.out != help.out || r.err != "" {
+				t.Errorf("%s %s: %+v", g, h, r)
+			}
+		}
+		if r := run(t, nil, g, "bogus"); r.exit != 2 || !strings.Contains(r.err, "khaos: "+g+": no command 'bogus'") || !strings.Contains(r.err, "\nusage: khaos "+g+" ") {
+			t.Errorf("%s bogus: %+v", g, r)
 		}
 	}
-	for _, g := range []string{"node", "volume", "cred", "trust-group", "proxy"} {
-		if r := run(t, nil, g, "x"); r.script == nil {
-			t.Errorf("%s doesn't fall back", g)
+	// the first word of commands of their own
+	if r := run(t, nil, "proxy", "domains"); r.exit != 2 || !strings.Contains(r.err, "khaos: proxy domains: which command? (list, add, remove)\nusage: khaos proxy domains list|add|remove …\n") {
+		t.Errorf("proxy domains: %+v", r)
+	}
+	// the topics: under a group's commands, and on their own
+	if r := run(t, nil, "help", "node"); !strings.Contains(r.out, "\nMounts (node add;") {
+		t.Errorf("node's topic: %s", r.out)
+	}
+	if r := run(t, nil, "help", "hosts"); r.exit != 0 || !strings.HasPrefix(r.out, "Which host runs a command") {
+		t.Errorf("hosts: %+v", r)
+	}
+	for _, bad := range []string{"../app", "topics/hosts", "hosts.txt"} {
+		if r := run(t, nil, "help", bad); r.exit != 2 {
+			t.Errorf("help %s: %+v", bad, r)
 		}
 	}
 }
 
-func TestFallbackFails(t *testing.T) {
-	r := run(t, nil, "-H", "1", "cred", "set", "claude", "--value", "sk-MARKER")
-	if r.exit != 1 || !strings.Contains(r.err, "'cred' isn't in this khaos yet") || strings.Contains(r.err, "cause") {
+// in the node manager, a command line never reaches a node manager: the gate is its way in
+func TestNotInTheManager(t *testing.T) {
+	r := run(t, []string{"NODEMGR=1"}, "node", "list")
+	if r.exit != 1 || !strings.Contains(r.err, "node list: comes to the node manager through its gate") {
 		t.Errorf("%+v", r)
-	}
-	for _, r := range []result{
-		run(t, nil, "--debug", "cred", "--value", "sk-MARKER"),
-		run(t, []string{"KHAOS_DEBUG=1"}, "cred", "--value", "sk-MARKER"),
-	} {
-		if !strings.Contains(r.err, "cause: exec: no such file") || strings.Contains(r.err, "MARKER") {
-			t.Errorf("%+v", r)
-		}
 	}
 }
 
@@ -110,7 +106,7 @@ func TestUsageErrors(t *testing.T) {
 	} {
 		r := run(t, nil, c.args...)
 		if r.exit != 2 || !strings.Contains(r.err, c.want) || !strings.Contains(r.err, "\nusage: khaos") ||
-			strings.Contains(r.err, "MARKER") || r.script != nil || r.out != "" {
+			strings.Contains(r.err, "MARKER") || r.out != "" {
 			t.Errorf("%q: %+v", c.args, r)
 		}
 	}
@@ -200,13 +196,21 @@ func TestTable(t *testing.T) {
 		if c.Run != nil || c.Manager != nil {
 			help += commandHelp(c)
 		}
-		if c.Run != nil && c.Manager != nil {
-			t.Errorf("%s: both Run and Manager", c.Path)
+		if c.Run != nil && c.Manager != nil && c.Gate == nil {
+			t.Errorf("%s: both Run and Manager, without Gate's options", c.Path)
+		}
+		if c.HostOnly && c.Manager == nil || c.OneHost && c.Manager == nil || c.Hosts && c.Run == nil {
+			t.Errorf("%s: HostOnly, OneHost: a node manager's command; Hosts: a Run", c.Path)
 		}
 		for _, m := range c.Many {
-			if o, ok := find(c.Options, m); !ok || o.Value == "" {
+			o, ok := find(c.Options, m)
+			g, inGate := find(c.gateOptions(), m)
+			if (!ok || o.Value == "") && (!inGate || g.Value == "") {
 				t.Errorf("%s: Many %s isn't one of its options with a value", c.Path, m)
 			}
+		}
+		if _, ok := find(c.gateOptions(), "--ssh-config"); ok {
+			t.Errorf("%s: the gate takes --ssh-config", c.Path)
 		}
 		for _, o := range c.Options {
 			if d, ok := described[o.Name]; o.Summary == "" || ok && d.Value != o.Value || ok && d.Summary != o.Summary && !ownSummary[o.Name] {
@@ -222,35 +226,35 @@ func TestTable(t *testing.T) {
 	}
 }
 
-// 'khaos gate' runs the node manager's gate on the App's stdin, environment and exec
+// 'khaos gate' runs the node manager's gate on the App's stdin and environment, and an
+// allowed command in this process
 func TestGate(t *testing.T) {
 	var out, errOut bytes.Buffer
-	var argv []string
 	dir := t.TempDir()
 	a := &App{
-		Table: Table(), UI: &ui.Term{Out: &out, Err: &errOut}, Script: "/s/khaos-nodes.sh",
-		Env:   []string{"KHAOS_CALLER=host:admin"},
-		Stdin: strings.NewReader("node\x00list\x00"),
-		Exec:  func(_ string, a, _ []string) error { argv = a; return errors.New("exec: no such file") },
+		Table: Table(), UI: &ui.Term{Out: &out, Err: &errOut},
+		Env:    []string{"KHAOS_CALLER=host:admin"},
+		Stdin:  strings.NewReader("node\x00list\x00"),
+		Docker: func() (docker.Engine, error) { return nil, errors.New("no docker here") },
 	}
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
-			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Script: a.Script, Exec: a.Exec,
+			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Ported: a.Ported,
 			Roles: func(context.Context, string) (string, error) { return "", nil },
 			Umask: func(int) int { return 0 }, Now: time.Now,
 			Conf: dir + "/khaos.conf", SyncKeys: dir + "/sync", Console: dir + "/console",
 		}
 	}
-	if err := os.WriteFile(dir+"/khaos.conf", []byte("STATE_DIR="+dir+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(dir+"/khaos.conf", []byte("HOST_ID=1\nSTATE_DIR="+dir+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := a.Main(context.Background(), []string{"gate"}); code != 1 || !slices.Equal(argv, []string{"/s/khaos-nodes.sh", "node", "list"}) {
-		t.Errorf("exit %d, exec %q, %s", code, argv, errOut.String())
+	if code := a.Main(context.Background(), []string{"gate"}); code != 1 || !strings.Contains(errOut.String(), "no docker here") {
+		t.Errorf("exit %d, %s", code, errOut.String())
 	}
-	a.Stdin, argv = strings.NewReader("manager\x00stop\x00"), nil
+	a.Stdin = strings.NewReader("manager\x00stop\x00")
 	errOut.Reset()
-	if code := a.Main(context.Background(), []string{"gate"}); code != 2 || argv != nil ||
+	if code := a.Main(context.Background(), []string{"gate"}); code != 2 ||
 		errOut.String() != "khaos: 'manager' is not a node-manager command\n" {
-		t.Errorf("exit %d, exec %q, %q", code, argv, errOut.String())
+		t.Errorf("exit %d, %q", code, errOut.String())
 	}
 }

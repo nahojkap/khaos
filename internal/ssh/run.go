@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -31,8 +32,11 @@ type Call struct {
 // Runner runs ssh; Program is its path, for tests.
 type Runner struct{ Program string }
 
-// Run sends the call. A failure of ssh itself becomes a classified *errs.Error; a failed
-// remote command, which has said why on stderr, an *errs.Error with its exit status.
+// Run sends the call. The remote command's stdout and stderr are passed on as they come
+// (stderr redacted, a line at a time); ssh's own messages go to a log file of their own
+// (-E), so a failure of ssh itself becomes a classified *errs.Error and doesn't reach the
+// user as is. A failed remote command, which has said why on stderr, is an *errs.Error
+// with its exit status: Shown if that went to c.Stderr.
 func (r Runner) Run(ctx context.Context, c Call) error {
 	if err := c.check(); err != nil {
 		return err
@@ -41,33 +45,80 @@ func (r Runner) Run(ctx context.Context, c Call) error {
 	if program == "" {
 		program = "ssh"
 	}
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, program, c.argv()...) // #nosec G204 -- an argv, no shell; see check
+	logf, err := os.CreateTemp("", "khaos-ssh-*.log") // 0600
+	if err != nil {
+		return &errs.Error{What: "can't run ssh", Why: "no temporary file for its messages", Cause: err}
+	}
+	_ = logf.Close()
+	defer func() { _ = os.Remove(logf.Name()) }()
+
+	said := &lines{to: c.stderr(), secrets: c.Secrets}
+	cmd := exec.CommandContext(ctx, program, c.argv(logf.Name())...) // #nosec G204 -- an argv, no shell; see check
 	// Invariant: secrets never in an argv — Args go on stdin only.
 	cmd.Stdin = strings.NewReader(nulJoin(c.Args))
 	cmd.Stdout = c.Stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	said := util.Redact(stderr.String(), c.Secrets...)
+	cmd.Stderr = said
+	err = cmd.Run()
+	said.flush()
 
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		_, _ = io.WriteString(c.stderr(), said)
 		return nil
 	case ctx.Err() != nil:
 		return &errs.Error{What: "stopped", Cause: ctx.Err()}
 	case !errors.As(err, &exit):
 		return &errs.Error{What: "can't run ssh", Why: "is it installed?", Cause: err}
 	case exit.ExitCode() == ownFailure:
-		return Classify(c.Target, said, err)
+		// a jump host's ssh writes to stderr, not to the log
+		own, _ := os.ReadFile(logf.Name()) // #nosec G304 -- our own temporary file
+		return Classify(c.Target, util.Redact(string(own), c.Secrets...)+"\n"+said.kept.String(), err)
 	}
-	_, _ = io.WriteString(c.stderr(), said)
 	return &errs.Error{
 		What:  fmt.Sprintf("host %s refused or failed the command", c.Target.Host),
-		Why:   lastLine(said),
+		Why:   lastLine(said.kept.String()),
 		Cause: err,
 		Exit:  exit.ExitCode(),
+		Shown: c.Stderr != nil,
+	}
+}
+
+// lines passes what it gets on, a whole line at a time, with the secrets redacted (a
+// secret split across two writes is still found), and keeps the last keep bytes.
+type lines struct {
+	to      io.Writer
+	secrets []string
+	part    []byte
+	kept    bytes.Buffer
+}
+
+const keep = 64 << 10
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.part = append(l.part, p...)
+	if i := bytes.LastIndexByte(l.part, '\n'); i >= 0 {
+		l.out(l.part[:i+1])
+		l.part = append([]byte(nil), l.part[i+1:]...)
+	}
+	if len(l.part) > keep { // no newline for that long: pass it on anyway
+		l.flush()
+	}
+	return len(p), nil
+}
+
+func (l *lines) flush() {
+	if len(l.part) > 0 {
+		l.out(l.part)
+		l.part = nil
+	}
+}
+
+func (l *lines) out(b []byte) {
+	s := util.Redact(string(b), l.secrets...)
+	_, _ = io.WriteString(l.to, s)
+	l.kept.WriteString(s)
+	if n := l.kept.Len(); n > keep {
+		l.kept.Next(n - keep)
 	}
 }
 
@@ -91,8 +142,8 @@ func (c Call) check() error {
 	return nil
 }
 
-func (c Call) argv() []string {
-	argv := []string{"-T", "-o", "ConnectTimeout=10"}
+func (c Call) argv(logFile string) []string {
+	argv := []string{"-T", "-E", logFile, "-o", "ConnectTimeout=10"}
 	for _, o := range c.Options {
 		argv = append(argv, "-o", o)
 	}

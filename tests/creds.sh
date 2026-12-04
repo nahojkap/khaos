@@ -174,10 +174,9 @@ refused "codex: an OpenAI API key has only letters, digits, - and _" kset "sk-pr
 refused "unknown provider 'openai'" kset "$CODEX" openai
 refused "no value" kset "" claude
 refused "can't read /nonexistent" kn cred set claude --value-file /nonexistent
-refused "no terminal for the prompt" sh -c 'sudo env CONF="$1" setsid ./khaos-nodes.sh cred set claude </dev/null' _ "$CONF"
+refused "cred set: no terminal to ask on" sh -c 'sudo env CONF="$1" setsid ./khaos-nodes.sh cred set claude </dev/null' _ "$CONF"
+refused "cred set: unknown option '--value'" kn cred set claude --value "$CLAUDE"   # never on a command line
 eq "$(sudo sha256sum "$CREDS"/claude "$CREDS"/copilot)" "$before" "store unchanged"
-out=$(kn cred set claude --value "$CLAUDE" 2>&1 || true)
-grep -q -- "--value on the command line ends up in your shell history" <<<"$out" || { echo "$out"; fail "no --value warning"; }
 
 step "10. a stopped node is skipped (said so, non-zero): it keeps its last file until a push"
 docker stop tb >/dev/null
@@ -239,7 +238,6 @@ refused "cred: --value more than once" raw cred set gemini --value "$GEMINI" --v
 refused "cred: set, remove, list, push or clear" raw cred share gemini --to 2
 refused "cred set: missing provider" raw cred set --value "$GEMINI"
 refused "cred list takes no arguments" raw cred list x
-refused "cred set: not in khaos-nodes.sh" mgr_script cred set gemini   # the script has no cred at all
 refused "'cred login' runs on the host itself" ckn cred login claude
 
 step "15. node remove --purge drops the node's record"
@@ -255,7 +253,6 @@ refused "--to: host ids" kn cred login claude --to 2,x
 refused "unknown option '--value'" kn cred login claude --value "$CLAUDE"
 refused "cred: set, remove, list, push or clear" raw cred login-create claude
 refused "cred: set, remove, list, push or clear" raw cred login-done
-refused "cred login-create: not in khaos-nodes.sh" mgr_script cred login-create claude
 refused "'cred share' runs on the host itself" ckn cred share claude --to 2
 refused "cred share: --to ID" kn cred share claude
 refused "--to: 1 is this host" kn cred share claude --to 1

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/model"
+	"github.com/nahojkap/khaos/internal/sshconfig"
 	"github.com/nahojkap/khaos/internal/store"
 )
 
@@ -196,24 +197,10 @@ func (n *Nodes) tailscaleLines(ctx context.Context, p func(string, string, ...an
 	}
 }
 
-// snippet is the ~/.ssh/config entry for a node. Its comments say how this kind of node
-// is reached. The node manager knows no jump host (the client adds it), so there's
-// never a placeholder ProxyJump: ssh would try to use it.
+// snippet is the ~/.ssh/config entry for a node. The node manager knows no jump host (the
+// client adds it).
 func snippet(role, short, hostname, user, pubport string) string {
-	from := "The host's controller (ctl) reaches it directly"
-	switch role {
-	case model.KindController:
-		from = "Its host and other hosts' controllers reach it directly (a fixed address)"
-	case model.KindManager:
-		from = "The host's controller (and other hosts') reaches it directly"
-	}
-	s := fmt.Sprintf("Host %s\n  HostName %s\n  User %s\n", short, hostname, user)
-	if pubport != "" {
-		return s + fmt.Sprintf("  # %s. It publishes SSH on port %s of its host\n  # (it's a bastion): from outside, connect to that port, no jump.\n", from, pubport)
-	}
-	return s + fmt.Sprintf("  # %s. From outside khaos, set KHAOS_JUMP\n"+
-		"  # (your bastion controller) where you run khaos-nodes.sh --ssh-config\n"+
-		"  # (under sudo: --preserve-env=KHAOS_JUMP), or add a ProxyJump line yourself.\n", from)
+	return sshconfig.Snippet(role, short, hostname, user, "", pubport)
 }
 
 func or(s, def string) string {

@@ -47,6 +47,13 @@ func TestRender(t *testing.T) {
 	if got := Render(Usagef("khaos x [-y]", "x: unknown option '%s'", "-z"), false); got != "khaos: x: unknown option '-z'\nusage: khaos x [-y]\n" {
 		t.Errorf("usage: %q", got)
 	}
+	shown := &Error{What: "host 2 refused or failed the command", Exit: 2, Shown: true}
+	if got := Render(fmt.Errorf("x: %w", shown), false); got != "" || ExitCode(shown) != 2 {
+		t.Errorf("shown: %q", got)
+	}
+	if got := Render(shown, true); got != "khaos: host 2 refused or failed the command\n" {
+		t.Errorf("shown, debug: %q", got)
+	}
 	if !errors.Is(e, root) || e.Error() != "can't reach host 2: nothing listens there" {
 		t.Error("cause or Error()")
 	}

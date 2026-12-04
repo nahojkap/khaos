@@ -73,7 +73,7 @@ func (c *Conf) StateDir() (string, error) {
 	return v, nil
 }
 
-var name = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var nameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Parse reads the text of a khaos.conf.
 func Parse(text string) (*Conf, error) {
@@ -86,7 +86,8 @@ func Parse(text string) (*Conf, error) {
 		}
 		line := p.line
 		key, ok := p.name()
-		if !ok || !p.take('=') || !name.MatchString(key) {
+		add := ok && p.take('+') // NAME+=…: appended, as bash does
+		if !ok || !p.take('=') || !nameRE.MatchString(key) {
 			return nil, fmt.Errorf("line %d: not an assignment (NAME=VALUE)", line)
 		}
 		if p.take('(') {
@@ -105,15 +106,13 @@ func Parse(text string) (*Conf, error) {
 				}
 				items = append(items, w)
 			}
-			delete(c.scalars, key)
-			c.arrays[key] = items
+			c.setArray(key, items, add)
 		} else {
 			w, err := p.word()
 			if err != nil {
 				return nil, fmt.Errorf("line %d: %w", p.line, err)
 			}
-			delete(c.arrays, key)
-			c.scalars[key] = w
+			c.setScalar(key, w, add)
 		}
 		// the rest of the line: blanks, maybe a comment
 		p.blanks(false)
@@ -124,6 +123,38 @@ func Parse(text string) (*Conf, error) {
 			return nil, fmt.Errorf("line %d: more than one assignment, or a command, after %s=", p.line, key)
 		}
 	}
+}
+
+// setArray is NAME=( items ), or with add NAME+=( items ): a scalar becomes the array's
+// first element.
+func (c *Conf) setArray(key string, items []string, add bool) {
+	if add {
+		if v, ok := c.scalars[key]; ok {
+			items = append([]string{v}, items...)
+		} else {
+			items = append(c.arrays[key], items...)
+		}
+	}
+	delete(c.scalars, key)
+	c.arrays[key] = items
+}
+
+// setScalar is NAME=w, or with add NAME+=w: appended to the value, or to an array's
+// first element.
+func (c *Conf) setScalar(key, w string, add bool) {
+	if a, ok := c.arrays[key]; ok && add {
+		if len(a) == 0 {
+			a = []string{""}
+		}
+		a[0] += w
+		c.arrays[key] = a
+		return
+	}
+	if add {
+		w = c.scalars[key] + w
+	}
+	delete(c.arrays, key)
+	c.scalars[key] = w
 }
 
 type parser struct {

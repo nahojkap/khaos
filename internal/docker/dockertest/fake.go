@@ -47,6 +47,9 @@ type Engine struct {
 	Copies []Copy
 	// Started are the Starts, in order: the container then runs.
 	Started []string
+	// OnAttach is what a StartAttached container does with its input: its output and
+	// exit status.
+	OnAttach func(name, in string) (out string, exit int)
 }
 
 // Copy is a CopyFile the fake was asked for.
@@ -226,6 +229,35 @@ func (f *Engine) Start(_ context.Context, name string) error {
 		}
 	}
 	return fmt.Errorf("container %s: %w", name, docker.ErrNotFound)
+}
+
+// StartAttached starts a container of All as Start does, then runs OnAttach with what In
+// gives (all of it) and writes its output to Out; the container has ended after.
+func (f *Engine) StartAttached(ctx context.Context, name string, t docker.Terminal) (int, error) {
+	if err := f.Start(ctx, name); err != nil {
+		return 0, err
+	}
+	in := ""
+	if t.In != nil {
+		b, err := io.ReadAll(t.In)
+		if err != nil {
+			return 0, err
+		}
+		in = string(b)
+	}
+	out, exit := "", 0
+	if f.OnAttach != nil {
+		out, exit = f.OnAttach(name, in)
+	}
+	if t.Out != nil {
+		_, _ = io.WriteString(t.Out, out)
+	}
+	for i := range f.All {
+		if f.All[i].Name == name {
+			f.All[i].State = "exited"
+		}
+	}
+	return exit, nil
 }
 
 // CopyFile records the copy into a container of All, unless OnCopy fails.

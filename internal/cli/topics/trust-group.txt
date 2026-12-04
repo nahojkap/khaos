@@ -1,0 +1,11 @@
+Trust groups are khaos nodes that may drive each other's hc terminals (hc machine add,
+hc run --on) over SSH. Off by default; 'node add --trust-group G' joins. Members reach
+every other member; a lead (G:lead) reaches the members and is reached by nobody. A
+group is one trust domain: its members must get the same credentials (a lead at least
+theirs), or it's refused.
+
+'khaos -H A,B trust-group link G' makes G on host A and G on host B one group: a
+snapshot of each side (link again after members change there), through both node
+managers with your own access to them.
+
+Which host: khaos help hosts

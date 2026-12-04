@@ -106,7 +106,7 @@ unit: ## Go's unit tests; the docker package's also against this Docker, with a 
 	$(GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock -e KHAOS_TEST_CONTAINER=khaos-unit \
 	  -e KHAOS_TEST_IMAGE=$(GO_IMAGE) -e KHAOS_TEST_REMOVE=khaos-unit-rm \
 	  $(GO_IMAGE) go test -count=1 -run TestRealEngine ./internal/docker; rc=$$?; \
-	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad khaos-unit-new khaos-unit-gw >/dev/null 2>&1; exit $$rc
+	  docker stop khaos-unit >/dev/null; docker rm -f khaos-unit-rm khaos-unit-run khaos-unit-bad khaos-unit-new khaos-unit-gw khaos-unit-tty >/dev/null 2>&1; exit $$rc
 
 up: ## create edge/khaos/controller networks, rules and CoreDNS (sandbox)
 	$(SUDO) ./khaos-setup.sh up
@@ -123,22 +123,20 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	@echo "--- the node manager is always at .4 (no --ip)"
 	$(SUDO) ./khaos-nodes.sh manager start --ip 10.21.1.9 2>&1 | grep -q "unknown option '--ip'"
 	[ "$$(docker inspect -f '{{(index .NetworkSettings.Networks "khaos-controller").IPAddress}}' nodemgr)" = 10.21.1.4 ]
-	@echo "--- the khaos binary: in the manager and controller images, its version their label's; khaos-nodes.sh in the manager runs nothing"
+	@echo "--- the khaos binary: in the manager and controller images, its version their label's; no khaos-nodes.sh in the manager"
 	for i in khaos-nodemgr khaos-controller; do \
 	  v=$$(docker run --rm --network none --entrypoint khaos $$i version) && [ -n "$$v" ] && \
 	  [ "$$v" = "khaos $$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' $$i)" ] \
 	    || { echo "$$i: $$v"; exit 1; }; done
-	for c in "node info nodemgr" "controller start" "volume list"; do \
-	  out=$$(docker exec nodemgr /opt/khaos/khaos-nodes.sh $$c 2>&1); \
-	  echo "$$out" | grep -q "not in khaos-nodes.sh (the node manager's khaos runs it)" || { echo "$$c: $$out"; exit 1; }; done
+	! docker exec nodemgr test -e /opt/khaos/khaos-nodes.sh
 	docker exec nodemgr khaos bogus 2>&1 | grep -qx "khaos: unknown command 'bogus' (see khaos help)"
+	docker exec nodemgr khaos node list 2>&1 | grep -q "node list: comes to the node manager through its gate"
 	[ -z "$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' khaos-node)" ]   # its own releases
 	! docker run --rm --network none --entrypoint sh khaos-node -c 'command -v khaos'
 	@echo "--- the gate: nodemgr may run 'khaos gate' as root, with no other arguments; nodemgr-run is gone"
 	! docker exec nodemgr test -e /usr/local/bin/nodemgr-run
 	! docker exec -u nodemgr nodemgr sudo -n /usr/local/bin/khaos version
 	! docker exec -u nodemgr nodemgr sudo -n /usr/local/bin/khaos gate node
-	! docker exec -u nodemgr nodemgr sudo -n /opt/khaos/khaos-nodes.sh node list
 	[ "$$(printf 'node\0list\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' nodemgr sudo -n /usr/local/bin/khaos gate)" \
 	  = "$$(printf 'node\0list\0' | docker exec -i -e KHAOS_CALLER=host:root nodemgr /usr/local/bin/khaos gate)" ]
 	printf 'manager\0stop\0' | docker exec -i -u nodemgr -e 'SSH_CLIENT=10.21.1.3 5555 22' -e KHAOS_CALLER=host:root nodemgr \
@@ -205,8 +203,9 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	docker exec -i ctl sh -c 'mkdir -p ~admin/.ssh && cat >~admin/.ssh/id_ed25519' <$(KEY)
 	docker exec -i ctl sh -c 'cat >~admin/.ssh/id_ed25519.pub' <$(KEY).pub
 	docker exec ctl sh -c 'chown -R admin: ~admin/.ssh && chmod 700 ~admin/.ssh && chmod 600 ~admin/.ssh/id_ed25519'
-	@echo "--- refused: 'controller' from anywhere but the host (khaos-nodes in ctl, and the node manager's gate)"
-	docker exec -u admin ctl khaos-nodes controller start 2>&1 | grep -q "'controller' runs on the host itself"
+	@echo "--- refused: 'controller' from anywhere but the host (khaos in ctl, and the node manager's gate)"
+	docker exec -u admin ctl khaos-nodes controller start 2>&1 | grep -q "'controller start' runs on the host itself, not in a controller"
+	docker exec -u admin ctl khaos -H 1 controller stop 2>&1 | grep -q "'controller stop' runs on the host itself (without -H)"
 	docker exec -u admin ctl sh -c "printf 'controller\0apply\0' | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new nodemgr@nodemgr nodemgr" 2>&1 \
 	  | grep -q "'controller' is not allowed"
 	@echo "--- the controller's name: ctl.h1.khaos.internal is 10.21.1.3, from the controller and from khaos"
@@ -426,8 +425,8 @@ demo-core: up $(IMAGES) hostbin ## node manager, controller, a khaos node throug
 	  [ "$$(sudo sh -c 'cat $(STATE)/nodes/ctl/authorized_keys/* $(STATE)/nodes/ctl/hostkeys/*.pub' | sha256sum)" = "$$sum" ]
 	$(SUDO) ./khaos-nodes.sh controller stop 2>&1 | grep -q "keys kept; 'controller start' brings it back"
 	@echo "--- the old names are gone: 'controller apply' and 'controller remove'"
-	$(SUDO) ./khaos-nodes.sh controller apply 2>&1 | grep -q 'usage: .*controller start .*controller stop'
-	$(SUDO) ./khaos-nodes.sh controller remove 2>&1 | grep -q 'usage: .*controller start .*controller stop'
+	$(SUDO) ./khaos-nodes.sh controller apply 2>&1 | grep -q "controller: no command 'apply'"
+	$(SUDO) ./khaos-nodes.sh controller remove 2>&1 | grep -q "controller: no command 'remove'"
 	@echo "--- --purge: its keys and host key are gone too"
 	$(SUDO) ./khaos-nodes.sh controller stop --purge
 	! sudo test -e $(STATE)/nodes/ctl

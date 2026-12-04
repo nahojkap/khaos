@@ -1,0 +1,6 @@
+Managed volumes are folders in $STATE_DIR/volumes/V/data that nodes on the same host
+share: 'node add --workspace V' or '--volume V:/mounts/x'. 'volume list' shows each
+one's nodes ("a(ws)": a's workspace); 'volume remove' is refused while any node,
+running or stopped, uses it.
+
+Which host: khaos help hosts

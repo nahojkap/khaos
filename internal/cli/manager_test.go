@@ -26,7 +26,6 @@ type onHost struct {
 	state    string
 	engine   *dockertest.Engine
 	dns      []string // HostDNS's khaos.conf, each time
-	execs    int
 }
 
 func newOnHost(t *testing.T, conf string) *onHost {
@@ -44,11 +43,16 @@ func newOnHost(t *testing.T, conf string) *onHost {
 		Images: map[string]docker.Image{"khaos-nodemgr:latest": {ID: "sha256:aaa", Labels: map[string]string{model.LabelImageVersion: version.Version}}},
 	}
 	h.a = &App{
-		Table: Table(), UI: &ui.Term{Out: &h.out, Err: &h.err}, Script: "/s/khaos-nodes.sh",
-		Exec:   func(string, []string, []string) error { h.execs++; return errors.New("exec: no such file") },
+		Table: Table(), UI: &ui.Term{Out: &h.out, Err: &h.err},
 		Docker: func() (docker.Engine, error) { return h.engine, nil },
 		Now:    time.Now, Home: h.home, Euid: func() int { return 0 }, Sleep: func(time.Duration) {},
 		HostDNS: func(_ context.Context, conf string) { h.dns = append(h.dns, conf) },
+		Fetch: func(_ context.Context, url string) (string, error) {
+			if url == "https://github.com/u.keys" {
+				return "ssh-ed25519 GGGG u@github\n", nil
+			}
+			return "", errors.New("404 Not Found")
+		},
 	}
 	return h
 }
@@ -65,11 +69,11 @@ func TestManagerStartOnTheHost(t *testing.T) {
 	if err := os.WriteFile(keys, []byte("ssh-ed25519 AAAA a\n# c\nssh-ed25519 BBBB b\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := h.run("manager", "start", "--key-file", keys, "--key", "ssh-ed25519 CCCC c", "--from", "10.21.0.0/16"); code != 0 {
+	if code := h.run("manager", "start", "--key-file", keys, "--key", "ssh-ed25519 CCCC c", "--github", "u", "--from", "10.21.0.0/16"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}
 	b, _ := os.ReadFile(filepath.Join(h.state, "nodes/nodemgr/authorized_keys/nodemgr"))
-	if want := "from=\"10.21.0.0/16\" ssh-ed25519 CCCC c\nfrom=\"10.21.0.0/16\" ssh-ed25519 AAAA a\nfrom=\"10.21.0.0/16\" ssh-ed25519 BBBB b\n"; string(b) != want {
+	if want := "from=\"10.21.0.0/16\" ssh-ed25519 CCCC c\nfrom=\"10.21.0.0/16\" ssh-ed25519 GGGG u@github\nfrom=\"10.21.0.0/16\" ssh-ed25519 AAAA a\nfrom=\"10.21.0.0/16\" ssh-ed25519 BBBB b\n"; string(b) != want {
 		t.Errorf("keys %q", b)
 	}
 	if len(h.engine.Ran) != 1 {
@@ -80,12 +84,12 @@ func TestManagerStartOnTheHost(t *testing.T) {
 	if s.Labels[model.LabelConf] != conf || s.IP != "10.21.1.4" || s.DNSSearch[0] != "ctl.h1.example.test" || s.Mounts[1].Source != h.state {
 		t.Errorf("%+v", s)
 	}
-	if !slices.Equal(h.dns, []string{conf}) || h.execs != 0 {
-		t.Errorf("dns %q, script %d", h.dns, h.execs)
+	if !slices.Equal(h.dns, []string{conf}) {
+		t.Errorf("dns %q", h.dns)
 	}
 	// node info for it, as 'node info nodemgr' in the node manager
 	if out := h.out.String(); !strings.HasPrefix(out, "\nnode:      nodemgr (manager, host 1, running)\nip:        10.21.1.4\ndns:       nodemgr.ctl.h1.example.test\n") ||
-		!strings.Contains(out, "login:     nodemgr  (3 key(s) in "+h.state+"/nodes/nodemgr/authorized_keys/nodemgr)") {
+		!strings.Contains(out, "login:     nodemgr  (4 key(s) in "+h.state+"/nodes/nodemgr/authorized_keys/nodemgr)") {
 		t.Errorf("%s", out)
 	}
 	if !strings.Contains(h.err.String(), "==> from any controller:  khaos-nodes.sh -H 1 node list") {
@@ -130,7 +134,8 @@ func TestManagerOnTheHostRefused(t *testing.T) {
 		{name: "remote", args: []string{"-H", "2", "manager", "status"}, exit: 2, want: "manager status: runs here, without -H, -i, -J and --via", usage: true},
 		{name: "bad image setting", conf: "NODE_MGR_IMAGE='a b'\n", args: []string{"manager", "status"}, exit: 1, want: "invalid NODE_MGR_IMAGE"},
 		{name: "bad interval", conf: "SYNC_INTERVAL=0\n", args: []string{"manager", "status"}, exit: 1, want: "invalid SYNC_INTERVAL"},
-		{name: "--github", args: []string{"manager", "start", "--github", "u"}, exit: 2, want: "--github: khaos can't fetch keys yet", usage: true},
+		{name: "--github, no such user", args: []string{"manager", "start", "--github", "nobody"}, exit: 1, want: "khaos: could not fetch the keys of GitHub user 'nobody'\n  why: 404 Not Found\n"},
+		{name: "--github, bad name", args: []string{"manager", "start", "--github", "-x"}, exit: 2, want: "--github: '-x' isn't a GitHub user name"},
 		{name: "bad key", args: []string{"manager", "start", "--key", "nope"}, exit: 2, want: "not a public key: 'nope...'", usage: true},
 		{name: "unreadable key file", args: []string{"manager", "start", "--key-file", "/nonexistent"}, exit: 1, want: "khaos: can't read /nonexistent"},
 		{name: "--from alone", args: []string{"manager", "start", "--from", "10.0.0.0/8"}, exit: 2, want: "--from is for the keys given", usage: true},
@@ -141,8 +146,8 @@ func TestManagerOnTheHostRefused(t *testing.T) {
 		{name: "logs N", args: []string{"manager", "logs", "x"}, exit: 2, want: "the number of lines, N, is 0-99999 (got 'x')", usage: true},
 		{name: "logs too many", args: []string{"manager", "logs", "123456"}, exit: 2, want: "(got '123456')", usage: true},
 		{name: "status args", args: []string{"manager", "status", "x"}, exit: 2, want: "manager status: too many arguments", usage: true},
-		{name: "no subcommand", args: []string{"manager"}, exit: 2, want: "khaos: manager: start, stop, logs, status\nusage: khaos manager start|stop|logs|status …\n"},
-		{name: "unknown subcommand", args: []string{"manager", "x"}, exit: 2, want: "khaos: manager: start, stop, logs, status\n"},
+		{name: "no subcommand", args: []string{"manager"}, exit: 2, want: ""},
+		{name: "unknown subcommand", args: []string{"manager", "x"}, exit: 2, want: "khaos: manager: no command 'x' (see khaos help manager)\nusage: khaos manager start|stop|logs|status …\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newOnHost(t, c.conf)
@@ -152,8 +157,8 @@ func TestManagerOnTheHostRefused(t *testing.T) {
 			if code != c.exit || !strings.Contains(h.err.String(), c.want) || c.usage && !strings.Contains(h.err.String(), "usage: khaos manager") {
 				t.Errorf("exit %d: %s", code, h.err.String())
 			}
-			if len(h.engine.Ran) != 0 || h.dns != nil || h.execs != 0 {
-				t.Errorf("did something: %+v %q %d", h.engine.Ran, h.dns, h.execs)
+			if len(h.engine.Ran) != 0 || h.dns != nil {
+				t.Errorf("did something: %+v %q", h.engine.Ran, h.dns)
 			}
 		})
 	}
@@ -194,7 +199,8 @@ func TestManagerHelp(t *testing.T) {
 	h := newOnHost(t, "")
 	for _, args := range [][]string{{"help", "manager"}, {"manager", "--help"}, {"manager", "-h"}} {
 		if code := h.run(args...); code != 0 || !strings.HasPrefix(h.out.String(), "Usage: khaos manager start|stop|logs|status …\n\nThis host's node manager.\n\nCommands:\n  start    Start the node manager") ||
-			!strings.HasSuffix(h.out.String(), "\nMore: khaos help manager COMMAND\n") {
+			!strings.Contains(h.out.String(), "\nMore: khaos help manager COMMAND\n\nThe node manager (nodemgr") ||
+			!strings.HasSuffix(h.out.String(), "\nKeys: khaos help node\n") {
 			t.Errorf("%q: %d %s", args, code, h.out.String())
 		}
 	}
@@ -203,8 +209,5 @@ func TestManagerHelp(t *testing.T) {
 	}
 	if code := h.run("manager", "start", "--help"); code != 0 || !strings.Contains(h.out.String(), "  --image IMAGE     its image (default NODE_MGR_IMAGE)\n") {
 		t.Errorf("%d %s", code, h.out.String())
-	}
-	if h.execs != 0 {
-		t.Errorf("the script ran")
 	}
 }

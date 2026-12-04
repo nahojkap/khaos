@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +24,6 @@ type manager struct {
 	out, err bytes.Buffer
 	state    string
 	engine   *dockertest.Engine
-	execs    [][]string
 }
 
 func newManager(t *testing.T) *manager {
@@ -40,19 +38,15 @@ func newManager(t *testing.T) *manager {
 		t.Fatal(err)
 	}
 	m.a = &App{
-		Table: Table(), UI: &ui.Term{Out: &m.out, Err: &m.err}, Script: "/s/khaos-nodes.sh",
-		Env: []string{"KHAOS_CALLER=host:admin"},
-		Exec: func(_ string, argv, _ []string) error {
-			m.execs = append(m.execs, argv)
-			return errors.New("exec: no such file")
-		},
+		Table: Table(), UI: &ui.Term{Out: &m.out, Err: &m.err},
+		Env:    []string{"KHAOS_CALLER=host:admin"},
 		Docker: func() (docker.Engine, error) { return m.engine, nil },
 		Chown:  func(string, int, int) error { return nil },
 		Now:    time.Now,
 	}
 	m.a.Gate = func() *gate.Gate {
 		return &gate.Gate{
-			Env: m.a.Env, Stdin: m.a.Stdin, UI: m.a.UI, Script: m.a.Script, Exec: m.a.Exec,
+			Env: m.a.Env, Stdin: m.a.Stdin, UI: m.a.UI,
 			Roles: func(context.Context, string) (string, error) { return "", nil },
 			Umask: func(int) int { return 0 }, Now: time.Now,
 			Conf: filepath.Join(dir, "khaos.conf"), SyncKeys: filepath.Join(dir, "sync"), Console: filepath.Join(dir, "console"),
@@ -102,9 +96,6 @@ func TestVolumeThroughTheGate(t *testing.T) {
 	if code := m.gate("volume", "remove", "shared"); code != 0 {
 		t.Errorf("remove: exit %d, %s", code, m.err.String())
 	}
-	if m.execs != nil {
-		t.Errorf("the script ran: %q", m.execs)
-	}
 	log, err := os.ReadFile(filepath.Join(m.state, gate.LogName))
 	if err != nil || !strings.Contains(string(log), "host:admin - volume create sets --owner 2000:2000 --mode 750\n") ||
 		!strings.Contains(string(log), "host:admin - volume remove shared\n") {
@@ -141,9 +132,6 @@ func TestVolumeUsageErrors(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.state, "volumes", "x")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused create made something: %v", err)
 	}
-	if m.execs != nil {
-		t.Errorf("the script ran: %q", m.execs)
-	}
 }
 
 func TestVolumeDockerFails(t *testing.T) {
@@ -169,13 +157,8 @@ func TestVolumeHelp(t *testing.T) {
 	}
 }
 
-// on a command line outside the node manager, volumes still go to khaos-nodes.sh, which
-// takes them there
-func TestVolumeOutsideTheManager(t *testing.T) {
-	r := run(t, []string{"PATH=/usr/bin"}, "-H", "2", "volume", "list")
-	if !slices.Equal(r.script, []string{"/s/khaos-nodes.sh", "-H", "2", "volume", "list"}) {
-		t.Errorf("%+v", r)
-	}
+// the gate's question: which commands khaos has code for in the node manager
+func TestPorted(t *testing.T) {
 	a := &App{Table: Table()}
 	for _, args := range [][]string{{}, {"volumes"}, {"manager", "status"}} {
 		if a.Ported(args) != nil {

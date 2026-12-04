@@ -21,7 +21,7 @@ func overview(table []*Command) string {
 	columns(&b, rows)
 	b.WriteString("\nOptions, before the command:\n")
 	columns(&b, optionRows(globalOptions))
-	b.WriteString("\nMore: khaos help COMMAND\n")
+	b.WriteString("\nMore: khaos help COMMAND; which host: khaos help hosts\n")
 	return b.String()
 }
 
@@ -70,14 +70,13 @@ func runHelp(_ context.Context, in *Input) error {
 		return nil
 	}
 	path := strings.Join(in.Args, " ")
-	for _, c := range in.App.Table {
-		switch {
-		case c.Path == path && (c.Run != nil || c.Manager != nil || in.App.local(path) != nil):
-			in.App.UI.Printf("%s", in.App.help(c))
-			return nil
-		case c.Path == path:
-			return in.App.fallback([]string{path, "--help"})
-		}
+	if c := in.App.command(path); c != nil {
+		in.App.UI.Printf("%s", in.App.help(c))
+		return nil
+	}
+	if t, ok := topic(path); ok {
+		in.App.UI.Printf("%s", t)
+		return nil
 	}
 	return unknown(path)
 }

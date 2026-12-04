@@ -41,20 +41,12 @@ func parseGlobals(args []string) (Globals, []string, error) {
 	return g, nil, nil
 }
 
-// forScript is the globals as khaos-nodes.sh takes them; it doesn't know --debug.
-func (g Globals) forScript() []string {
-	var out []string
-	for _, o := range [][2]string{{"-H", g.Hosts}, {"-i", g.Identity}, {"-J", g.Jump}, {"--via", g.Via}} {
-		if o[1] != "" {
-			out = append(out, o[0], o[1])
-		}
-	}
-	return out
-}
+// parse reads a command's arguments. After "--" everything is an argument.
+func parse(c *Command, args []string) (*Input, error) { return parseWith(c, c.Options, args) }
 
-// parse reads a ported command's arguments. After "--" everything is an argument.
-func parse(c *Command, args []string) (*Input, error) {
-	in := &Input{Options: map[string]string{}, All: map[string][]string{}}
+// parseWith reads them with these options.
+func parseWith(c *Command, options []Option, args []string) (*Input, error) {
+	in := &Input{Options: map[string]string{}, All: map[string][]string{}, Raw: args}
 	for len(args) > 0 {
 		a := args[0]
 		args = args[1:]
@@ -67,7 +59,7 @@ func parse(c *Command, args []string) (*Input, error) {
 			in.Args = append(in.Args, a)
 			continue
 		}
-		o, ok := find(c.Options, a)
+		o, ok := find(options, a)
 		if !ok {
 			// only the name: "--value=…" could be a secret
 			name, _, _ := strings.Cut(a, "=")

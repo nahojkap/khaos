@@ -94,8 +94,8 @@ func inManager(in *Input) (*controller.Controller, error) {
 	return in.App.ctl(in.Request.Conf, in.Request.StateDir, n)
 }
 
-// controllerOptions are the settings 'controller start' takes: khaos-nodes.sh on the host
-// reads them from khaos.conf and gives each one.
+// controllerOptions are the settings 'controller start' takes in the node manager: on the
+// host, khaos reads them from khaos.conf and gives each one (runControllerHost).
 var controllerOptions = []Option{
 	{"--user", "NAME", "its login user (default admin)"},
 	{"--sudo", "0|1", "passwordless sudo for it (CONTROLLER_SUDO)"},
@@ -114,7 +114,7 @@ var controllerOptions = []Option{
 
 func runControllerStart(ctx context.Context, in *Input) error {
 	for _, o := range []string{"--key-file", "--github"} {
-		if _, ok := in.Options[o]; ok {
+		if _, ok := in.Options[o]; ok || in.All[o] != nil {
 			return usage("controller start", in, errors.New(o+" is read where you run khaos, not in the node manager"))
 		}
 	}
@@ -191,14 +191,7 @@ func runControllerStatus(ctx context.Context, in *Input) error {
 	if c.Gateways, err = gateways(cf, h.stateDir, h.id); err != nil {
 		return err
 	}
-	s := controller.Settings{
-		User: scalar(cf, "CONTROLLER_USER", "admin"), Sudo: scalar(cf, "CONTROLLER_SUDO", "1"),
-		Tailscale: scalar(cf, "CONTROLLER_TAILSCALE", "0"), TSRoutes: scalar(cf, "CONTROLLER_TS_ROUTES", ""),
-		TSSSH: scalar(cf, "CONTROLLER_TS_SSH", "0"), TSDNS: scalar(cf, "TS_GATEWAY_DNS", "1.1.1.1 9.9.9.9"),
-		WGPort: scalar(cf, "WG_PORT", "51820"), TSPort: scalar(cf, "CONTROLLER_TS_PORT", ""),
-		Internet: scalar(cf, "CONTROLLER_INTERNET", "0"), Publish: scalar(cf, "CONTROLLER_PUBLISH", ""),
-		Proxy: scalar(cf, "NODE_PROXY", ""), Image: scalar(cf, "CONTROLLER_IMAGE", "khaos-controller:latest"),
-	}
+	s := ctlSettings(cf)
 	if s.TSPort != "" {
 		s.TSAddr = scalar(cf, "CONTROLLER_TS_ADDR", "")
 		if s.TSAddr == "" {

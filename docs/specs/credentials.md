@@ -49,7 +49,7 @@ still `khaos-nodes.sh`'s on the host.
   them (`[[ $name == $glob ]]`). `cred list` shows it as `nodes named a or b*`.
 - `--to`: `ID[,ID…]`, digits only, never this host's ID.
 - Without `--value-file`, `cred set` asks on `/dev/tty` (hidden), once even for several
-  `-H` hosts; no terminal: refused. `--value` on the command line works, with a warning
+  `-H` hosts; no terminal: refused. `--value` on the command line is refused (it would be in `ps` and the shell history)
   (shell history, `ps`).
 
 ## 3. Values
@@ -155,7 +155,7 @@ had codex.
    `--applies-to`, unknown option: refused.
 8. Setting again replaces the scope (out-of-scope nodes lose it).
 9. Bad values per provider, unknown provider, empty value, unreadable file, no terminal:
-   refused, store unchanged; `--value` on the command line warns.
+   refused, store unchanged; `--value` on the command line is refused.
 10. A stopped node: skipped, non-zero, marked `old`; keeps its file; a push updates it.
     An API key goes to `ANTHROPIC_API_KEY`, and the old variable goes.
 11. `node add` pushes at once; `--replace` keeps `--creds`; `--creds none` removes the

@@ -68,26 +68,28 @@ Bash + Docker tooling for a three-tier Docker network that can span several host
 - This dev container uses Docker-in-Docker: `make up/test/demo/down` change networking
   inside the container only. Never run `khaos-setup.sh` against a real host from here.
 - `CONF` points at `.devcontainer/khaos.dev.conf` (STATE_DIR=/etc/khaos-dev).
-- Go port (docs/adr/0002, its Standards apply): `khaos` in `cmd/`, `internal/`; a group not
-  yet ported falls back to `khaos-nodes.sh` (the table in `internal/cli`). The node
-  manager's gate is `khaos gate` (`internal/gate`: a rule changes with its row in
-  `rules_test.go`); it reads khaos.conf with `internal/conf`, never a shell. A ported
-  group runs in the gate's process (`Command.Manager` in the table: `volume`,
-  `trust-group` but link/unlink (the client's), `proxy`, `node`, `controller` but status,
-  and `cred` but login and share (the host's)); on the host it still goes through
-  `khaos-nodes.sh`'s `manager_run`, which refuses a node manager whose `khaos version`
-  isn't the host's `bin/khaos`'s (`make images` builds both; `make hostbin`: only
-  `bin/khaos`). `manager` and `controller status` run on the host (`Command.Run`,
-  `internal/manager`, `internal/controller`): khaos-nodes.sh runs `bin/khaos` for them.
-  `controller start|stop` run in the gate; on the host, khaos-nodes.sh first reads
-  `CONTROLLER_*`, finds the LAN address and applies the firewall. The node manager's main process is `khaos sync` (the
-  proxy domains). Which credentials a node gets is `internal/grant` (cred, trust and node
+- Go port (docs/adr/0002, its Standards apply): `khaos` in `cmd/`, `internal/`, every
+  command declared once in the table in `internal/cli`; `khaos-nodes.sh` only runs
+  `bin/khaos` (in a controller, `khaos`) until it goes. The node manager's gate is
+  `khaos gate` (`internal/gate`: a rule changes with its row in `rules_test.go`); it
+  reads khaos.conf with `internal/conf`, never a shell. A node manager's command
+  (`Command.Manager`: `volume`, `trust-group`, `proxy`, `node`, `controller`, `cred`)
+  runs in the gate's process. From a command line, the client (`internal/cli/client.go`)
+  sends it there: this host's node manager with `docker exec` into its gate, refused
+  if its `khaos version` isn't this `bin/khaos`'s (`make images` builds both; `make
+  hostbin`: only `bin/khaos`), other hosts' over ssh (`internal/ssh`). The client reads
+  what the node manager can't (key and value files, `--github`, the terminal), and on
+  the host does what it can't: `proxy start`'s khaos.conf lines and `khaos-setup.sh
+  apply`, `controller start` from `CONTROLLER_*` (and the firewall), `cred login|share`,
+  `--ssh-config` (`internal/sshconfig`); `trust-group link|unlink` are the client's.
+  `manager` and `controller status` run on the host (`Command.Run`, `internal/manager`,
+  `internal/controller`). The node manager's main process is `khaos sync` (the proxy
+  domains). Which credentials a node gets is `internal/grant` (cred, trust and node
   share it; a command group imports no other: `internal/cli` composes them, e.g. node
   add and remove with trust, volume and cred; the login container with node and proxy;
-  the controller and the node manager with node). In the node manager, khaos-nodes.sh
-  runs nothing any more. Go runs in
-  Docker only: `make unit`, `make bin`; versions are pinned in `images/khaos-bin/Dockerfile`
-  (Go) and the Makefile (golangci-lint).
+  the controller and the node manager with node). Go runs in Docker only: `make unit`,
+  `make bin`; versions are pinned in `images/khaos-bin/Dockerfile` (Go) and the
+  Makefile (golangci-lint).
 - Before finishing a change: `make lint` (and `make unit` for Go), for networking changes `make test`
   (and `make demo` for khaos-nodes / node manager changes).
   One suite alone: `make suite SUITE=<name>`; each suite in `tests/` sets up what it

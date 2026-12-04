@@ -39,12 +39,12 @@ func (a *App) host(what string) (*host, error) {
 	if a.env("NODEMGR") != "" {
 		return nil, &errs.Error{What: "'" + what + "' runs on the host itself, not in the node manager"}
 	}
+	h := &host{confPath: a.confPath()}
+	if _, err := os.Stat(h.confPath); err != nil && a.env("KHAOS_HOST") != "" { // a controller
+		return nil, &errs.Error{What: "'" + what + "' runs on the host itself, not in a controller"}
+	}
 	if a.Euid() != 0 {
 		return nil, &errs.Error{What: what + ": run as root", Fix: []string{"sudo khaos " + what + " …"}}
-	}
-	h := &host{confPath: a.env("CONF")}
-	if h.confPath == "" {
-		h.confPath = filepath.Join(a.Home, "khaos.conf")
 	}
 	if !filepath.IsAbs(h.confPath) {
 		return nil, &errs.Error{What: "CONF must be an absolute path (got '" + util.Printable(h.confPath) + "')"}
@@ -133,11 +133,15 @@ func (a *App) hostDNS(ctx context.Context, confPath string) {
 }
 
 func runManagerStart(ctx context.Context, in *Input) error {
-	if _, ok := in.Options["--github"]; ok {
-		return usage("manager start", in, errors.New("--github: khaos can't fetch keys yet — khaos-nodes.sh manager start --github USER reads them"))
-	}
 	var s nodemgr.StartSpec
 	texts := in.All["--key"]
+	for _, u := range in.All["--github"] {
+		keys, err := in.App.github(ctx, u)
+		if err != nil {
+			return err
+		}
+		texts = append(texts, keys)
+	}
 	for _, f := range in.All["--key-file"] {
 		b, err := os.ReadFile(f) // #nosec G304 -- the caller's own file, on their host
 		if err != nil {
@@ -171,7 +175,10 @@ func runManagerStart(ctx context.Context, in *Input) error {
 	if err != nil {
 		return err
 	}
-	return m.Start(ctx, s)
+	if err := m.Start(ctx, s); err != nil {
+		return err
+	}
+	return managerSSHConfig(ctx, in, true)
 }
 
 func runManagerStop(ctx context.Context, in *Input) error {
@@ -179,7 +186,22 @@ func runManagerStop(ctx context.Context, in *Input) error {
 	if err != nil {
 		return err
 	}
-	return m.Stop(ctx)
+	if err := m.Stop(ctx); err != nil {
+		return err
+	}
+	return managerSSHConfig(ctx, in, false)
+}
+
+// managerSSHConfig is --ssh-config for the node manager, after it started or stopped.
+func managerSSHConfig(ctx context.Context, in *Input, add bool) error {
+	if _, ok := in.Options["--ssh-config"]; !ok {
+		return nil
+	}
+	w, err := in.App.localWhere(ctx, "manager")
+	if err != nil {
+		return err
+	}
+	return in.App.sshConfig(ctx, in.Global, w, sshEdit{add, nodemgr.Name})
 }
 
 func runManagerLogs(_ context.Context, in *Input) error {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"regexp"
@@ -290,6 +291,45 @@ grep -E '^(CapEff|NoNewPrivs):' /proc/1/status; cat /sys/fs/cgroup/pids.max; rea
 		t.Errorf("network, missing: %v", err)
 	}
 	realGateway(ctx, t, e, image)
+	realAttach(ctx, t, e, image)
+}
+
+// realAttach: a container made with a terminal, started with one ('cred login').
+func realAttach(ctx context.Context, t *testing.T, e docker.Engine, image string) {
+	t.Helper()
+	const name = "khaos-unit-tty"
+	t.Cleanup(func() { _ = e.Remove(context.WithoutCancel(ctx), name, true) })
+	err := e.Create(ctx, docker.Spec{
+		Name: name, Image: image, Network: "none", Interactive: true,
+		Cmd: []string{"sh", "-c", `sleep 0.3; stty size; IFS= read -r x; printf 'got [%s]\n' "$x"; exit 3`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resized := make(chan struct{})
+	pr, pw := io.Pipe()
+	var out bytes.Buffer
+	go func() {
+		time.Sleep(800 * time.Millisecond)
+		_, _ = pw.Write([]byte("hello\r"))
+	}()
+	code, err := e.StartAttached(ctx, name, docker.Terminal{
+		In: pr, Out: &out, Size: func() (uint, uint) { return 33, 101 }, Resized: resized,
+	})
+	_ = pw.Close()
+	if err != nil || code != 3 {
+		t.Fatalf("%d %v: %q", code, err, out.String())
+	}
+	got := strings.ReplaceAll(out.String(), "\r", "")
+	if !strings.Contains(got, "33 101\n") || !strings.Contains(got, "got [hello]\n") {
+		t.Errorf("the terminal showed %q", got)
+	}
+	if c, err := e.Container(ctx, name); err != nil || c.State != "exited" {
+		t.Errorf("after: %+v %v", c, err)
+	}
+	if _, err := e.StartAttached(ctx, "khaos-none", docker.Terminal{}); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("missing: %v", err)
+	}
 }
 
 // realGateway: what the controller as a Tailscale gateway is made with — capabilities, a

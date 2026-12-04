@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -18,23 +18,17 @@ import (
 	"github.com/nahojkap/khaos/internal/errs"
 	"github.com/nahojkap/khaos/internal/gate"
 	"github.com/nahojkap/khaos/internal/ssh"
+	"github.com/nahojkap/khaos/internal/tty"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/util"
 	"github.com/nahojkap/khaos/internal/version"
 )
 
-// Script is what runs the groups that aren't ported yet. The path is fixed: an override
-// from the environment would let a caller choose what the node manager runs.
-const Script = "/opt/khaos/khaos-nodes.sh"
-
 // App is khaos, with the outside world it needs.
 type App struct {
-	Table  []*Command
-	UI     ui.UI
-	Env    []string
-	Script string
-	// Exec replaces this process; it returns only if it fails.
-	Exec  func(path string, argv, env []string) error
+	Table []*Command
+	UI    ui.UI
+	Env   []string
 	Stdin io.Reader
 	// Gate is the node manager's gate ('khaos gate') on this App.
 	Gate func() *gate.Gate
@@ -65,25 +59,44 @@ type App struct {
 	// chain (firewall).
 	LANAddr  func(ctx context.Context) string
 	Firewall func(ctx context.Context) (string, error)
+	// Addrs are the host's IPv4 addresses (hostAddrs); Apply runs khaos-setup.sh apply
+	// with this khaos.conf (setupApply).
+	Addrs func() []string
+	Apply func(ctx context.Context, conf string) error
+
+	// The client's:
+	// User is who runs khaos (not under sudo: SUDO_USER says that); LookupUser finds a
+	// user's home.
+	User       func() string
+	LookupUser func(name string) (*user.User, error)
+	// Fetch is a small document from the web (--github's keys).
+	Fetch func(ctx context.Context, url string) (string, error)
+	// Secret asks on the terminal, without echo (tty.Secret); HaveTerminal: stdin and
+	// stdout are one; Terminal is it for a container, and what to do after.
+	Secret       func(prompt string) (string, error)
+	HaveTerminal func() bool
+	Terminal     func() (docker.Terminal, func(), error)
 }
 
 // New is the real App.
 func New(u ui.UI) *App {
 	a := &App{
-		Table: Table(), UI: u, Env: os.Environ(), Script: Script, Exec: syscall.Exec, Stdin: os.Stdin,
+		Table: Table(), UI: u, Env: os.Environ(), Stdin: os.Stdin,
 		Docker: docker.Connect, Chown: os.Lchown, Now: time.Now, SSH: ssh.Runner{}.Run,
 		ConfPath: gate.ConfPath, LogLink: "/var/log/" + gate.LogName,
 	}
 	a.RefreshDNS = a.refreshDNS
 	a.Home, a.HostDNS, a.Euid, a.Sleep = home(), a.hostDNS, os.Geteuid, time.Sleep
-	a.LANAddr, a.Firewall = lanAddr, firewall
+	a.LANAddr, a.Firewall, a.Addrs, a.Apply = lanAddr, firewall, hostAddrs, a.setupApply
+	a.User, a.LookupUser, a.Fetch = currentUser, user.Lookup, fetch
+	a.Secret, a.HaveTerminal, a.Terminal = tty.Secret, haveTerminal, terminal
 	if st, err := os.Stdout.Stat(); err == nil && os.Getenv("NO_COLOR") == "" {
 		a.OutColor = st.Mode()&os.ModeCharDevice != 0
 	}
 	a.Gate = func() *gate.Gate {
 		return &gate.Gate{
 			Env: a.Env, Stdin: a.Stdin, UI: a.UI, Roles: gate.EngineRoles(a.Docker),
-			Script: a.Script, Exec: a.Exec, Umask: unix.Umask, Now: time.Now,
+			Umask: unix.Umask, Now: time.Now,
 			Conf: gate.ConfPath, SyncKeys: gate.SyncKeysPath, Console: gate.ConsolePath,
 			Ported: a.Ported,
 		}
@@ -129,21 +142,30 @@ func (a *App) run(ctx context.Context, g Globals, rest []string) error {
 		return unknown(rest[0])
 	case c.Run != nil:
 		return a.runPorted(ctx, c, g, rest[n:])
+	case c.Manager != nil:
+		return a.client(ctx, c, g, rest[n:])
 	}
-	if subs := a.local(rest[0]); subs != nil {
-		// a group with commands that run here: the script has none of it
-		if a.wantsHelp(c, rest[n:]) {
-			return nil
-		}
-		if c.Manager != nil {
-			return &errs.Error{
-				What: c.Path + ": runs in the node manager",
-				Fix:  []string{"on the host: khaos-nodes.sh " + c.Path + " …"},
+	// a group: its help, and with anything but --help, a usage error
+	args := rest[n:]
+	if a.wantsHelp(c, args) {
+		return nil
+	}
+	if len(args) > 0 {
+		// the first word of commands of their own ('proxy domains'): which of them
+		var more []string
+		for _, s := range subcommands(c, a.Table) {
+			if rest, ok := strings.CutPrefix(s, args[0]+" "); ok {
+				more = append(more, rest)
 			}
 		}
-		return errs.Usagef(fmt.Sprintf("khaos %s %s …", rest[0], strings.Join(subs, "|")), "%s: %s", rest[0], strings.Join(subs, ", "))
+		if more != nil {
+			p := c.Path + " " + args[0]
+			return errs.Usagef("khaos "+p+" "+strings.Join(more, "|")+" …", "%s: which command? (%s)", p, strings.Join(more, ", "))
+		}
+		return errs.Usagef(c.usage()+" "+strings.Join(subcommands(c, a.Table), "|")+" …", "%s: no command '%s' (see khaos help %s)", c.Path, util.Printable(args[0]), c.Path)
 	}
-	return a.fallback(append(g.forScript(), rest...))
+	a.UI.Printf("%s", a.help(c))
+	return &errs.Error{What: c.Path + ": which command?", Exit: errs.ExitUsage, Shown: true}
 }
 
 // match is the command of the table that args start with (the longest), and its number
@@ -160,28 +182,32 @@ func (a *App) match(args []string) (*Command, int) {
 	return c, n
 }
 
-// local are the commands of a group with one that runs here (Run), by their last
-// words; nil for a group without any.
-func (a *App) local(group string) []string {
+// subcommands are a group's commands, by their words after the group's.
+func subcommands(g *Command, table []*Command) []string {
 	var out []string
-	here := false
-	for _, x := range a.Table {
-		if words := strings.Fields(x.Path); len(words) > 1 && words[0] == group {
-			out = append(out, strings.Join(words[1:], " "))
-			here = here || x.Run != nil
+	for _, c := range table {
+		if rest, ok := strings.CutPrefix(c.Path, g.Path+" "); ok {
+			out = append(out, rest)
 		}
 	}
-	if !here {
-		return nil
-	}
 	return out
+}
+
+// command is the table's command at path.
+func (a *App) command(path string) *Command {
+	for _, c := range a.Table {
+		if c.Path == path {
+			return c
+		}
+	}
+	return nil
 }
 
 func (a *App) runPorted(ctx context.Context, c *Command, g Globals, args []string) error {
 	if a.wantsHelp(c, args) {
 		return nil
 	}
-	if g.Hosts != "" || g.Identity != "" || g.Jump != "" || g.Via != "" {
+	if !c.Hosts && (g.Hosts != "" || g.Identity != "" || g.Jump != "" || g.Via != "") {
 		return errs.Usagef(c.usage(), "%s: runs here, without -H, -i, -J and --via", c.Path)
 	}
 	in, err := parse(c, args)
@@ -206,17 +232,20 @@ func (a *App) wantsHelp(c *Command, args []string) bool {
 	return false
 }
 
-// help is a command's help, or a group's: its commands.
+// help is a command's help, or a group's: its commands, then its topic.
 func (a *App) help(c *Command) string {
 	if c.Run != nil || c.Manager != nil {
 		return commandHelp(c)
 	}
-	return groupHelp(c, a.Table)
+	h := groupHelp(c, a.Table)
+	if t, ok := topic(c.Path); ok {
+		h += "\n" + t
+	}
+	return h
 }
 
-// Ported is the gate's question: the Go code for an allowed command, or nil if
-// khaos-nodes.sh still runs it. A group with Manager commands is all Go: an unknown
-// subcommand of it is a usage error here, not the script's.
+// Ported is the gate's question: the Go code for an allowed command, or nil if khaos
+// has none. An unknown subcommand of a group is a usage error.
 func (a *App) Ported(args []string) gate.Handler {
 	if len(args) == 0 {
 		return nil
@@ -247,7 +276,7 @@ func (a *App) Ported(args []string) gate.Handler {
 		if a.wantsHelp(c, rest) {
 			return nil
 		}
-		in, err := parse(c, rest)
+		in, err := parseWith(c, c.gateOptions(), rest)
 		if err == nil {
 			in.App, in.Request = a, r
 			err = c.Manager(ctx, in)
@@ -274,28 +303,6 @@ func printable(err error) error {
 		out.Fix[i] = util.Printable(f)
 	}
 	return &out
-}
-
-// fallback hands the command to khaos-nodes.sh: the same arguments and environment, no
-// shell in between.
-func (a *App) fallback(args []string) error {
-	err := a.Exec(a.Script, append([]string{a.Script}, args...), a.Env)
-	return &errs.Error{
-		What:  fmt.Sprintf("'%s' isn't in this khaos yet", strings.Join(firstWord(args), " ")),
-		Why:   "it still needs " + a.Script + ", which can't be run here",
-		Fix:   []string{"run khaos-nodes.sh from the khaos repository"},
-		Cause: err,
-	}
-}
-
-// firstWord is the command among the script's arguments, for a message: never the rest,
-// which can hold secrets.
-func firstWord(args []string) []string {
-	_, rest, err := parseGlobals(args)
-	if err != nil || len(rest) == 0 {
-		return nil
-	}
-	return rest[:1]
 }
 
 func (a *App) env(name string) string {
