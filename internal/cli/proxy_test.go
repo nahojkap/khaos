@@ -110,9 +110,6 @@ func TestProxyStartThroughTheGate(t *testing.T) {
 	if code := m.gate("proxy", "stop"); code != 0 || !strings.Contains(m.err.String(), "==> proxy stopped — khaos has no way out now") {
 		t.Errorf("stop: exit %d, %s", code, m.err.String())
 	}
-	if m.execs != nil {
-		t.Errorf("the script: %q", m.execs)
-	}
 }
 
 func TestProxyStartConf(t *testing.T) {

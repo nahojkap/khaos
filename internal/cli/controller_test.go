@@ -163,8 +163,8 @@ func TestControllerStatusOnTheHost(t *testing.T) {
 		exit int
 		want string
 	}{
-		{[]string{"controller"}, 2, "khaos: controller: start, stop, status\nusage: khaos controller start|stop|status …\n"},
-		{[]string{"controller", "start"}, 1, "khaos: controller start: runs in the node manager\n  fix: on the host: khaos-nodes.sh controller start …\n"},
+		{[]string{"controller", "bogus"}, 2, "khaos: controller: no command 'bogus' (see khaos help controller)\nusage: khaos controller start|stop|status …\n"},
+		{[]string{"-H", "2", "controller", "start"}, 2, "controller start: runs here, without -H"},
 		{[]string{"controller", "status", "x"}, 2, "controller status: too many arguments"},
 	} {
 		if code := h.run(c.args...); code != c.exit || !strings.Contains(h.err.String(), c.want) {
@@ -173,8 +173,5 @@ func TestControllerStatusOnTheHost(t *testing.T) {
 	}
 	if code := h.run("help", "controller"); code != 0 || !strings.Contains(h.out.String(), "  status   Is it running, made from khaos.conf") {
 		t.Errorf("%d %s", code, h.out.String())
-	}
-	if h.execs != 0 {
-		t.Error("the script ran")
 	}
 }

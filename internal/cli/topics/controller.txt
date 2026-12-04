@@ -1,0 +1,22 @@
+Each host has exactly one controller, ctl at 10.21.<ID>.3, made from the CONTROLLER_*
+settings in khaos.conf; 'controller start' and 'stop' run on the host itself.
+
+  CONTROLLER_USER=admin  CONTROLLER_SUDO=1
+  CONTROLLER_TAILSCALE=1    also this host's Tailscale gateway (required on a host with
+                            WireGuard peers): it advertises the controller subnet
+                            (CONTROLLER_TS_ROUTES to list others) so remote clients
+                            reach it; khaos is never advertised. Needs internet:
+                            CONTROLLER_INTERNET=1 (direct), else NODE_PROXY (slower).
+                            Auth key: --ts-authkey-file, else TS_AUTHKEY, else the login
+                            URL in 'docker logs ctl'. CONTROLLER_TS_SSH=1: Tailscale SSH
+                            too. It also carries the host's WireGuard tunnel to the
+                            other hosts' gateways (udp/WG_PORT).
+  CONTROLLER_TS_PORT=41641  hosts on the same LAN: tailscaled's UDP port, published on
+                            the host's LAN address (CONTROLLER_TS_ADDR, default: the
+                            default route's) and offered to the tailnet as a direct
+                            path instead of a relay. Needs CONTROLLER_INTERNET=1
+  CONTROLLER_PUBLISH=2222   its SSH on that host port (a bastion)
+  CONTROLLER_INTERNET=1     direct internet for it ('controller start' applies the
+                            firewall again when this or CONTROLLER_TS_PORT changed)
+
+Keys: khaos help node

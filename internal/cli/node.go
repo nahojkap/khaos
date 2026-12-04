@@ -104,11 +104,14 @@ func addSettings(in *Input, n *node.Nodes) error {
 	return err
 }
 
-// refreshDNS has khaos-setup.sh (next to khaos-nodes.sh in the node manager) write the
-// DNS records again from the running containers. Its output and failure are dropped,
-// as khaos-nodes.sh did: the records follow at the next change, or dns-watch.
+// SetupScript is khaos-setup.sh in the node manager: it writes the DNS records.
+const SetupScript = "/opt/khaos/khaos-setup.sh"
+
+// refreshDNS has the node manager's khaos-setup.sh write the DNS records again from the
+// running containers. Its output and failure are dropped: the records follow at the
+// next change, or dns-watch.
 func (a *App) refreshDNS(ctx context.Context) {
-	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(a.Script), "khaos-setup.sh"), "hosts") // #nosec G204 -- a fixed path
+	cmd := exec.CommandContext(ctx, SetupScript, "hosts") // #nosec G204 -- a fixed path
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	_ = cmd.Run()
 }

@@ -69,9 +69,6 @@ func TestCredThroughTheGate(t *testing.T) {
 	if err != nil || strings.Contains(string(log), "SECRET") || !strings.Contains(string(log), "cred set claude --value <redacted> --nodes ta") {
 		t.Errorf("audit log: %s %v", log, err)
 	}
-	if m.execs != nil {
-		t.Errorf("the script ran: %q", m.execs)
-	}
 }
 
 func TestCredUsageErrors(t *testing.T) {
@@ -162,8 +159,8 @@ func TestCredLoginContainer(t *testing.T) {
 	if code := m.gate("cred", "login-create", "copilot"); code != 1 || !strings.Contains(m.err.String(), "cred login: only claude") {
 		t.Errorf("exit %d, %s", code, m.err.String())
 	}
-	if m.execs != nil || len(m.engine.Created) != 1 {
-		t.Errorf("%q", m.execs)
+	if len(m.engine.Created) != 1 {
+		t.Errorf("%+v", m.engine.Created)
 	}
 
 	cf, state, err := gate.LoadConf(filepath.Join(filepath.Dir(m.state), "khaos.conf"))

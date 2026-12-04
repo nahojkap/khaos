@@ -1,0 +1,11 @@
+The edge proxy is khaos's only way out; it does the DNS lookups, and never connects to
+private or link-local addresses. 'proxy start' and 'stop' run on the host itself:
+start keeps khaos.conf in line ("tcp:IP:3128" in KHAOS_TO_EDGE and CTRL_TO_EDGE, then
+'khaos-setup.sh apply'; NODE_PROXY for new nodes). --update-nodes gives existing khaos
+nodes the proxy settings (new SSH sessions; a node's app gets them when it's recreated).
+
+Domains: 'proxy domains add example.com' (that host) or .example.com / *.example.com
+(it and its subdomains). Global by default: synced to every host's proxy; --local: this
+host only. Live, no restart. 'proxy domains', 'sync' and 'logs' also work with -H.
+
+Which host: khaos help hosts

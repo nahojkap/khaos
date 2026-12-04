@@ -1,0 +1,27 @@
+Keys (node add, node keys, controller start, manager start); a new node needs one:
+  --key "ssh-ed25519 AAAA... me"   a public key (repeatable)
+  --key-file FILE                  one or more public keys from a file (repeatable)
+  --github USER                    USER's public keys on github.com (repeatable)
+  --from CIDR[,CIDR]               these keys only from these addresses, e.g.
+                                   10.21.0.0/16: from controllers only
+
+A khaos node's home and /workspace are kept on its host, root-only, in
+$STATE_DIR/nodes/NAME/data; interactive SSH sessions start in /workspace. --replace
+recreates a node (after an image update): its host key, home and /workspace stay, and
+its keys, tags, credentials, trust group and mounts unless new ones are given (or
+cleared with --no-tags, --no-trust-group, --no-workspace, --no-volumes, --no-tmpfs,
+--no-mounts).
+
+Mounts (node add; at most 16 per node; targets only /mounts/<name>):
+  --workspace V              managed volume V at /workspace/data, read-write (once)
+  --volume V:DST[:ro|:rw]    managed volume V at DST (default rw), repeatable
+  --tmpfs DST[:SIZE]         scratch space in RAM, e.g. /mounts/tmp:256m (default 64m,
+                             at most TMPFS_MAX), repeatable
+  --mount SRC:DST[:ro|:rw]   host folder SRC (under MOUNT_ROOTS) at DST (default ro),
+                             repeatable; only on the host itself, never with -H
+--purge never deletes volumes.
+
+Tags (--tag, at most 16: lowercase letters, digits, '-') pick nodes: 'cred push --tag
+dev'. --creds is what a node gets: all (the default), none, or providers.
+
+Which host: khaos help hosts
