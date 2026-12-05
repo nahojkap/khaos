@@ -24,8 +24,9 @@ Keys (node add, node keys, controller start, manager start); a new node needs on
   --key "ssh-ed25519 AAAA... me"   a public key (repeatable)
   --key-file FILE                  one or more public keys from a file (repeatable)
   --github USER                    USER's public keys on github.com (repeatable)
-  --from CIDR[,CIDR]               these keys only from these addresses, e.g.
-                                   10.21.0.0/16: from controllers only
+  --from PATTERNS                  these keys only from these addresses (authorized_keys
+                                   from=: CIDRs, addresses or names, with * ? !,
+                                   comma-separated), e.g. 10.21.0.0/16: controllers only
 
 A khaos node's home and /workspace are kept on its host, root-only, in
 $STATE_DIR/nodes/NAME/data; interactive SSH sessions start in /workspace. --replace
@@ -656,9 +657,9 @@ This host's node manager.
 
 ```text
 The node manager (nodemgr, at 10.21.<ID>.4) is how controllers anywhere manage this
-host's khaos nodes: khaos -H <this ID> …. Its keys are those allowed to; change them
-later with 'manager start --key-file …'. 'manager start|stop|logs|status' run on the
-host itself, as root.
+host's khaos nodes: khaos -H <this ID> …. Its keys are those allowed to: add one
+with 'node keys nodemgr --append --key-file …' (on the host); 'manager start --key-file
+…' replaces them all. 'manager start|stop|logs|status' run on the host itself, as root.
 
   MOUNT_ROOTS=(/srv/share)  host folders 'node add --mount' may use (and their
                             subfolders); empty: none. Read by 'manager start' (restart

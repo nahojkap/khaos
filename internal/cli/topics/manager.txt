@@ -1,7 +1,7 @@
 The node manager (nodemgr, at 10.21.<ID>.4) is how controllers anywhere manage this
-host's khaos nodes: khaos -H <this ID> …. Its keys are those allowed to; change them
-later with 'manager start --key-file …'. 'manager start|stop|logs|status' run on the
-host itself, as root.
+host's khaos nodes: khaos -H <this ID> …. Its keys are those allowed to: add one
+with 'node keys nodemgr --append --key-file …' (on the host); 'manager start --key-file
+…' replaces them all. 'manager start|stop|logs|status' run on the host itself, as root.
 
   MOUNT_ROOTS=(/srv/share)  host folders 'node add --mount' may use (and their
                             subfolders); empty: none. Read by 'manager start' (restart

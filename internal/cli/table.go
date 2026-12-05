@@ -164,7 +164,7 @@ func Table() []*Command {
 				{"--append", "", "add them to the keys there"},
 				{"--clear", "", "remove every key: nobody can log in"},
 			},
-			Many:     []string{"--key"},
+			Many:     []string{"--key", "--key-file", "--github"},
 			Examples: []string{"khaos node keys web1 --key-file ~/.ssh/id_ed25519.pub", "khaos node keys web1 --github alice --append"},
 			Topic:    "node",
 		},

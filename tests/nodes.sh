@@ -77,6 +77,13 @@ refused "the node manager can only be changed on its host" raw node keys nodemgr
 refused "--github must be resolved on the client" raw node keys ka --github someone
 refused "--key-file must be resolved on the client" raw node keys ka --key-file /etc/passwd
 
+step "4b. the host adds a key to the node manager (--append): it's let in, and the others still are"
+kn node keys nodemgr --key "$K2" --append 2>&1 | matches -F "nodemgr: 2 key(s) for nodemgr (active immediately)" || fail "nodemgr append: message"
+docker exec -u admin ctl bash -c 'printf "%s\0" --khaos-version "$(khaos version | cut -d" " -f2)" node list \
+  | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /tmp/k2 -o IdentitiesOnly=yes nodemgr@nodemgr nodemgr' >/dev/null \
+  || fail "the appended key isn't let in"
+ckn node list >/dev/null || fail "ctl's key isn't let in after --append"
+
 step "5. info: khaos node, controller, node manager; list; refusals"
 kn node info ka | matches -x 'login:     admin  (1 key(s) in '"$STATE"'/nodes/ka/authorized_keys/admin)' || { kn node info ka; fail "info: login"; }
 kn node info ctl --machine | matches -x 'ip=10.21.1.3' || fail "info ctl"

@@ -49,7 +49,7 @@ var failures = []failure{
 		"it refused your SSH key",
 		func(t Target) []string {
 			give := fmt.Sprintf("give the key: khaos -H %s -i KEY …", t.Host)
-			add := "add your key on that host: khaos manager start --key-file KEY.pub"
+			add := "add your key, on that host: sudo khaos node keys nodemgr --append --key-file KEY.pub"
 			if t.Sudo {
 				return []string{"you're running under sudo, which drops your SSH agent — keep it with\nsudo --preserve-env=SSH_AUTH_SOCK …", give, add}
 			}
