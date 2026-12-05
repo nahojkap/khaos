@@ -14,11 +14,12 @@ agents' (see [Managing nodes](nodes.md#managing-nodes)). The node has no keychai
 Both use the edge proxy (`HTTPS_PROXY`, in SSH sessions). Allow what you use:
 
 ```bash
+# on a host; from a controller, or a client with -H ID: without sudo
 # gh and git over HTTPS: API, sign-in (device flow), clones, release downloads
-khaos proxy domains add github.com api.github.com codeload.github.com \
+sudo khaos proxy domains add github.com api.github.com codeload.github.com \
   objects.githubusercontent.com
 # aws: every service endpoint, and IAM Identity Center sign-in (aws sso login)
-khaos proxy domains add .amazonaws.com
+sudo khaos proxy domains add .amazonaws.com
 ```
 
 `aws sso login` and `gh auth login` print a URL to open in a browser on your own

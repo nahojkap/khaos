@@ -47,16 +47,17 @@ Like everything in khaos, they reach the internet only through the edge proxy
 for all hosts:
 
 ```bash
+# on a host; from a controller, or a client with -H ID: without sudo
 # Claude Code: API, sign-in (claude.ai or Console account)
-khaos proxy domains add api.anthropic.com claude.ai platform.claude.com
+sudo khaos proxy domains add api.anthropic.com claude.ai platform.claude.com
 # Copilot CLI: sign-in (device flow), API
-khaos proxy domains add github.com api.github.com .githubcopilot.com \
+sudo khaos proxy domains add github.com api.github.com .githubcopilot.com \
   copilot-proxy.githubusercontent.com origin-tracker.githubusercontent.com
 # Codex CLI: API (and auth.openai.com chatgpt.com for a ChatGPT sign-in)
-khaos proxy domains add api.openai.com
+sudo khaos proxy domains add api.openai.com
 # Gemini CLI: API (and oauth2.googleapis.com accounts.google.com
 # cloudcode-pa.googleapis.com for a Google sign-in)
-khaos proxy domains add generativelanguage.googleapis.com
+sudo khaos proxy domains add generativelanguage.googleapis.com
 ```
 
 Sign in from an SSH session (`claude`; `copilot` then `/login`; `codex`; `gemini`): each
