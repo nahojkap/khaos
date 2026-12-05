@@ -8,7 +8,8 @@ Coding agents in khaos nodes (Claude Code, Copilot, Codex, Gemini), and their cr
 [Gemini CLI](https://github.com/google-gemini/gemini-cli) (`gemini`, run by Debian's
 Node.js), pinned in `images/khaos-node/Dockerfile`. Controllers and the node manager
 don't have them. Their self-updates are off, and they can't replace themselves anyway
-(root-owned): to update, change the pinned versions and rebuild. Each keeps its settings
+(root-owned): to update, use a newer `khaos-node` (its pins are bumped weekly;
+[updating](custom-images.md#updating)). Each keeps its settings
 in the login user's home (`~/.claude` and `~/.claude.json`, `~/.copilot`, `~/.codex`,
 `~/.gemini`), which is kept on the host (see [Managing nodes](nodes.md#managing-nodes)): it
 survives `--replace` and image updates. Only `node remove --purge` deletes it.

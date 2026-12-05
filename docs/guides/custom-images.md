@@ -40,7 +40,9 @@ says why when it isn't:
 
 ## Updating
 
-khaos never changes a running node's image. Rebuild yours on a newer khaos-node, then
+khaos never changes a running node's image, nor pulls a newer one of a tag it has. Get
+the newer khaos-node (`docker pull ghcr.io/nahojkap/khaos-node:latest`, or a dated
+release), rebuild yours `FROM` it if you have one, then
 `sudo khaos node add NAME --replace`: the node keeps its home, `/workspace`, host key and keys
 ([managing nodes](nodes.md)).
 
