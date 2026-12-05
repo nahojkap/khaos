@@ -303,6 +303,9 @@ func (a *App) resolve(ctx context.Context, c *Command, args []string) (out, secr
 			if err != nil {
 				return nil, nil, err
 			}
+			if x == "--value-file" {
+				s = credValue(s)
+			}
 			out = append(out, strings.TrimSuffix(x, "-file"), s)
 			secrets = append(secrets, s)
 			asked = true
@@ -315,6 +318,7 @@ func (a *App) resolve(ctx context.Context, c *Command, args []string) (out, secr
 		if err != nil {
 			return nil, nil, &errs.Error{What: "cred set: no terminal to ask on", Fix: []string{"give it in a file: --value-file FILE (- for stdin)"}, Cause: err}
 		}
+		v = credValue(v)
 		out = append(out, "--value", v)
 		secrets = append(secrets, v)
 	}
@@ -339,6 +343,19 @@ func (a *App) readArg(path string, stdin bool) (string, error) {
 		s = strings.ReplaceAll(s, "\r", "")
 	}
 	return strings.TrimRight(s, "\n"), nil
+}
+
+// credValue is a credential as given, without what copying and pasting it adds: spaces
+// and line breaks (a long token wrapped where it was copied, a file's line ends) and a
+// terminal's bracketed-paste markers. A value never has any of them (model.CredVar).
+func credValue(s string) string {
+	s = strings.NewReplacer("\x1b[200~", "", "\x1b[201~", "").Replace(s)
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune("\r\n\t ", r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // ask asks for a secret on the terminal.

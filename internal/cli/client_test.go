@@ -407,9 +407,10 @@ func TestClientResolves(t *testing.T) {
 		t.Errorf("node keys sent %q", c.gates[0].args)
 	}
 
-	// a value: from stdin without its CRs and last newlines; over SSH a secret, never shown
+	// a value: from stdin without its CRs, line breaks, spaces and paste markers (a token
+	// wrapped where it was copied); over SSH a secret, never shown
 	c = newClient(t, "")
-	c.a.Stdin = strings.NewReader("sk-MARKER\r\n\n")
+	c.a.Stdin = strings.NewReader("\x1b[200~sk-MAR \r\n  KER\x1b[201~\r\n\n")
 	c.onSSH = func(x ssh.Call) error {
 		if !slices.Equal(x.Secrets, []string{"sk-MARKER"}) {
 			t.Errorf("secrets %q", x.Secrets)
@@ -422,8 +423,8 @@ func TestClientResolves(t *testing.T) {
 	if !slices.Equal(c.ssh[1].Args, []string{"cred", "set", "claude", "--value", "sk-MARKER", "--tag", "t"}) || c.asked != nil {
 		t.Errorf("%q, asked %q", c.ssh[1].Args, c.asked)
 	}
-	// asked for once, for every host
-	c.ssh, c.answer, c.onSSH = nil, "sk-ASKED", nil
+	// asked for once, for every host; a paste over lines, joined
+	c.ssh, c.answer, c.onSSH = nil, "sk-AS  \n  KED", nil
 	if code := c.run("-H", "2,3", "cred", "set", "gemini"); code != 0 || len(c.ssh) != 2 || !slices.Equal(c.asked, []string{"gemini token or key (not shown): "}) ||
 		!slices.Equal(c.ssh[0].Args, []string{"cred", "set", "gemini", "--value", "sk-ASKED"}) {
 		t.Errorf("exit %d: %+v %q", code, c.ssh, c.asked)
@@ -435,7 +436,7 @@ func TestClientResolves(t *testing.T) {
 	}
 	// a file
 	vf := filepath.Join(c.dir, "v")
-	if err := os.WriteFile(vf, []byte("sk-FILE\n"), 0o600); err != nil {
+	if err := os.WriteFile(vf, []byte(" sk-FI\r\nLE \r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := c.run("cred", "set", "gemini", "--value-file", vf); code != 0 || !slices.Equal(c.gates[0].args, []string{"cred", "set", "gemini", "--value", "sk-FILE"}) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -37,7 +38,8 @@ func IsTerminal(f *os.File) bool {
 }
 
 // Secret asks on the terminal and reads one line without echoing it; the line's end
-// isn't part of it.
+// isn't part of it. A paste over several lines (a long token, wrapped where it was
+// copied) is all of it: the lines that come right after the first, joined with "\n".
 func Secret(prompt string) (string, error) {
 	f, err := Open()
 	if err != nil {
@@ -59,12 +61,23 @@ func Secret(prompt string) (string, error) {
 	if _, err := f.WriteString(prompt); err != nil {
 		return "", err
 	}
-	line, err := bufio.NewReader(f).ReadString('\n')
+	r := bufio.NewReader(f)
+	line, err := r.ReadString('\n')
 	if errors.Is(err, os.ErrClosed) || err != nil && line == "" {
 		return "", err
 	}
+	// the rest of a paste arrives at once; anything typed comes later
+	for err == nil {
+		_ = f.SetReadDeadline(time.Now().Add(pasteWait))
+		var more string
+		more, err = r.ReadString('\n')
+		line += more
+	}
 	return strings.TrimRight(line, "\r\n"), nil
 }
+
+// pasteWait is how long Secret waits for more of a paste after a line.
+const pasteWait = 100 * time.Millisecond
 
 // Line asks on the terminal and reads one line, echoed; the line's end isn't part of it.
 func Line(prompt string) (string, error) {

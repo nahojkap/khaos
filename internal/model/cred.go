@@ -42,6 +42,30 @@ var (
 	codexRE     = regexp.MustCompile(`\A[A-Za-z0-9_-]+\z`)
 )
 
+// credShape is what's wrong with a value credValueRE refuses, without any of it.
+func credShape(s string) string {
+	if len(s) < 8 || len(s) > 4096 {
+		return fmt.Sprintf("%d characters", len(s))
+	}
+	for _, r := range s {
+		switch {
+		case r == ' ' || r == '\t':
+			return "it has a space"
+		case r == '\n' || r == '\r':
+			return "it has a line break"
+		case r == 0x1b:
+			return "it has an escape character (a terminal's paste markers?)"
+		case r < 0x20 || r == 0x7f:
+			return "it has a control character"
+		case r > 0x7f:
+			return "it has a character that isn't ASCII"
+		case !credValueRE.MatchString(string(r)):
+			return "it has a character that isn't allowed"
+		}
+	}
+	return "it isn't allowed"
+}
+
 // CredVar checks a value for the provider and gives the environment variable it goes
 // into. Messages never quote the value.
 //
@@ -49,8 +73,12 @@ var (
 // and hosts can't invalidate each other.
 func CredVar(p Provider, v Secret) (string, error) {
 	s := v.Reveal()
+	// what the browser shows after the sign-in, CODE#STATE, is for claude's own prompt
+	if p.s == "claude" && strings.Contains(s, "#") && !strings.HasPrefix(s, "sk-ant-") {
+		return "", errors.New("claude: that's the sign-in code from the browser (CODE#STATE), not the token — paste it into claude's prompt; the token it then prints starts sk-ant-oat01-")
+	}
 	if len(s) < 8 || len(s) > 4096 || !credValueRE.MatchString(s) {
-		return "", fmt.Errorf("%s: that doesn't look like a token or key (8-4096 of A-Z a-z 0-9 . _ ~ + / = -)", p)
+		return "", fmt.Errorf("%s: that doesn't look like a token or key: %s (8-4096 of A-Z a-z 0-9 . _ ~ + / = -)", p, credShape(s))
 	}
 	switch p.s {
 	case "claude":

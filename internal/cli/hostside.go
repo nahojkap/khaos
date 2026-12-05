@@ -304,7 +304,7 @@ func runCredLogin(ctx context.Context, in *Input) error {
 	if c, err := d.Container(ctx, cred.LoginName); err != nil || c.Labels[model.LabelNode] != model.KindLogin {
 		return &errs.Error{What: cred.LoginName + " isn't the login container"}
 	}
-	a.UI.Logf("Claude Code: sign in with the URL it shows (in a browser anywhere), then copy the token it prints")
+	a.UI.Logf("Claude Code: open the URL it shows (in a browser anywhere) and sign in; paste the code the browser then shows (CODE#STATE) into claude's prompt; copy the token it prints (sk-ant-oat01-…) for the next prompt")
 	t, done, err := a.Terminal()
 	if err != nil {
 		return &errs.Error{What: "cred login: can't use the terminal", Why: err.Error(), Cause: err}
@@ -318,12 +318,7 @@ func runCredLogin(ctx context.Context, in *Input) error {
 	if err != nil {
 		return &errs.Error{What: "cred login: can't read the token", Cause: err}
 	}
-	v = strings.Map(func(r rune) rune {
-		if strings.ContainsRune("\r\n\t ", r) {
-			return -1
-		}
-		return r
-	}, v)
+	v = credValue(v)
 	if v == "" {
 		return &errs.Error{What: "no token — nothing stored"}
 	}

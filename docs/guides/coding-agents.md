@@ -90,7 +90,8 @@ node manager writes them into the khaos nodes:
 
 ```bash
 sudo khaos cred login claude            # a throwaway container runs 'claude setup-token':
-                                                   # sign in, then paste the token it prints
+                                        # sign in at its URL, paste the browser's code (CODE#STATE)
+                                        # into claude, then give khaos the token it prints (sk-ant-oat01-…)
 sudo khaos cred set copilot             # asks for the token (hidden)
 sudo khaos cred set codex --value-file key.txt --tag ai   # only nodes tagged ai
 sudo khaos cred set gemini --nodes 'dev-*,ci'           # nodes named dev-... and ci
