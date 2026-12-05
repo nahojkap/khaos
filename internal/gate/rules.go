@@ -229,7 +229,7 @@ func remoteNode(ctx context.Context, args []string, sub string, role RoleFunc) e
 				return deny("node status takes node names, no options")
 			}
 			if name == "nodemgr" || name == "ctl" {
-				return deny("%s: node status is for khaos nodes — on its host: khaos controller status / manager status", name)
+				return deny("%s: node status is for khaos nodes — on its host: sudo khaos controller status / manager status", name)
 			}
 			if r, err := role(ctx, name); err != nil {
 				return err

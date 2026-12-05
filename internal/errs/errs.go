@@ -8,10 +8,9 @@ import (
 
 // The exit codes of every khaos command.
 const (
-	ExitOK      = 0
-	ExitFailed  = 1
-	ExitUsage   = 2 // a bad option or argument
-	ExitPartial = 3 // partly done: e.g. stored, but one node didn't get it
+	ExitOK     = 0
+	ExitFailed = 1
+	ExitUsage  = 2 // a bad option or argument
 )
 
 // Error is a failure as the user sees it. What and Why are lower case, without a final

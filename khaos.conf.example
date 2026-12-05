@@ -1,5 +1,6 @@
-# khaos.conf — per-host settings for khaos-setup.sh
-# Copy to khaos.conf next to the script on each machine and adjust.
+# khaos.conf — per-host settings for khaos and khaos-setup.sh, next to the script on each
+# host: install.sh --host makes /opt/khaos/khaos.conf from this file (in a checkout, copy
+# it to khaos.conf). Root-only: it may hold TS_AUTHKEY.
 
 # Unique per machine, 1-254. Leave it empty and 'khaos-setup.sh up' asks for it and fills
 # it in here. This host gets:
@@ -16,7 +17,7 @@ KHAOS_TO_EDGE=()            # 'proxy start' adds the edge proxy, khaos's only wa
 
 # Local khaos services that local edge containers may reach
 EDGE_TO_KHAOS=(
-  "tcp:10.20.1.20:8080"     # e.g. reverse proxy -> backend on this host
+  # "tcp:10.20.1.20:8080"   # e.g. reverse proxy -> backend on this host
 )
 
 # What the controller (ctl, on any host) may reach on khaos (on any host)
@@ -49,9 +50,9 @@ CONTROLLER_TS_PORT=""       # e.g. 41641: hosts on the same LAN (one public addr
 CONTROLLER_TS_ADDR=""       # that LAN address (default: the source of the default route,
                             # looked up at 'controller start')
 
-# The other hosts. Easiest: leave this empty and use './khaos-setup.sh peer add ...' (as root)
-# (stored in /etc/khaos/peers). Peers listed here work too, but can't be changed
-# with the peer commands. Get each line by running './khaos-setup.sh wg-keys' (as root) on that host.
+# The other hosts. Easiest: leave this empty and use 'sudo khaos-setup.sh peer add ...'
+# (stored in $STATE_DIR/peers). Peers listed here work too, but can't be changed
+# with the peer commands. Get each line by running 'sudo khaos-setup.sh wg-keys' on that host.
 #   "id|public-key|tailnet-ip:port|sync-key"   the endpoint is that host's ctl on the tailnet:
 # the tunnel runs over Tailscale, relayed by each host's ctl, so no host opens a port
 WG_PEERS=(

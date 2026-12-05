@@ -8,7 +8,7 @@ khaos node        # a command on its own (or with --help): its help — also
 # on a host (as root) — this host
 sudo khaos node add web --key-file id.pub --from 10.21.0.0/16 --alias www -- my-app
 sudo khaos node keys web --append --github alice # live, no restart
-sudo khaos node add web --replace -- my-app:v2    # keeps host key, keys, home, /workspace
+sudo khaos node add web --replace --image my-node:2   # keeps host key, keys, home, /workspace
 sudo khaos node info web                          # known_hosts line, ssh config
 sudo khaos node remove web --purge                # deletes keys, home and /workspace too
 

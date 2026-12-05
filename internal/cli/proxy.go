@@ -34,7 +34,7 @@ func syncInterval(cf *conf.Conf) (int, error) {
 	if err != nil || n < 1 || n > 86400 {
 		return 0, &errs.Error{
 			What: "the host's khaos.conf has an invalid SYNC_INTERVAL: '" + util.Printable(v) + "' (seconds, 1-86400)",
-			Fix:  []string{"fix it there, then on the host: khaos manager start"},
+			Fix:  []string{"fix it there, then on the host: sudo khaos manager start"},
 		}
 	}
 	return n, nil
@@ -146,7 +146,7 @@ func starter(in *Input) (*proxy.Proxy, error) {
 	if st.EdgeSubnet, err = netip.ParsePrefix(sub); err != nil || !st.EdgeSubnet.Addr().Is4() {
 		return nil, &errs.Error{
 			What: "the host's khaos.conf has an invalid EDGE_SUBNET: '" + util.Printable(sub) + "'",
-			Fix:  []string{"fix it there, then on the host: khaos manager start"},
+			Fix:  []string{"fix it there, then on the host: sudo khaos manager start"},
 		}
 	}
 	st.KhaosToEdge, _ = cf.Array("KHAOS_TO_EDGE")

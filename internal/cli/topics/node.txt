@@ -2,8 +2,9 @@ Keys (node add, node keys, controller start, manager start); a new node needs on
   --key "ssh-ed25519 AAAA... me"   a public key (repeatable)
   --key-file FILE                  one or more public keys from a file (repeatable)
   --github USER                    USER's public keys on github.com (repeatable)
-  --from CIDR[,CIDR]               these keys only from these addresses, e.g.
-                                   10.21.0.0/16: from controllers only
+  --from PATTERNS                  these keys only from these addresses (authorized_keys
+                                   from=: CIDRs, addresses or names, with * ? !,
+                                   comma-separated), e.g. 10.21.0.0/16: controllers only
 
 A khaos node's home and /workspace are kept on its host, root-only, in
 $STATE_DIR/nodes/NAME/data; interactive SSH sessions start in /workspace. --replace

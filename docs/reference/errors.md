@@ -11,7 +11,7 @@ Every error says what failed, why, and what to do:
 khaos: can't reach the node manager of host 2 (nodemgr@10.21.2.4)
   why: it refused your SSH key
   fix: give the key: khaos -H 2 -i KEY …
-   or: add your key on that host: khaos manager start --key-file KEY.pub
+   or: add your key, on that host: sudo khaos node keys nodemgr --append --key-file KEY.pub
 ```
 
 A usage error shows the command's usage line instead of a fix. `--debug` (or
@@ -28,7 +28,6 @@ adds nothing to it.
 | 0 | done |
 | 1 | failed (the message says why) |
 | 2 | a usage error: a bad option, argument or command, or a refused one |
-| 3 | partly done: e.g. `cred push` stored the credential, but a node was stopped |
 
 ## Reaching another host's node manager
 
@@ -40,10 +39,10 @@ ssh's own failures (exit 255) are explained, not passed through:
 | no key known for it | khaos doesn't know this node manager's host key yet | `khaos host add ID` |
 | `Host key verification failed` | its host key couldn't be verified | as for a changed key |
 | `stdio forwarding failed`, `channel 0: open failed` | the jump host can't reach the node manager | the jump host and its route (`-J`, `KHAOS_JUMP`) |
-| `Permission denied (publickey…)` | it refused your SSH key | `-i KEY`, or add your key on that host (`khaos manager start --key-file`); under sudo, keep your agent: `sudo --preserve-env=SSH_AUTH_SOCK` |
+| `Permission denied (publickey…)` | it refused your SSH key | `-i KEY`, or add your key on that host (`sudo khaos node keys nodemgr --append --key-file KEY.pub`; `manager start --key-file` replaces them all); under sudo, keep your agent: `sudo --preserve-env=SSH_AUTH_SOCK` |
 | `Could not resolve hostname` | its name doesn't resolve here | run it from a khaos host or its controller, or `--via ADDR` |
-| `Connection refused` | nothing listens there: the node manager isn't running | on that host: `khaos manager start` |
-| `Connection timed out`, `No route to host` | the host is unreachable: the tunnel, the tailnet or the host is down | `khaos-setup.sh status` on this host |
+| `Connection refused` | nothing listens there: the node manager isn't running | on that host: `sudo khaos manager start` |
+| `Connection timed out`, `No route to host` | the host is unreachable: the tunnel, the tailnet or the host is down | `sudo khaos-setup.sh status` on this host |
 | anything else | ssh's last line, as it is | `--debug` for the whole of it |
 
 A node manager also refuses a khaos of another release line (`… can't use this node

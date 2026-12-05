@@ -62,7 +62,7 @@ func (a *App) host(what string) (*host, error) {
 		return nil, &errs.Error{What: h.confPath + ": " + err.Error()}
 	}
 	if h.id, err = hostOf(cf); err != nil {
-		return nil, &errs.Error{What: h.confPath + " has no HOST_ID (1-254)", Fix: []string{"khaos-setup.sh up (it asks for one)"}}
+		return nil, &errs.Error{What: h.confPath + " has no HOST_ID (1-254)", Fix: []string{"sudo khaos-setup.sh up (it asks for one)"}}
 	}
 	for _, v := range []struct {
 		to       *string

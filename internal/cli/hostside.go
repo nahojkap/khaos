@@ -47,7 +47,7 @@ func (a *App) rootsCurrent(ctx context.Context, h *host) error {
 	return &errs.Error{
 		What: "MOUNT_ROOTS changed since the node manager started",
 		Why:  fmt.Sprintf("it has: %s; %s: %s", or(have, "none"), h.confPath, or(strings.Join(want, ","), "none")),
-		Fix:  []string{"restart it: khaos manager start"},
+		Fix:  []string{"restart it: sudo khaos manager start"},
 	}
 }
 

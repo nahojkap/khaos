@@ -83,8 +83,9 @@ can jump through another host's `ctl`.
    - add **split DNS**: send `khaos.internal` to `10.21.<ID>.2`;
    - restrict `10.21.0.0/16` to your admin group with **ACLs**.
 3. Remote clients need nothing more than accepting routes. You can also run
-   `images/controller-node/remote-client.compose.yaml` on any machine with Docker
-   (not on a khaos host).
+   [`remote-client.compose.yaml`](../../images/controller-node/remote-client.compose.yaml)
+   on any machine with Docker (not on a khaos host), with the release's controller image:
+   `KHAOS_CONTROLLER_IMAGE=$(khaos version --images | sed -n 's/^controller=//p')`.
 
 A host with WireGuard peers must be a gateway, so with several hosts every host's
 `ctl` advertises its own subnet: approve each route. The gateways also carry the hosts'
@@ -101,7 +102,7 @@ address Tailscale knows for it is `10.21.<ID>.3`, which the other hosts can reac
 through the khaos tunnel (that path is blocked: it would put Tailscale inside itself).
 Two hosts behind the same router then share one public address and talk through a
 Tailscale relay (DERP), unless the router hairpins UDP; most home routers don't, for
-anything but a static port forward. `khaos controller status` shows it:
+anything but a static port forward. `sudo khaos controller status` shows it:
 `!! … through Tailscale's relay`. Set `CONTROLLER_TS_PORT=41641` (and
 `CONTROLLER_INTERNET=1`) on those hosts, then `controller start`: the host publishes
 that UDP port on its LAN address (the default route's source, or `CONTROLLER_TS_ADDR`)

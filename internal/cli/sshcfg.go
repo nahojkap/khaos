@@ -145,13 +145,13 @@ func (a *App) hostController(ctx context.Context, g Globals) (jump, key string) 
 	}
 	f, err := a.facts(ctx, g, w, controller.Name)
 	if err != nil || f["user"] == "" || f["hostkey"] == "" {
-		a.UI.Warnf("no jump host: this host has no controller — khaos controller start, or pass -J")
+		a.UI.Warnf("no jump host: this host has no controller — sudo khaos controller start, or pass -J")
 		return "", ""
 	}
 	jump = f["user"] + "@" + fmt.Sprintf("%s.%s.3", w.ctrlPrefix, w.local.id)
 	a.UI.Logf("jump host: %s, this host's controller (-J or KHAOS_JUMP to pick another)", jump)
 	if st := f["status"]; st != "running" {
-		a.UI.Warnf("the controller %s is %s — the jump works once it runs: khaos controller start", controller.Name, st)
+		a.UI.Warnf("the controller %s is %s — the jump works once it runs: sudo khaos controller start", controller.Name, st)
 	}
 	return jump, f["hostkey"]
 }

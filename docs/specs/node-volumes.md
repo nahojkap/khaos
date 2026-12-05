@@ -169,8 +169,8 @@ Under the lock: refuse if it's in use (name the nodes). Then `rm -rf -- "$STATE_
     `…/workspace/data.moved-<YYYYmmddHHMMSS>`, `warn`, and continue. That way, the node
     doesn't stay down and nothing is deleted.
 - A plain folder the node made at `/workspace/data` is hidden while a volume is mounted
-  there, and it comes back after `--no-workspace`. This is documented in the README and
-  not detected.
+  there, and it comes back after `--no-workspace`. This is documented in
+  [volumes](../guides/volumes.md) and not detected.
 - The entrypoint's `own_tree` already prunes mount points, so the volume keeps its owner.
   A test pins this (§11).
 
@@ -299,7 +299,7 @@ Examples: `ws:shared +2`, `+1`, `-`.
 
 - **Usage header:** the §2.1 options under "Other node add options", the `volume`
   commands as a new block, and `MOUNT_ROOTS`/`TMPFS_MAX` among the settings.
-- **README:** a "Shared data" section with the three kinds, what host-only means, the
+- **[Volumes guide](../guides/volumes.md):** a section with the three kinds, what host-only means, the
   `/workspace/data` hiding note, "per host, no sync", and "put `$STATE_DIR` on its own
   filesystem".
 - **CLAUDE.md invariants (add):**
@@ -393,7 +393,7 @@ several hosts.
 6. `--tmpfs` and `TMPFS_MAX`. Tests 17–18.
 7. Host folders: `MOUNT_ROOTS`, the manager's roots and label, the checks, refusal at all
    three layers. Tests 20–27.
-8. README, `khaos.conf.example`, CLAUDE.md invariants, usage text.
+8. The volumes guide, `khaos.conf.example`, CLAUDE.md invariants, usage text.
 9. (Later) `NODE_VOLUMES` defaults: volumes only.
 
 ## 13. Non-goals

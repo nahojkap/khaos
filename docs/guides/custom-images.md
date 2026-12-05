@@ -11,11 +11,14 @@ and `khaos-node` (and `khaos-base`) carry its version as a label, `khaos.node-in
 An image built `FROM` either inherits it:
 
 ```dockerfile
-FROM ghcr.io/nahojkap/khaos-node:latest   # or a dated release, e.g. :2026.12.04
+# or a dated release, e.g. :2026.12.04
+FROM ghcr.io/nahojkap/khaos-node:latest
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client \
  && rm -rf /var/lib/apt/lists/*
-CMD ["my-app"]            # the node's app; without one, just sshd
-ENV RUN_AS=admin          # run it as the login user instead of root
+# the node's app; without one, just sshd
+CMD ["my-app"]
+# run it as the login user instead of root
+ENV RUN_AS=admin
 ```
 
 ```sh
@@ -37,8 +40,10 @@ says why when it isn't:
 
 ## Updating
 
-khaos never changes a running node's image. Rebuild yours on a newer khaos-node, then
-`khaos node add NAME --replace`: the node keeps its home, `/workspace`, host key and keys
+khaos never changes a running node's image, nor pulls a newer one of a tag it has. Get
+the newer khaos-node (`docker pull ghcr.io/nahojkap/khaos-node:latest`, or a dated
+release), rebuild yours `FROM` it if you have one, then
+`sudo khaos node add NAME --replace`: the node keeps its home, `/workspace`, host key and keys
 ([managing nodes](nodes.md)).
 
 A planned `--dockerfile` option, building such an image for you, is

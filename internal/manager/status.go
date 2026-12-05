@@ -29,7 +29,7 @@ func (m *Manager) Status(ctx context.Context) error {
 	c, err := m.Docker.Container(ctx, Name)
 	switch {
 	case errors.Is(err, docker.ErrNotFound):
-		r.Line(report.Bad, "container", "none — khaos manager start --key-file <admin key.pub>")
+		r.Line(report.Bad, "container", "none — sudo khaos manager start --key-file <admin key.pub>")
 		return r.done()
 	case err != nil:
 		return docker.Explain("can't look at "+Name, err)
@@ -38,7 +38,7 @@ func (m *Manager) Status(ctx context.Context) error {
 		return r.done()
 	}
 	up := r.Container(c)
-	r.Image(ctx, m.Docker, c, m.Image, "khaos manager start")
+	r.Image(ctx, m.Docker, c, m.Image, "sudo khaos manager start")
 	if m.Release != "" {
 		r.Line(report.Warn, "image", "NODE_MGR_IMAGE in khaos.conf: %s, not this release's %s (development only)", m.Image, m.Release)
 	}
@@ -196,7 +196,7 @@ func (m *Manager) HostKey() (model.SSHKey, error) {
 func (m *Manager) Machine() error {
 	k, err := m.HostKey()
 	if err != nil {
-		return &errs.Error{What: "the node manager has no host key yet", Fix: []string{"khaos manager start"}, Cause: err}
+		return &errs.Error{What: "the node manager has no host key yet", Fix: []string{"sudo khaos manager start"}, Cause: err}
 	}
 	m.UI.Printf("host=%s\naddress=%s\nhostkey=%s\nfingerprint=%s\n", m.Host, m.IP(), k, k.Fingerprint())
 	return nil

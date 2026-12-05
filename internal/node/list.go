@@ -62,9 +62,9 @@ func (n *Nodes) controllerWarning(ctx context.Context) {
 	c, err := n.Docker.Container(ctx, Controller)
 	switch {
 	case err != nil:
-		n.UI.Warnf("this host has no controller — on the host: khaos controller start")
+		n.UI.Warnf("this host has no controller — on the host: sudo khaos controller start")
 	case c.State != "running":
-		n.UI.Warnf("the controller %s is %s — on the host: khaos controller start", Controller, c.State)
+		n.UI.Warnf("the controller %s is %s — on the host: sudo khaos controller start", Controller, c.State)
 	}
 }
 
@@ -82,7 +82,7 @@ func (n *Nodes) Status(ctx context.Context, names []model.NodeName) error {
 		if c.Labels[model.LabelNode] != model.KindKhaos {
 			return &errs.Error{
 				What: fmt.Sprintf("'%s' isn't a khaos node", name),
-				Fix:  []string{"on its host: khaos controller status / manager status"},
+				Fix:  []string{"on its host: sudo khaos controller status / manager status"},
 			}
 		}
 		cs = append(cs, c)

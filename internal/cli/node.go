@@ -168,7 +168,7 @@ func runNodeKeys(ctx context.Context, in *Input) error {
 		return err
 	}
 	for _, o := range []string{"--key-file", "--github"} {
-		if _, ok := in.Options[o]; ok {
+		if _, ok := in.All[o]; ok {
 			// the host's khaos reads them and sends --key; a remote one, the gate refuses
 			return usage("node keys", in, errors.New(o+" is read where you run khaos, not in the node manager"))
 		}

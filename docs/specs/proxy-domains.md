@@ -2,8 +2,7 @@
 
 Tests: `tests/proxy.sh` (`make suite SUITE=proxy`, part of `make demo`), and the unit
 tests of `internal/proxy`. Code: `internal/proxy` in the node manager (`proxy domains`,
-`state`, `sync`, and `khaos sync`, its main process); `khaos` for `proxy
-start|stop|logs` until they're ported.
+`state`, `sync`, `start`, `stop`, `logs`, and `khaos sync`, its main process).
 
 ## 1. Terms
 

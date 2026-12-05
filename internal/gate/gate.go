@@ -80,7 +80,7 @@ func (g *Gate) Run(ctx context.Context) error {
 		return refuse(a, "the caller didn't say its khaos version (an older khaos?): it must be the same X.Y as this node manager's khaos "+g.Version, args)
 	}
 	if theirs := args[1]; !version.Compatible(theirs, g.Version) {
-		return refuse(a, fmt.Sprintf("khaos %s can't use this node manager's khaos %s: they must be the same X.Y — update the older one (install.sh, or make images), and on its host: khaos manager start",
+		return refuse(a, fmt.Sprintf("khaos %s can't use this node manager's khaos %s: they must be the same X.Y — update the older one (install.sh, or make images), and on its host: sudo khaos manager start",
 			util.Printable(theirs), g.Version), args[2:])
 	}
 	args = args[2:]
@@ -132,7 +132,7 @@ func LoadConf(path string) (*conf.Conf, string, error) {
 	return nil, "", &errs.Error{
 		What:  "the node manager can't read the host's khaos.conf",
 		Why:   util.Printable(err.Error()),
-		Fix:   []string{"keep khaos.conf to plain NAME=VALUE and NAME=( … ) lines, then on its host: khaos manager start"},
+		Fix:   []string{"keep khaos.conf to plain NAME=VALUE and NAME=( … ) lines, then on its host: sudo khaos manager start"},
 		Cause: err,
 	}
 }

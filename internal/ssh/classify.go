@@ -49,7 +49,7 @@ var failures = []failure{
 		"it refused your SSH key",
 		func(t Target) []string {
 			give := fmt.Sprintf("give the key: khaos -H %s -i KEY …", t.Host)
-			add := "add your key on that host: khaos manager start --key-file KEY.pub"
+			add := "add your key, on that host: sudo khaos node keys nodemgr --append --key-file KEY.pub"
 			if t.Sudo {
 				return []string{"you're running under sudo, which drops your SSH agent — keep it with\nsudo --preserve-env=SSH_AUTH_SOCK …", give, add}
 			}
@@ -69,13 +69,13 @@ var failures = []failure{
 	{
 		[]string{"Connection refused"},
 		"nothing listens there: the node manager isn't running",
-		func(Target) []string { return []string{"on that host: khaos manager start"} },
+		func(Target) []string { return []string{"on that host: sudo khaos manager start"} },
 	},
 	{
 		[]string{"Connection timed out", "Operation timed out", "No route to host", "Network is unreachable"},
 		"the host is unreachable: the tunnel, the tailnet or the host is down",
 		func(Target) []string {
-			return []string{"check this host's WireGuard and Tailscale: khaos-setup.sh status (and khaos controller status)"}
+			return []string{"check this host's WireGuard and Tailscale: sudo khaos-setup.sh status (and sudo khaos controller status)"}
 		},
 	},
 }

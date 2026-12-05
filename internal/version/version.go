@@ -49,6 +49,21 @@ func NodeImage() string {
 	return Registry + "/khaos-node:latest"
 }
 
+// ImageFix is what to do about an image khaos can't use (ref: one that isn't here, ""
+// for one of another version). In a development build that's dev ('make images'). A
+// release pulls its own images, so ref was chosen with setting (an *_IMAGE in
+// khaos.conf, or --image): get that one, or leave it out.
+func ImageFix(ref, setting string, dev ...string) []string {
+	if !Released() {
+		return dev
+	}
+	fix := []string{"leave out " + setting + " to run this release's own"}
+	if ref != "" {
+		fix = append([]string{"build or pull " + ref}, fix...)
+	}
+	return fix
+}
+
 // Arg starts every command sent to a node manager's gate: Arg, then the sender's
 // version. The gate takes both off and refuses a sender it isn't Compatible with.
 const Arg = "--khaos-version"
