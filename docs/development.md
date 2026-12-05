@@ -26,9 +26,16 @@ GitHub-hosted runners (images built once with `docker-bake.hcl`, from a shared c
 **Releasing khaos**: push a tag `vX.Y.Z` on `main`. `.github/workflows/release.yml` builds
 the infrastructure images (amd64, arm64) and pushes them to ghcr.io, signed with cosign;
 builds khaos for linux and darwin (amd64, arm64) with their digests built in; signs
-`SHA256SUMS` with minisign (the secrets `MINISIGN_SECRET_KEY` and `MINISIGN_PASSWORD`);
-checks `install.sh` against all of it; and makes the GitHub release, marked latest. A
-pull request that changes it runs it dry (nothing pushed, a throwaway key).
+`SHA256SUMS` with minisign; checks `install.sh` against all of it; and makes the GitHub
+release, marked latest. A pull request that changes it runs it dry (nothing pushed, a
+throwaway key).
+
+A tag's run is in the GitHub environment `release` (Settings → Environments), which holds
+the secrets `MINISIGN_SECRET_KEY` (the secret key file's contents) and `MINISIGN_PASSWORD`,
+allows only tags `v*` (deployment branches and tags: selected, tag pattern `v*`), and has
+you as a required reviewer: the run waits for your approval before anything is pushed or
+signed. Don't keep the minisign secrets as repository secrets: every workflow could read
+them.
 
 **Releasing khaos-node** (the workload image, on a release line of its own): push a tag
 `node-YYYY.MM.DD` from `main`. `.github/workflows/node-release.yml` builds it for amd64

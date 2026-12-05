@@ -12,8 +12,11 @@
 # On a pull request that changes this, install.sh or the khaos binary's build, or run by
 # hand: a dry run — everything built and checked, a throwaway minisign key, nothing pushed.
 #
-# Needs the secrets MINISIGN_SECRET_KEY (the secret key file's contents) and
-# MINISIGN_PASSWORD, read only by the step that signs, on a tag.
+# A tag's run is in the environment `release`, which holds the secrets MINISIGN_SECRET_KEY
+# (the secret key file's contents) and MINISIGN_PASSWORD, read only by the step that signs.
+# The environment allows only tags v* and waits for a reviewer's approval before the job
+# starts, so nothing is pushed or signed unapproved, and no other ref's run ever sees the key.
+# A dry run has no environment (and needs none).
 name: khaos release
 
 on:
@@ -35,6 +38,7 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
     # for a tag's run; a dry run uses none of them (every step that would is skipped), and
     # a cosign signature it could make wouldn't pass the check: that wants refs/tags/v*
     permissions:

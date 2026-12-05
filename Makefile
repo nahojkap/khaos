@@ -48,6 +48,10 @@ lint: go-lint ## golangci-lint, shellcheck, hadolint, actionlint; the dev contai
 	@echo "CI's demo matrix: core and every suite but help (which runs in lint)"
 	[ "$$(sed -n 's/^ *suite: \[\(.*\)\]$$/\1/p' .github/workflows/ci.yml | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" = \
 	  "$$(printf '%s\n' core $(filter-out help,$(SUITES)) | sort | tr '\n' ' ')" ]
+	@echo "the minisign secrets: only in release.yml, whose tag runs are in the release environment"
+	[ "$$(grep -rl 'MINISIGN_SECRET_KEY\|MINISIGN_PASSWORD' .github)" = .github/workflows/release.yml ]
+	[ "$$(grep -c '^ *environment:' .github/workflows/release.yml)" = 1 ]
+	grep -qxF "    environment: \$${{ github.event_name == 'push' && 'release' || '' }}" .github/workflows/release.yml
 	@echo "actionlint .github/workflows"
 	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo $(ACTIONLINT) -color
 	@for f in $(DOCKERFILES); do echo "hadolint $$f"; \
