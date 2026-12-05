@@ -11,11 +11,14 @@ and `khaos-node` (and `khaos-base`) carry its version as a label, `khaos.node-in
 An image built `FROM` either inherits it:
 
 ```dockerfile
-FROM ghcr.io/nahojkap/khaos-node:latest   # or a dated release, e.g. :2026.12.04
+# or a dated release, e.g. :2026.12.04
+FROM ghcr.io/nahojkap/khaos-node:latest
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client \
  && rm -rf /var/lib/apt/lists/*
-CMD ["my-app"]            # the node's app; without one, just sshd
-ENV RUN_AS=admin          # run it as the login user instead of root
+# the node's app; without one, just sshd
+CMD ["my-app"]
+# run it as the login user instead of root
+ENV RUN_AS=admin
 ```
 
 ```sh
