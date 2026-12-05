@@ -212,13 +212,13 @@ func TestClientManagerNotReady(t *testing.T) {
 		change func(c *client)
 		want   string
 	}{
-		{"none", func(c *client) { c.engine.All = nil }, "khaos: the node manager isn't running, and all node changes go through it\n  fix: start it: khaos manager start"},
+		{"none", func(c *client) { c.engine.All = nil }, "khaos: the node manager isn't running, and all node changes go through it\n  fix: start it: sudo khaos manager start"},
 		{"not ours", func(c *client) { c.engine.All[0].Labels = nil }, "the node manager isn't running"},
 		{"stopped", func(c *client) { c.engine.All[0].State = "exited" }, "khaos: the node manager (nodemgr) isn't running\n  fix: docker logs nodemgr"},
 		{"older image", func(c *client) {
 			c.engine.All[0].Image = "sha256:old"
 			c.engine.OnExec = func(dockertest.Call) (string, string, int) { return "khaos 0.0.1\n", "", 0 }
-		}, "khaos: the node manager runs khaos 0.0.1, not this khaos's " + version.Version + "\n  why: it was made from an older image than khaos-nodemgr:latest\n  fix: recreate it: khaos manager start"},
+		}, "khaos: the node manager runs khaos 0.0.1, not this khaos's " + version.Version + "\n  why: it was made from an older image than khaos-nodemgr:latest\n  fix: recreate it: sudo khaos manager start"},
 		{"another build", func(c *client) {
 			c.engine.OnExec = func(dockertest.Call) (string, string, int) { return "", "", 127 }
 		}, "runs khaos an unknown version, not this khaos's " + version.Version + "\n  fix: build both in one go: cd "},
@@ -244,7 +244,7 @@ func TestClientNotAHost(t *testing.T) {
 	}
 	c = newClient(t, "")
 	c.engine.Networks = nil
-	if code := c.run("node", "list"); code != 1 || !strings.Contains(c.err.String(), "khaos: Docker or the 'khaos' network isn't available\n  fix: khaos-setup.sh up first") {
+	if code := c.run("node", "list"); code != 1 || !strings.Contains(c.err.String(), "khaos: Docker or the 'khaos' network isn't available\n  fix: sudo khaos-setup.sh up first") {
 		t.Errorf("no network: %d %s", code, c.err.String())
 	}
 	c = newClient(t, "")
@@ -483,7 +483,7 @@ func TestClientProxyStart(t *testing.T) {
 func TestClientMountRoots(t *testing.T) {
 	c := newClient(t, "MOUNT_ROOTS=( /srv /data )\n")
 	if code := c.run("node", "add", "w", "--key", "k", "--mount", "/srv/a:/mounts/a"); code != 1 || c.gates != nil ||
-		!strings.Contains(c.err.String(), "khaos: MOUNT_ROOTS changed since the node manager started\n  why: it has: none; "+c.conf+": /srv,/data\n  fix: restart it: khaos manager start") {
+		!strings.Contains(c.err.String(), "khaos: MOUNT_ROOTS changed since the node manager started\n  why: it has: none; "+c.conf+": /srv,/data\n  fix: restart it: sudo khaos manager start") {
 		t.Errorf("%d %s", code, c.err.String())
 	}
 	c.engine.All[0].Labels[model.LabelMountRoots] = "/srv,/data"

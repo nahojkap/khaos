@@ -28,12 +28,12 @@ func TestRender(t *testing.T) {
 	root := errors.New("dial: refused")
 	e := &Error{
 		What: "can't reach host 2", Why: "nothing listens there",
-		Fix:   []string{"start it:\nkhaos manager start", "use --via"},
+		Fix:   []string{"start it:\nsudo khaos manager start", "use --via"},
 		Cause: fmt.Errorf("ssh: %w", root),
 	}
 	want := "khaos: can't reach host 2\n" +
 		"  why: nothing listens there\n" +
-		"  fix: start it:\n       khaos manager start\n" +
+		"  fix: start it:\n       sudo khaos manager start\n" +
 		"   or: use --via\n"
 	if got := Render(e, false); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)

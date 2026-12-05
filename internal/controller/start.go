@@ -79,7 +79,7 @@ func (c *Controller) Start(ctx context.Context, s Settings, sp StartSpec) error 
 		return &errs.Error{What: "--ts-port needs --ts-addr (the host's LAN address, found on the host)"}
 	}
 	if err := c.Docker.Network(ctx, c.CtrlNet); errors.Is(err, docker.ErrNotFound) {
-		return &errs.Error{What: "network '" + c.CtrlNet + "' missing", Fix: []string{"on the host: khaos-setup.sh up"}}
+		return &errs.Error{What: "network '" + c.CtrlNet + "' missing", Fix: []string{"on the host: sudo khaos-setup.sh up"}}
 	} else if err != nil {
 		return docker.Explain("can't look at network "+c.CtrlNet, err)
 	}

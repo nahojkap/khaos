@@ -87,7 +87,7 @@ func (m *Manager) Start(ctx context.Context, s StartSpec) error {
 		return &errs.Error{What: "the node manager needs " + m.Conf + ": it reads this host's settings there"}
 	}
 	if err := m.Docker.Network(ctx, m.CtrlNet); errors.Is(err, docker.ErrNotFound) {
-		return &errs.Error{What: "network '" + m.CtrlNet + "' missing", Fix: []string{"on the host: khaos-setup.sh up"}}
+		return &errs.Error{What: "network '" + m.CtrlNet + "' missing", Fix: []string{"on the host: sudo khaos-setup.sh up"}}
 	} else if err != nil {
 		return docker.Explain("can't look at network "+m.CtrlNet, err)
 	}
@@ -113,7 +113,7 @@ func (m *Manager) Start(ctx context.Context, s StartSpec) error {
 			return &errs.Error{
 				What: "no SSH keys given",
 				Why:  "they're the keys of the people and controllers allowed to manage this host's nodes",
-				Fix:  []string{"manager start --key-file KEY.pub (or --key, --github)"},
+				Fix:  []string{"sudo khaos manager start --key-file KEY.pub (or --key, --github)"},
 			}
 		}
 	}

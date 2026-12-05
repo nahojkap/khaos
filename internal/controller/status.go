@@ -31,7 +31,7 @@ func (c *Controller) Status(ctx context.Context, s Settings, confKey bool) error
 	ctl, err := c.Docker.Container(ctx, Name)
 	switch {
 	case errors.Is(err, docker.ErrNotFound):
-		r.Line(report.Bad, "container", "none — khaos controller start")
+		r.Line(report.Bad, "container", "none — sudo khaos controller start")
 		return done(r)
 	case err != nil:
 		return docker.Explain("can't look at "+Name, err)

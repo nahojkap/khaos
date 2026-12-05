@@ -62,7 +62,7 @@ func (p *Proxy) Start(ctx context.Context, s StartSpec) error {
 		return &errs.Error{What: "--mode must be allowlist or open"}
 	}
 	if err := p.Docker.Network(ctx, st.EdgeNet); errors.Is(err, docker.ErrNotFound) {
-		return &errs.Error{What: "network '" + st.EdgeNet + "' missing", Fix: []string{"on the host: khaos-setup.sh up"}}
+		return &errs.Error{What: "network '" + st.EdgeNet + "' missing", Fix: []string{"on the host: sudo khaos-setup.sh up"}}
 	} else if err != nil {
 		return docker.Explain("can't look at network "+st.EdgeNet, err)
 	}
@@ -238,7 +238,7 @@ func (p *Proxy) Logs(ctx context.Context, n int) error {
 	c, err := p.Docker.Container(ctx, p.Container)
 	switch {
 	case errors.Is(err, docker.ErrNotFound):
-		return &errs.Error{What: "no proxy on this host", Fix: []string{"on the host: proxy start"}}
+		return &errs.Error{What: "no proxy on this host", Fix: []string{"on the host: sudo khaos proxy start"}}
 	case err != nil:
 		return docker.Explain("can't look at "+p.Container, err)
 	case c.Labels[model.LabelNode] != model.KindProxy:

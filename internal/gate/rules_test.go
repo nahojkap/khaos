@@ -192,7 +192,7 @@ var ruleCases = []ruleCase{
 	{caller: sshCall, args: append(a("node", "status"), names(64)...)},
 	{caller: sshCall, args: append(a("node", "status"), names(65)...), deny: "node status: at most 64 names"},
 	{caller: sshCall, args: a("node", "status", "--all"), deny: "node status takes node names, no options"},
-	{caller: sshCall, args: a("node", "status", "web", "ctl"), deny: "ctl: node status is for khaos nodes — on its host: khaos controller status / manager status"},
+	{caller: sshCall, args: a("node", "status", "web", "ctl"), deny: "ctl: node status is for khaos nodes — on its host: sudo khaos controller status / manager status"},
 	{caller: sshCall, args: a("node", "status", "nodemgr"), deny: "nodemgr: node status is for khaos nodes"},
 	{caller: sshCall, args: a("node", "status", "lg"), deny: "lg is a login node — node status is for khaos nodes"},
 	{caller: sshCall, args: a("node", "status", "broken"), err: errDocker},

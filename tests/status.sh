@@ -76,7 +76,7 @@ refused "fix: build both in one go: cd $PWD && make images, then: sudo khaos man
 # the image rebuilt, the manager not recreated yet
 t=$(conf_with 'NODE_MGR_IMAGE=khaos-node:latest'); tmps+=("$t")
 refused "why: it was made from an older image than khaos-node:latest" sudo env CONF="$t" ./bin/khaos node list
-refused "fix: recreate it: khaos manager start" sudo env CONF="$t" ./bin/khaos node list
+refused "fix: recreate it: sudo khaos manager start" sudo env CONF="$t" ./bin/khaos node list
 fw=$(rules)
 refused "khaos manager start" kn controller start
 eq "$(rules)" "$fw" "the firewall (untouched)"
@@ -91,7 +91,7 @@ t=$(conf_with 'NODE_MGR_IMAGE=khaos-status-test:mgr
 MOUNT_ROOTS=()'); tmps+=("$t"); C=$t
 st_run out rc manager status
 eq "$rc" 0 "exit status (warnings only)"
-has "$out" '^  !! image      khaos-status-test:mgr was rebuilt since it started — khaos manager start to update$'
+has "$out" '^  !! image      khaos-status-test:mgr was rebuilt since it started — sudo khaos manager start to update$'
 has "$out" "^  !! conf       started with $(readlink -f "$CONF"), not $t — manager start$"
 has "$out" '^  !! mounts     MOUNT_ROOTS changed \(it has: /srv/khaos-test; khaos.conf: none\) — manager start$'
 docker image rm khaos-status-test:mgr >/dev/null
@@ -128,7 +128,7 @@ C=$CONF
 kn manager stop >/dev/null
 st_run out rc manager status
 eq "$rc" 1 "exit status (none)"
-has "$out" '^  xx container  none — khaos manager start'
+has "$out" '^  xx container  none — sudo khaos manager start'
 kn manager start --key-file "$KEY.pub" >/dev/null
 refused "'manager status' runs on the host itself, not in a controller" docker exec -u admin ctl khaos manager status
 

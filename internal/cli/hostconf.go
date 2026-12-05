@@ -30,7 +30,7 @@ func hostOf(cf *conf.Conf) (model.HostID, error) {
 	if err != nil {
 		return host, &errs.Error{
 			What: "the host's khaos.conf has no HOST_ID (1-254)",
-			Fix:  []string{"on the host: khaos-setup.sh up (it asks for one)"},
+			Fix:  []string{"on the host: sudo khaos-setup.sh up (it asks for one)"},
 		}
 	}
 	return host, nil
@@ -46,7 +46,7 @@ func confValue(cf *conf.Conf, name, def string, re *regexp.Regexp) (string, erro
 	if !re.MatchString(v) {
 		return "", &errs.Error{
 			What: "the host's khaos.conf has an invalid " + name + ": '" + util.Printable(v) + "'",
-			Fix:  []string{"fix it there, then on the host: khaos manager start"},
+			Fix:  []string{"fix it there, then on the host: sudo khaos manager start"},
 		}
 	}
 	return v, nil

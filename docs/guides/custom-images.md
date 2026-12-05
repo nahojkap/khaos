@@ -41,7 +41,7 @@ says why when it isn't:
 ## Updating
 
 khaos never changes a running node's image. Rebuild yours on a newer khaos-node, then
-`khaos node add NAME --replace`: the node keeps its home, `/workspace`, host key and keys
+`sudo khaos node add NAME --replace`: the node keeps its home, `/workspace`, host key and keys
 ([managing nodes](nodes.md)).
 
 A planned `--dockerfile` option, building such an image for you, is

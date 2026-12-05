@@ -102,7 +102,7 @@ address Tailscale knows for it is `10.21.<ID>.3`, which the other hosts can reac
 through the khaos tunnel (that path is blocked: it would put Tailscale inside itself).
 Two hosts behind the same router then share one public address and talk through a
 Tailscale relay (DERP), unless the router hairpins UDP; most home routers don't, for
-anything but a static port forward. `khaos controller status` shows it:
+anything but a static port forward. `sudo khaos controller status` shows it:
 `!! … through Tailscale's relay`. Set `CONTROLLER_TS_PORT=41641` (and
 `CONTROLLER_INTERNET=1`) on those hosts, then `controller start`: the host publishes
 that UDP port on its LAN address (the default route's source, or `CONTROLLER_TS_ADDR`)

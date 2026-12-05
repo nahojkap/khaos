@@ -40,7 +40,7 @@ func (c *Creds) LoginCreate(ctx context.Context, p model.Provider, l *Login) err
 		return &errs.Error{What: "cred login: only claude — for the others: cred set PROVIDER (a key or token you paste)"}
 	}
 	if l.NodeProxy == "" {
-		return &errs.Error{What: "no proxy for khaos nodes (NODE_PROXY): the login needs it", Fix: []string{"on the host: proxy start"}}
+		return &errs.Error{What: "no proxy for khaos nodes (NODE_PROXY): the login needs it", Fix: []string{"on the host: sudo khaos proxy start"}}
 	}
 	img, err := l.Image(ctx, "")
 	if err != nil {

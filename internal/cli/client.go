@@ -123,7 +123,7 @@ func (a *App) here(ctx context.Context, what string) (*host, error) {
 	if err != nil {
 		return nil, &errs.Error{
 			What:  "Docker or the '" + net + "' network isn't available",
-			Fix:   []string{"khaos-setup.sh up first", "or " + other},
+			Fix:   []string{"sudo khaos-setup.sh up first", "or " + other},
 			Cause: err,
 		}
 	}
@@ -421,12 +421,12 @@ func (a *App) managerReady(ctx context.Context, d docker.Engine, h *host) error 
 	case errors.Is(err, docker.ErrNotFound) || err == nil && c.Labels[model.LabelNode] != model.KindManager:
 		return &errs.Error{
 			What: "the node manager isn't running, and all node changes go through it",
-			Fix:  []string{"start it: khaos manager start --key-file <admin key.pub>"},
+			Fix:  []string{"start it: sudo khaos manager start --key-file <admin key.pub>"},
 		}
 	case err != nil:
 		return docker.Explain("can't look at the node manager", err)
 	case c.State != "running":
-		return &errs.Error{What: "the node manager (nodemgr) isn't running", Fix: []string{"docker logs nodemgr", "khaos manager start"}}
+		return &errs.Error{What: "the node manager (nodemgr) isn't running", Fix: []string{"docker logs nodemgr", "sudo khaos manager start"}}
 	}
 	theirs, err := nodemgr.Version(ctx, d)
 	if err == nil && theirs == version.Version {
@@ -438,7 +438,7 @@ func (a *App) managerReady(ctx context.Context, d docker.Engine, h *host) error 
 	what := fmt.Sprintf("the node manager runs khaos %s, not this khaos's %s", theirs, version.Version)
 	want, _ := confValue(h.conf, "NODE_MGR_IMAGE", version.Image("nodemgr"), model.ImageRE)
 	if img, err := d.Image(ctx, want); err != nil || img.ID != c.Image {
-		return &errs.Error{What: what, Why: "it was made from an older image than " + want, Fix: []string{"recreate it: khaos manager start"}}
+		return &errs.Error{What: what, Why: "it was made from an older image than " + want, Fix: []string{"recreate it: sudo khaos manager start"}}
 	}
 	fix := version.ImageFix("", "NODE_MGR_IMAGE", "build both in one go: cd "+a.Home+" && make images")
 	for i := range fix {

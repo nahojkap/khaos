@@ -41,8 +41,8 @@ ssh's own failures (exit 255) are explained, not passed through:
 | `stdio forwarding failed`, `channel 0: open failed` | the jump host can't reach the node manager | the jump host and its route (`-J`, `KHAOS_JUMP`) |
 | `Permission denied (publickey…)` | it refused your SSH key | `-i KEY`, or add your key on that host (`sudo khaos node keys nodemgr --append --key-file KEY.pub`; `manager start --key-file` replaces them all); under sudo, keep your agent: `sudo --preserve-env=SSH_AUTH_SOCK` |
 | `Could not resolve hostname` | its name doesn't resolve here | run it from a khaos host or its controller, or `--via ADDR` |
-| `Connection refused` | nothing listens there: the node manager isn't running | on that host: `khaos manager start` |
-| `Connection timed out`, `No route to host` | the host is unreachable: the tunnel, the tailnet or the host is down | `khaos-setup.sh status` on this host |
+| `Connection refused` | nothing listens there: the node manager isn't running | on that host: `sudo khaos manager start` |
+| `Connection timed out`, `No route to host` | the host is unreachable: the tunnel, the tailnet or the host is down | `sudo khaos-setup.sh status` on this host |
 | anything else | ssh's last line, as it is | `--debug` for the whole of it |
 
 A node manager also refuses a khaos of another release line (`… can't use this node
