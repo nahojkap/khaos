@@ -49,8 +49,7 @@ still `khaos`'s on the host.
   them (`[[ $name == $glob ]]`). `cred list` shows it as `nodes named a or b*`.
 - `--to`: `ID[,ID…]`, digits only, never this host's ID.
 - Without `--value-file`, `cred set` asks on `/dev/tty` (hidden), once even for several
-  `-H` hosts; no terminal: refused. `--value` on the command line is refused (it would be in `ps` and the shell history)
-  (shell history, `ps`).
+  `-H` hosts; no terminal: refused. `--value` on the command line is refused (it would be in `ps` and the shell history).
 
 ## 3. Values
 
@@ -127,7 +126,7 @@ had codex.
 
 ## 8. Docs, invariants
 
-- `khaos` usage; README "Coding agents"; CLAUDE.md invariant; this spec.
+- `khaos` usage; [coding agents](../guides/coding-agents.md); CLAUDE.md invariant; this spec.
 - `khaos-node` image: Codex (static binary) and Gemini (npm tarball, Debian Node.js),
   pinned by sha256 / sha512 integrity; `/etc/gemini-cli/settings.json` turns off
   Gemini's update checks; `/etc/profile.d/khaos-creds.sh`; the system gitconfig makes
