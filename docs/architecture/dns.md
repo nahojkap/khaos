@@ -25,7 +25,7 @@ sequenceDiagram
 | `<name>.h<ID>.khaos.internal` | khaos containers on host `<ID>` |
 | `ctl.h<ID>.khaos.internal` | the controller of host `<ID>`, always `10.21.<ID>.3` (a fixed record, also while it's stopped) |
 | `<name>.ctl.h<ID>.khaos.internal` | the rest of host `<ID>`'s controller network: `nodemgr.ctl.h<ID>…` |
-| `<name>.khaos.internal` | your own aliases in `/etc/khaos/dns/static.hosts` |
+| `<name>.khaos.internal` | your own aliases in `$STATE_DIR/dns/static.hosts` (`/etc/khaos` by default) |
 | `dns.h<ID>…`, `dns.ctl.h<ID>…` | that host's CoreDNS |
 | anything else | nothing (SERVFAIL), so DNS can't be used to get data out. Outside names are looked up by the [edge proxy](proxy.md#outbound-traffic-the-edge-proxy) |
 

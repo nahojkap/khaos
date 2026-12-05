@@ -21,11 +21,12 @@
 #     <name>.h<ID>.khaos.internal       khaos containers on host <ID>
 #     ctl.h<ID>.khaos.internal          the controller of host <ID> (always .3)
 #     <name>.ctl.h<ID>.khaos.internal   the rest of its controller network (nodemgr)
-#     <name>.khaos.internal             your own aliases, in /etc/khaos/dns/static.hosts
+#     <name>.khaos.internal             your own aliases, in $STATE_DIR/dns/static.hosts
 #     Other hosts' names are answered by their CoreDNS over the tunnel. Internet names
 #     don't resolve.
 #
-# Usage:  ./khaos-setup.sh <command>        (as root — every command needs it)
+# Usage:  sudo khaos-setup.sh <command>    (as root — every command needs it; after
+#                                          install.sh --host: /opt/khaos/khaos-setup.sh)
 #   up               create networks, WireGuard link, firewall rules and CoreDNS
 #   apply            re-apply WireGuard peers, firewall rules and DNS config after edits
 #   down             remove all of the above (keys and DNS files are kept)
@@ -53,9 +54,11 @@ warn() { printf '\e[1;33m!!\e[0m %s\n' "$*" >&2; }
 die()  { printf '\e[1;31mxx\e[0m %s\n' "$*" >&2; exit 1; }
 
 # every command changes or reads root-only state (iptables, /etc/khaos, wg); check before anything else
-usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 1; }
+# usage [CODE] — the header above; exits CODE (1: no or an unknown command)
+usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit "${1:-1}"; }
 case ${1:-} in
-  ''|-h|--help|help) usage ;;
+  -h|--help|help) usage 0 ;;
+  '') usage ;;
   *) [[ $EUID -eq 0 ]] || die "khaos-setup.sh must run as root" ;;
 esac
 
@@ -197,9 +200,16 @@ wg_image() {
   log "pulling $WG_IMAGE"; docker pull -q "$WG_IMAGE" >/dev/null
 }
 wg_available() { [[ -n $WG_BIN ]] || wg_image; }
+# what to do about a $WG_IMAGE that isn't here: a registry's can't be pulled; another is built
+wg_image_fix() {
+  if [[ ${WG_IMAGE%%/*} == *[.:]* && $WG_IMAGE == */* ]]; then
+    echo "pull $WG_IMAGE (is this host online?)"
+  else
+    echo "build $WG_IMAGE: make images in a checkout"
+  fi
+}
 need_wg() {
-  wg_available \
-    || die "wg not found — install wireguard-tools, or build $WG_IMAGE: docker build -t $WG_IMAGE images/wg-tools/ (make images)"
+  wg_available || die "wg not found — install wireguard-tools, or $(wg_image_fix)"
 }
 wg() {
   if [[ -n $WG_BIN ]]; then "$WG_BIN" "$@"; return; fi
@@ -339,7 +349,7 @@ wg_keys() {
   line=$(self_line) \
     || die "wg-keys: $CTRL_NAME has no tailnet address yet — log it in (the URL in 'docker logs $CTRL_NAME', or an auth key) and approve its route, then run wg-keys again"
   log "on every other host run:"
-  echo "  ./khaos-setup.sh peer add '$line'     (as root)"
+  echo "  sudo $(readlink -f "$0") peer add '$line'"
 }
 
 self_line() {   # id|wireguard key|endpoint (ctl's tailnet address)|sync key
@@ -400,7 +410,7 @@ wg_up() {
   # allows only /etc/wireguard): then $WG_IMAGE, which sees it there, from here on
   if [[ -n $WG_BIN ]] && ! "$WG_BIN" set "$WG_IF" private-key "$WG_KEY" listen-port "$WG_PORT" 2>/dev/null; then
     wg_image \
-      || die "$WG_BIN can't read $WG_KEY (AppArmor's wg profile?) — build $WG_IMAGE: docker build -t $WG_IMAGE images/wg-tools/ (make images)"
+      || die "$WG_BIN can't read $WG_KEY (AppArmor's wg profile?) — $(wg_image_fix)"
     warn "$WG_BIN can't read $WG_KEY (AppArmor's wg profile?) — using $WG_IMAGE"
     WG_BIN=""
   fi
@@ -994,7 +1004,7 @@ cmd_peer_add() {
   local line
   if [[ -f $WG_KEY ]] && line=$(self_line); then
     log "if not done yet, on host $id run:"
-    echo "  ./khaos-setup.sh peer add '$line'     (as root)"
+    echo "  sudo $(readlink -f "$0") peer add '$line'"
   else
     log "if not done yet, add this host on host $id: the line 'wg-keys' prints here"
   fi
