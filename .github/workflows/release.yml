@@ -3,7 +3,8 @@
 #      and arm64, pushed to ghcr.io/<owner>/ as :X.Y.Z, signed with cosign (keyless);
 #   2. khaos for linux and darwin, amd64 and arm64, with those images' digests built in:
 #      it runs them, by digest, and nothing else;
-#   3. SHA256SUMS of the binaries and install.sh, signed with minisign (the key's public
+#   3. SHA256SUMS of the binaries, install.sh, and a host's khaos-setup.sh and
+#      khaos.conf.example (install.sh --host), signed with minisign (the key's public
 #      half is release/minisign.pub, also in install.sh); each binary also signed with
 #      cosign (khaos-OS-ARCH.sigstore.json);
 #   4. install.sh run against these files, the real signature checked, before anything is
@@ -154,7 +155,7 @@ jobs:
               --output "type=local,dest=out/${p%/*}-${p#*/}" .
             mv "out/${p%/*}-${p#*/}/khaos" "dist/khaos-${p%/*}-${p#*/}"
           done
-          cp install.sh dist/
+          cp install.sh khaos-setup.sh khaos.conf.example dist/
           # this machine's: its version, and the images it runs
           [ "$(dist/khaos-linux-amd64 version)" = "khaos $VERSION" ]
           dist/khaos-linux-amd64 version --images | tee "$RUNNER_TEMP/images"
@@ -171,7 +172,7 @@ jobs:
           MINISIGN_PASSWORD: ${{ steps.v.outputs.push == 'true' && secrets.MINISIGN_PASSWORD || '' }}
         run: |
           sudo apt-get install -y -q minisign >/dev/null
-          (cd dist && sha256sum khaos-* install.sh >SHA256SUMS)
+          (cd dist && sha256sum khaos-* install.sh khaos.conf.example >SHA256SUMS)
           key=$RUNNER_TEMP/minisign.key
           umask 077
           if [ "$PUSH" = true ]; then
@@ -199,6 +200,12 @@ jobs:
           fi
           KHAOS_INSTALL_BASE="file://$PWD/dist" sh "$RUNNER_TEMP/install.sh" --prefix "$RUNNER_TEMP/p"
           [ "$("$RUNNER_TEMP/p/bin/khaos" version)" = "khaos $VERSION" ]
+          # a host's (root's, with sudo; the khaos command's link not in /usr/local/bin here)
+          KHAOS_INSTALL_BASE="file://$PWD/dist" KHAOS_INSTALL_LINK="$RUNNER_TEMP/link" \
+            sh "$RUNNER_TEMP/install.sh" --host --prefix "$RUNNER_TEMP/h"
+          [ "$("$RUNNER_TEMP/link/khaos" version)" = "khaos $VERSION" ]
+          cmp khaos-setup.sh "$RUNNER_TEMP/h/khaos-setup.sh"
+          sudo cmp khaos.conf.example "$RUNNER_TEMP/h/khaos.conf"
 
       - name: sign the binaries with cosign
         if: steps.v.outputs.push == 'true'
@@ -221,6 +228,8 @@ jobs:
             echo
             echo '```sh'
             echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh | sh"
+            echo "# a khaos host: khaos, khaos-setup.sh and khaos.conf into /opt/khaos"
+            echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh | sh -s -- --host"
             echo '```'
             echo
             echo "Its images (khaos runs them by digest; signed with cosign):"

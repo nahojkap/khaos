@@ -36,49 +36,52 @@ flowchart LR
 ## Installing
 
 ```sh
-curl -fsSL https://github.com/nahojkap/khaos/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nahojkap/khaos/releases/latest/download/install.sh | sh             # a client
+curl -fsSL https://github.com/nahojkap/khaos/releases/latest/download/install.sh | sh -s -- --host # a khaos host
 ```
 
-It needs `minisign` (`apt install minisign`, `brew install minisign`): the release is
-verified against khaos's key before anything is installed. To check the script itself, on
-a host, and for cosign: [Installing and verifying](docs/guides/install.md).
+A client (a laptop, a remote client) needs only `khaos`. A host also gets `khaos-setup.sh`
+and its `khaos.conf`, in `/opt/khaos`, root's. It needs `minisign` (`apt install minisign`,
+`brew install minisign`): the release is verified against khaos's key before anything is
+installed. To check the script itself, and for cosign:
+[Installing and verifying](docs/guides/install.md).
 
 **Requirements:** Linux hosts with Docker 20.10 or newer, on its default iptables backend;
 Bash 4.4 or newer, `iproute2` and `iptables`. For several hosts: a kernel with WireGuard
 (5.6 or newer), `/dev/net/tun`, and a Tailscale account; no ports need opening, and hosts
 may sit behind NAT. IPv4 only.
 
-## Quick start (one host, from the checkout)
+## Quick start (one host)
 
 ```bash
-# 1. configuration
-cp khaos.conf.example khaos.conf        # allow-lists etc.; `up` asks for the HOST_ID
+# 1. khaos, khaos-setup.sh and khaos.conf into /opt/khaos (the khaos command: a link)
+curl -fsSL https://github.com/nahojkap/khaos/releases/latest/download/install.sh | sh -s -- --host
+sudoedit /opt/khaos/khaos.conf                   # allow-lists etc.; `up` asks for the HOST_ID
 
-# 2. images, and bin/khaos (the same khaos the node manager runs) — on your PATH
-make images                                     # each image: see 'images:' in the Makefile
-sudo ln -sf "$PWD/bin/khaos" /usr/local/bin/khaos   # it finds this checkout (khaos.conf) through the link
+# 2. networks, firewall, DNS
+sudo /opt/khaos/khaos-setup.sh up
+sudo /opt/khaos/khaos-setup.sh test             # isolation + DNS checks with throwaway containers
+sudo /opt/khaos/khaos-setup.sh install-service  # re-apply at boot, keep DNS records in sync
 
-# 3. networks, firewall, DNS (as root)
-./khaos-setup.sh up
-./khaos-setup.sh test                           # isolation + DNS checks with throwaway containers
-./khaos-setup.sh install-service                # re-apply at boot, keep DNS records in sync
-
-# 4. the node manager — every node and proxy command below goes through it
+# 3. the node manager — every node and proxy command below goes through it
 sudo khaos manager start --key-file ~/.ssh/id_ed25519.pub --ssh-config
 
-# 5. the way out: proxy + allowed domains (proxy start also adds its firewall rules
+# 4. the way out: proxy + allowed domains (proxy start also adds its firewall rules
 #    and NODE_PROXY to khaos.conf)
 sudo khaos proxy start
 sudo khaos proxy domains add deb.debian.org .pypi.org files.pythonhosted.org
 
-# 6. the controller, ctl at 10.21.<ID>.3 (settings: CONTROLLER_* in khaos.conf) —
+# 5. the controller, ctl at 10.21.<ID>.3 (settings: CONTROLLER_* in khaos.conf) —
 #    khaos nodes need it
 sudo khaos controller start --key-file ~/.ssh/id_ed25519.pub --ssh-config
 
-# 7. a node (--ssh-config: straight into your ~/.ssh/config and known_hosts)
-sudo khaos node add web --ip 10.20.1.20 --key-file ~/.ssh/id_ed25519.pub --ssh-config -- my-app
-ssh web.h1 hostname
+# 6. a node (--ssh-config: straight into your ~/.ssh/config and known_hosts)
+sudo khaos node add web --key-file ~/.ssh/id_ed25519.pub --ssh-config
+ssh web.h<ID> hostname
 ```
+
+The release runs its own images, by digest, and pulls them when it needs them. To run
+khaos from a checkout instead (`make images`): [development](docs/development.md#a-host-from-the-checkout).
 
 ## Documentation
 

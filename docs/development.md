@@ -26,7 +26,8 @@ GitHub-hosted runners (images built once with `docker-bake.hcl`, from a shared c
 **Releasing khaos**: push a tag `vX.Y.Z` on `main`. `.github/workflows/release.yml` builds
 the infrastructure images (amd64, arm64) and pushes them to ghcr.io, signed with cosign;
 builds khaos for linux and darwin (amd64, arm64) with their digests built in; signs
-`SHA256SUMS` with minisign; checks `install.sh` against all of it; and makes the GitHub
+`SHA256SUMS` (of those, `install.sh`, and a host's `khaos-setup.sh` and `khaos.conf.example`)
+with minisign; checks `install.sh` against all of it; and makes the GitHub
 release, marked latest. A pull request that changes it runs it dry (nothing pushed, a
 throwaway key).
 
@@ -60,6 +61,22 @@ cosign verify ghcr.io/nahojkap/khaos-node:2026.12.04 \
 The sandbox is a single host. WireGuard between hosts and Tailscale need real hosts to
 test. `tests/wg-relay.sh` stands in for them: two hosts' tunnel through two gateways'
 relay rules, over a Docker network in Tailscale's place.
+
+## A host from the checkout
+
+khaos built here instead of a release: `make images` builds the images and `bin/khaos`,
+which finds this checkout's `khaos.conf` and `khaos-setup.sh` (the folder above its
+`bin/`), also through a link.
+
+```bash
+cp khaos.conf.example khaos.conf
+make images
+sudo ln -sf "$PWD/bin/khaos" /usr/local/bin/khaos
+sudo ./khaos-setup.sh up
+```
+
+then the [quick start](../README.md#quick-start-one-host) from step 3. After a change:
+`make images`, then `sudo khaos manager start`.
 
 ## Repository layout
 
