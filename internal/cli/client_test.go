@@ -399,8 +399,10 @@ func TestClientResolves(t *testing.T) {
 	if code := c.run("node", "keys", "w", "--key-file", kf, "--key-file", kf, "--github", "u", "--github", "u", "--append"); code != 0 {
 		t.Fatalf("node keys: exit %d: %s", code, c.err.String())
 	}
-	want = []string{"node", "keys", "w", "--key", "ssh-ed25519 AAAA a\nssh-ed25519 BBBB b", "--key", "ssh-ed25519 AAAA a\nssh-ed25519 BBBB b",
-		"--key", "ssh-ed25519 GGGG u", "--key", "ssh-ed25519 GGGG u", "--append"}
+	want = []string{
+		"node", "keys", "w", "--key", "ssh-ed25519 AAAA a\nssh-ed25519 BBBB b", "--key", "ssh-ed25519 AAAA a\nssh-ed25519 BBBB b",
+		"--key", "ssh-ed25519 GGGG u", "--key", "ssh-ed25519 GGGG u", "--append",
+	}
 	if !slices.Equal(c.gates[0].args, want) {
 		t.Errorf("node keys sent %q", c.gates[0].args)
 	}
