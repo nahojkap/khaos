@@ -19,10 +19,12 @@
 #     it forwards other hosts' names through the tunnel)
 #
 # Usage:  TS_AUTHKEY=tskey-... SSH_AUTHORIZED_KEYS="ssh-ed25519 ..." docker compose -f remote-client.compose.yaml up -d
+# The image: a release's controller image (khaos version --images, controller=…) in
+# KHAOS_CONTROLLER_IMAGE; without it, make images' khaos-controller:latest.
 
 services:
   remote-client:
-    image: khaos-controller:latest
+    image: ${KHAOS_CONTROLLER_IMAGE:-khaos-controller:latest}
     container_name: remote-client
     hostname: remote-client
     restart: unless-stopped

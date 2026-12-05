@@ -83,8 +83,9 @@ can jump through another host's `ctl`.
    - add **split DNS**: send `khaos.internal` to `10.21.<ID>.2`;
    - restrict `10.21.0.0/16` to your admin group with **ACLs**.
 3. Remote clients need nothing more than accepting routes. You can also run
-   `images/controller-node/remote-client.compose.yaml` on any machine with Docker
-   (not on a khaos host).
+   [`remote-client.compose.yaml`](../../images/controller-node/remote-client.compose.yaml)
+   on any machine with Docker (not on a khaos host), with the release's controller image:
+   `KHAOS_CONTROLLER_IMAGE=$(khaos version --images | sed -n 's/^controller=//p')`.
 
 A host with WireGuard peers must be a gateway, so with several hosts every host's
 `ctl` advertises its own subnet: approve each route. The gateways also carry the hosts'
