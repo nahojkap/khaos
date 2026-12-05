@@ -73,6 +73,10 @@ func credShape(s string) string {
 // and hosts can't invalidate each other.
 func CredVar(p Provider, v Secret) (string, error) {
 	s := v.Reveal()
+	// what the browser shows after the sign-in, CODE#STATE, is for claude's own prompt
+	if p.s == "claude" && strings.Contains(s, "#") && !strings.HasPrefix(s, "sk-ant-") {
+		return "", errors.New("claude: that's the sign-in code from the browser (CODE#STATE), not the token — paste it into claude's prompt; the token it then prints starts sk-ant-oat01-")
+	}
 	if len(s) < 8 || len(s) > 4096 || !credValueRE.MatchString(s) {
 		return "", fmt.Errorf("%s: that doesn't look like a token or key: %s (8-4096 of A-Z a-z 0-9 . _ ~ + / = -)", p, credShape(s))
 	}

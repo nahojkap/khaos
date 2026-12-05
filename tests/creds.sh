@@ -168,6 +168,7 @@ before=$(sudo sha256sum "$CREDS"/claude "$CREDS"/copilot)
 refused "claude: not a token from 'claude setup-token'" kset "nope-1234567890" claude
 refused "that doesn't look like a token or key: it has a character that isn't allowed" kset 'sk-ant-oat01-a$b' claude
 refused "that doesn't look like a token or key: 5 characters" kset "short" claude
+refused "claude: that's the sign-in code from the browser (CODE#STATE), not the token" kset "wTgXZRGbAENVqXQL#QqwYkm0-CHqG6il" claude
 refused "that doesn't look like a token or key: it has a character that isn't allowed" kset "sk-ant-oat01-a'b" claude
 refused "classic tokens (ghp_...) don't work" kset "ghp_abcdefghijklmnop" copilot
 refused "codex: an OpenAI API key has only letters, digits, - and _" kset "sk-proj.abcdefghij" codex
