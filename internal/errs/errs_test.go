@@ -16,7 +16,7 @@ func TestExitCode(t *testing.T) {
 		{"plain", errors.New("x"), 1},
 		{"default", &Error{What: "x"}, 1},
 		{"usage", Usagef("khaos x", "bad"), 2},
-		{"partial, wrapped", fmt.Errorf("y: %w", &Error{What: "x", Exit: ExitPartial}), 3},
+		{"usage, wrapped", fmt.Errorf("y: %w", &Error{What: "x", Exit: ExitUsage}), 2},
 	} {
 		if got := ExitCode(c.err); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)

@@ -28,7 +28,6 @@ adds nothing to it.
 | 0 | done |
 | 1 | failed (the message says why) |
 | 2 | a usage error: a bad option, argument or command, or a refused one |
-| 3 | partly done: e.g. `cred push` stored the credential, but a node was stopped |
 
 ## Reaching another host's node manager
 
