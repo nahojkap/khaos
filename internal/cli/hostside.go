@@ -318,12 +318,7 @@ func runCredLogin(ctx context.Context, in *Input) error {
 	if err != nil {
 		return &errs.Error{What: "cred login: can't read the token", Cause: err}
 	}
-	v = strings.Map(func(r rune) rune {
-		if strings.ContainsRune("\r\n\t ", r) {
-			return -1
-		}
-		return r
-	}, v)
+	v = credValue(v)
 	if v == "" {
 		return &errs.Error{What: "no token — nothing stored"}
 	}

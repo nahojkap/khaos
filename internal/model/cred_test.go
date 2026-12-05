@@ -49,15 +49,18 @@ func TestCredVar(t *testing.T) {
 		{"github", "ghs_abcdefgh", "", "github: not a personal access token"},
 		{"github", "ghr_abcdefgh", "", "github: not a personal access token"},
 		// every provider: the characters and the length
-		{"gemini", "short", "", "gemini: that doesn't look like a token or key"},
+		{"gemini", "short", "", "gemini: that doesn't look like a token or key: 5 characters (8-4096 of"},
 		{"gemini", "1234567", "", "doesn't look like"},
 		{"gemini", "12345678", "GEMINI_API_KEY", ""},
 		{"gemini", long + "a", "", "doesn't look like"},
-		{"claude", "sk-ant-oat01 with spaces", "", "doesn't look like"},
-		{"claude", "sk-ant-oat01-a'b", "", "doesn't look like"},
-		{"claude", "sk-ant-oat01-ab\n", "", "doesn't look like"},
+		{"claude", "sk-ant-oat01 with spaces", "", "doesn't look like a token or key: it has a space"},
+		{"claude", "sk-ant-oat01-a'b", "", "doesn't look like a token or key: it has a character that isn't allowed"},
+		{"claude", "sk-ant-oat01-ab\n", "", "doesn't look like a token or key: it has a line break"},
+		{"claude", "\x1b[200~sk-ant-oat01-ab", "", "it has an escape character (a terminal's paste markers?)"},
+		{"claude", "sk-ant-oat01-\x00ab", "", "it has a control character"},
 		{"github", "ghp_abcdefgh$(x)", "", "doesn't look like"},
-		{"gemini", "AIzaSyé12345", "", "doesn't look like"},
+		{"gemini", "AIzaSyé12345", "", "doesn't look like a token or key: it has a character that isn't ASCII"},
+		{"gemini", long + "a", "", "4097 characters"},
 	} {
 		got, err := CredVar(p(c.p), NewSecret(c.value))
 		switch {

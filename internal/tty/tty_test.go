@@ -74,6 +74,29 @@ func TestSecret(t *testing.T) {
 	}
 }
 
+func TestSecretPaste(t *testing.T) {
+	// a token pasted over two lines (wrapped where it was copied): all of it
+	m := pty(t)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_, _ = m.WriteString("sk-ant-oat01-AAA   \n  BBB\n")
+	}()
+	if got, err := Secret("token: "); err != nil || got != "sk-ant-oat01-AAA   \n  BBB" {
+		t.Fatalf("a paste: %q, %v", got, err)
+	}
+	// a line typed afterwards isn't part of it
+	m = pty(t)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_, _ = m.WriteString("first\n")
+		time.Sleep(5 * pasteWait)
+		_, _ = m.WriteString("later\n")
+	}()
+	if got, err := Secret("token: "); err != nil || got != "first" {
+		t.Fatalf("typed later: %q, %v", got, err)
+	}
+}
+
 func TestRawAndSize(t *testing.T) {
 	m := pty(t)
 	if err := unix.IoctlSetWinsize(int(m.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 40, Col: 132}); err != nil {

@@ -166,9 +166,9 @@ eq "$(envof ta COPILOT_GITHUB_TOKEN)" "$COPILOT" "ta"
 step "9. bad values and providers are refused, and the store is unchanged"
 before=$(sudo sha256sum "$CREDS"/claude "$CREDS"/copilot)
 refused "claude: not a token from 'claude setup-token'" kset "nope-1234567890" claude
-refused "that doesn't look like a token or key" kset "sk-ant-oat01 with spaces" claude
-refused "that doesn't look like a token or key" kset "short" claude
-refused "that doesn't look like a token or key" kset "sk-ant-oat01-a'b" claude
+refused "that doesn't look like a token or key: it has a character that isn't allowed" kset 'sk-ant-oat01-a$b' claude
+refused "that doesn't look like a token or key: 5 characters" kset "short" claude
+refused "that doesn't look like a token or key: it has a character that isn't allowed" kset "sk-ant-oat01-a'b" claude
 refused "classic tokens (ghp_...) don't work" kset "ghp_abcdefghijklmnop" copilot
 refused "codex: an OpenAI API key has only letters, digits, - and _" kset "sk-proj.abcdefghij" codex
 refused "unknown provider 'openai'" kset "$CODEX" openai
@@ -177,6 +177,11 @@ refused "can't read /nonexistent" kn cred set claude --value-file /nonexistent
 refused "cred set: no terminal to ask on" sh -c 'sudo env CONF="$1" setsid ./bin/khaos cred set claude </dev/null' _ "$CONF"
 refused "cred set: unknown option '--value'" kn cred set claude --value "$CLAUDE"   # never on a command line
 eq "$(sudo sha256sum "$CREDS"/claude "$CREDS"/copilot)" "$before" "store unchanged"
+
+step "9b. a token as copied (wrapped over lines, padded with spaces, in paste markers): stored whole"
+kset $'\e[200~'"${CLAUDE:0:20}   "$'\r\n'"   ${CLAUDE:20}"$'\e[201~' claude >/dev/null
+eq "$(envof ta CLAUDE_CODE_OAUTH_TOKEN)" "$CLAUDE" "ta: the token, joined"
+eq "$(envof tb CLAUDE_CODE_OAUTH_TOKEN)" "$CLAUDE" "tb: the token, joined"
 
 step "10. a stopped node is skipped (said so, non-zero): it keeps its last file until a push"
 docker stop tb >/dev/null
