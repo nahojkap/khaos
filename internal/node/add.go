@@ -20,6 +20,7 @@ import (
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 // AddSpec is what 'node add' asks for. The options a --replace keeps unless they're
@@ -258,7 +259,7 @@ func (n *Nodes) CheckImage(ctx context.Context, ref string) (string, error) {
 	}
 	img, err := docker.Ensure(ctx, n.Docker, ref, n.UI.Logf)
 	if errors.Is(err, docker.ErrNotFound) {
-		return "", &errs.Error{What: "image '" + ref + "' not found", Fix: []string{"build it: docker build -t " + ref + " images/khaos-node/"}}
+		return "", &errs.Error{What: "image '" + ref + "' not found", Fix: version.ImageFix(ref, "NODE_IMAGE (or --image)", "build it: make images, or docker build -t "+ref+" (custom images: docs/guides/custom-images.md)")}
 	} else if err != nil {
 		return "", docker.Explain("can't look at image "+ref, err)
 	}

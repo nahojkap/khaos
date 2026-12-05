@@ -15,6 +15,7 @@ import (
 	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 // Name is the controller's container and host name: every host's is ctl.
@@ -84,7 +85,7 @@ func (c *Controller) Start(ctx context.Context, s Settings, sp StartSpec) error 
 	}
 	img, err := docker.Ensure(ctx, c.Docker, s.Image, c.UI.Logf)
 	if errors.Is(err, docker.ErrNotFound) {
-		return &errs.Error{What: "image '" + s.Image + "' not found", Fix: []string{"build it: make images (or docker build -f images/controller-node/Dockerfile -t " + s.Image + " .)"}}
+		return &errs.Error{What: "image '" + s.Image + "' not found", Fix: version.ImageFix(s.Image, "CONTROLLER_IMAGE (or --image)", "build it: make images")}
 	} else if err != nil {
 		return docker.Explain("can't look at image "+s.Image, err)
 	}

@@ -440,7 +440,11 @@ func (a *App) managerReady(ctx context.Context, d docker.Engine, h *host) error 
 	if img, err := d.Image(ctx, want); err != nil || img.ID != c.Image {
 		return &errs.Error{What: what, Why: "it was made from an older image than " + want, Fix: []string{"recreate it: khaos manager start"}}
 	}
-	return &errs.Error{What: what, Fix: []string{"build both in one go: cd " + a.Home + " && make images, then: khaos manager start"}}
+	fix := version.ImageFix("", "NODE_MGR_IMAGE", "build both in one go: cd "+a.Home+" && make images")
+	for i := range fix {
+		fix[i] += ", then: sudo khaos manager start"
+	}
+	return &errs.Error{What: what, Fix: fix}
 }
 
 // caller is who runs khaos on the host, for the audit log: under sudo, the user who ran it.

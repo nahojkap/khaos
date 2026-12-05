@@ -72,7 +72,7 @@ st_run out rc manager status
 eq "$rc" 1 "exit status (another version)"
 has "$out" "^  xx version    khaos 9\.9\.9, not this khaos's $(re "${mine#khaos }"): the host's commands are refused — make images, then manager start$"
 refused "khaos: the node manager runs khaos 9.9.9, not this khaos's ${mine#khaos }" kn node list
-refused "fix: build both in one go: cd $PWD && make images, then: khaos manager start" kn node list
+refused "fix: build both in one go: cd $PWD && make images, then: sudo khaos manager start" kn node list
 # the image rebuilt, the manager not recreated yet
 t=$(conf_with 'NODE_MGR_IMAGE=khaos-node:latest'); tmps+=("$t")
 refused "why: it was made from an older image than khaos-node:latest" sudo env CONF="$t" ./bin/khaos node list

@@ -14,6 +14,7 @@ import (
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 // Settings are what proxy start reads of the host's khaos.conf.
@@ -66,7 +67,7 @@ func (p *Proxy) Start(ctx context.Context, s StartSpec) error {
 		return docker.Explain("can't look at network "+st.EdgeNet, err)
 	}
 	if _, err := docker.Ensure(ctx, p.Docker, image, p.UI.Logf); errors.Is(err, docker.ErrNotFound) {
-		return &errs.Error{What: "image '" + image + "' not found", Fix: []string{"build it: docker build -t " + image + " images/edge-proxy/"}}
+		return &errs.Error{What: "image '" + image + "' not found", Fix: version.ImageFix(image, "PROXY_IMAGE (or --image)", "build it: make images")}
 	} else if err != nil {
 		return docker.Explain("can't look at image "+image, err)
 	}

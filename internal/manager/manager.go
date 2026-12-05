@@ -18,6 +18,7 @@ import (
 	"github.com/nahojkap/khaos/internal/store"
 	"github.com/nahojkap/khaos/internal/ui"
 	"github.com/nahojkap/khaos/internal/util"
+	"github.com/nahojkap/khaos/internal/version"
 )
 
 // Name is the node manager's container, its host name and its login user.
@@ -92,14 +93,14 @@ func (m *Manager) Start(ctx context.Context, s StartSpec) error {
 	}
 	img, err := docker.Ensure(ctx, m.Docker, image, m.UI.Logf)
 	if errors.Is(err, docker.ErrNotFound) {
-		return &errs.Error{What: "image '" + image + "' not found", Fix: []string{"build it: make images (or docker build -f images/nodemgr/Dockerfile -t " + image + " .)"}}
+		return &errs.Error{What: "image '" + image + "' not found", Fix: version.ImageFix(image, "NODE_MGR_IMAGE (or --image)", "build it: make images")}
 	} else if err != nil {
 		return docker.Explain("can't look at image "+image, err)
 	}
 	if v := img.Labels[model.LabelImageVersion]; v != m.Version {
 		return &errs.Error{
 			What: fmt.Sprintf("image '%s' is khaos %s, not this khaos's %s: this khaos couldn't use it", image, util.Printable(or(v, "(no version)")), m.Version),
-			Fix:  []string{"build both from one checkout: make images"},
+			Fix:  version.ImageFix("", "NODE_MGR_IMAGE (or --image)", "build both from one checkout: make images"),
 		}
 	}
 	roots, err := m.roots(ctx)

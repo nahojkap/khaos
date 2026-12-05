@@ -1,6 +1,7 @@
 package version
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,20 @@ func TestImages(t *testing.T) {
 	}
 	if !Released() || NodeImage() != "ghcr.io/o/khaos-node:latest" {
 		t.Errorf("release: %v %s", Released(), NodeImage())
+	}
+}
+
+func TestImageFix(t *testing.T) {
+	if got := ImageFix("x:1", "NODE_IMAGE (or --image)", "make images"); !slices.Equal(got, []string{"make images"}) {
+		t.Errorf("development: %q", got)
+	}
+	defer func(r string) { Registry = r }(Registry)
+	Registry = "ghcr.io/o"
+	if got := ImageFix("x:1", "NODE_IMAGE (or --image)", "make images"); !slices.Equal(got, []string{"build or pull x:1", "leave out NODE_IMAGE (or --image) to run this release's own"}) {
+		t.Errorf("release: %q", got)
+	}
+	if got := ImageFix("", "NODE_MGR_IMAGE", "make images"); !slices.Equal(got, []string{"leave out NODE_MGR_IMAGE to run this release's own"}) {
+		t.Errorf("release, another version: %q", got)
 	}
 }
 
