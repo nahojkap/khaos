@@ -251,11 +251,19 @@ func (n *Nodes) ipOK(ip string) bool {
 }
 
 // CheckImage is a node's image ("": NODE_IMAGE): one that's here, and not the
-// controller's or the node manager's (by what it is, not only its name). The login
-// container's too ('cred login').
+// controller's or the node manager's (by what it is, not only its name): none of their
+// repositories, whatever its tag or digest (refused before a pull), nor the image of
+// one of them, by ID: a Reserved one that's here, or the one ctl or the node manager
+// runs. The login container's too ('cred login').
 func (n *Nodes) CheckImage(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		ref = n.NodeImage
+	}
+	reserved := &errs.Error{What: ref + " is for the controller or the node manager only — never run it on khaos"}
+	for _, r := range n.Reserved {
+		if docker.Repository(r) == docker.Repository(ref) {
+			return "", reserved
+		}
 	}
 	img, err := docker.Ensure(ctx, n.Docker, ref, n.UI.Logf)
 	if errors.Is(err, docker.ErrNotFound) {
@@ -264,8 +272,17 @@ func (n *Nodes) CheckImage(ctx context.Context, ref string) (string, error) {
 		return "", docker.Explain("can't look at image "+ref, err)
 	}
 	for _, r := range n.Reserved {
-		if ri, err := n.Docker.Image(ctx, r); r == ref || err == nil && ri.ID == img.ID {
-			return "", &errs.Error{What: ref + " is for the controller or the node manager only — never run it on khaos"}
+		if ri, err := n.Docker.Image(ctx, r); err == nil && ri.ID == img.ID {
+			return "", reserved
+		}
+	}
+	cs, err := n.Docker.Containers(ctx, model.LabelNode)
+	if err != nil {
+		return "", docker.Explain("can't list the containers", err)
+	}
+	for _, c := range cs {
+		if k := c.Labels[model.LabelNode]; (k == model.KindController || k == model.KindManager) && c.Image == img.ID {
+			return "", reserved
 		}
 	}
 	// what khaos relies on in the node: an interface this khaos knows

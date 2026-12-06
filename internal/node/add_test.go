@@ -52,11 +52,17 @@ func setupAdd(t *testing.T, cs ...docker.Container) *adder {
 		t.Fatal(err)
 	}
 	mgr := node(Manager, model.KindManager, "running", model.LabelMountRoots, a.roots, model.LabelConf, "/etc/khaos/khaos.conf")
-	all := append([]docker.Container{node(Controller, model.KindController, "running"), mgr}, cs...)
+	mgr.Image = "sha256:mgrrun"
+	ctl := node(Controller, model.KindController, "running")
+	ctl.Image = "sha256:ctlrun" // as ctl and the node manager run them: their images by ID
+	all := append([]docker.Container{ctl, mgr}, cs...)
 	a.fixture = setup(t, all...)
 	a.engine.Images = map[string]docker.Image{
 		"khaos-node:latest": {ID: "sha256:node", Labels: map[string]string{model.LabelNodeInterface: "1"}}, "mine:1": {ID: "sha256:mine", Labels: map[string]string{model.LabelNodeInterface: "1"}},
 		"khaos-controller:latest": {ID: "sha256:ctl"}, "ctl-again:x": {ID: "sha256:ctl"}, "khaos-nodemgr:latest": {ID: "sha256:mgr"},
+		// the images ctl and the node manager run, under other names (a release's, by digest)
+		"ctl-run:1": {ID: "sha256:ctlrun", Labels: map[string]string{model.LabelNodeInterface: "1"}},
+		"mgr-run:1": {ID: "sha256:mgrrun", Labels: map[string]string{model.LabelNodeInterface: "1"}},
 		// not node images this khaos runs: no label, another interface, a cleared one
 		"plain:1": {ID: "sha256:plain"}, "future:1": {ID: "sha256:f", Labels: map[string]string{model.LabelNodeInterface: "2"}},
 		"cleared:1": {ID: "sha256:c", Labels: map[string]string{model.LabelNodeInterface: ""}},
@@ -358,6 +364,10 @@ func TestAddRefused(t *testing.T) {
 		{img("khaos-controller:latest"), "khaos-controller:latest is for the controller or the node manager only — never run it on khaos"},
 		{img("ctl-again:x"), "ctl-again:x is for the controller or the node manager only"},
 		{img("khaos-nodemgr:latest"), "khaos-nodemgr:latest is for the controller or the node manager only"},
+		{img("khaos-nodemgr@sha256:aa"), "khaos-nodemgr@sha256:aa is for the controller or the node manager only"},
+		{img("khaos-controller:0.0.3"), "khaos-controller:0.0.3 is for the controller or the node manager only"},
+		{img("ctl-run:1"), "ctl-run:1 is for the controller or the node manager only"},
+		{img("mgr-run:1"), "mgr-run:1 is for the controller or the node manager only"},
 		{img("plain:1"), "image 'plain:1' isn't a khaos node image this khaos can run"},
 		{img("future:1"), "image 'future:1' isn't a khaos node image this khaos can run"},
 		{img("cleared:1"), "image 'cleared:1' isn't a khaos node image this khaos can run"},
@@ -650,6 +660,29 @@ func TestAddStart(t *testing.T) {
 	a.engine.OnExec = func(dockertest.Call) (string, string, int) { return "", "", 127 }
 	if err := a.n.Add(ctx, spec("web")); err != nil || len(a.engine.Calls) != 1 || a.ui.Texts(uitest.Warn) != nil {
 		t.Errorf("%v %d %q", err, len(a.engine.Calls), a.ui.Texts(uitest.Warn))
+	}
+}
+
+// a release's reserved images are its tags, while a host has them by digest: one of their
+// repositories is refused whatever its tag or digest, before it's pulled
+func TestCheckImageReservedRepository(t *testing.T) {
+	a := setupAdd(t)
+	a.n.Reserved = []string{"ghcr.io/o/khaos-controller:0.0.3", "ghcr.io/o/khaos-nodemgr:0.0.3"}
+	for _, ref := range []string{"ghcr.io/o/khaos-controller@sha256:bb", "ghcr.io/o/khaos-nodemgr:latest", "ghcr.io/o/khaos-nodemgr"} {
+		if _, err := a.n.CheckImage(context.Background(), ref); err == nil || err.Error() != ref+" is for the controller or the node manager only — never run it on khaos" {
+			t.Errorf("%s: %v", ref, err)
+		}
+	}
+	if a.engine.Pulled != nil {
+		t.Errorf("pulled %q", a.engine.Pulled)
+	}
+	// another registry's, or a name that only starts the same, is a node image like any
+	a.engine.Images["ghcr.io/p/khaos-controller:1"] = docker.Image{ID: "sha256:p", Labels: map[string]string{model.LabelNodeInterface: "1"}}
+	a.engine.Images["ghcr.io/o/khaos-controller-ish:1"] = docker.Image{ID: "sha256:i", Labels: map[string]string{model.LabelNodeInterface: "1"}}
+	for _, ref := range []string{"ghcr.io/p/khaos-controller:1", "ghcr.io/o/khaos-controller-ish:1"} {
+		if got, err := a.n.CheckImage(context.Background(), ref); err != nil || got != ref {
+			t.Errorf("%s: %q %v", ref, got, err)
+		}
 	}
 }
 

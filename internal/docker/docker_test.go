@@ -532,6 +532,18 @@ func TestEnsure(t *testing.T) {
 	}
 }
 
+func TestRepository(t *testing.T) {
+	for ref, want := range map[string]string{
+		"ghcr.io/o/x:1": "ghcr.io/o/x", "ghcr.io/o/x@sha256:aa": "ghcr.io/o/x", "ghcr.io/o/x:1@sha256:aa": "ghcr.io/o/x",
+		"ghcr.io/o/x": "ghcr.io/o/x", "localhost:5000/x": "localhost:5000/x", "localhost:5000/x:2": "localhost:5000/x",
+		"khaos-nodemgr:latest": "khaos-nodemgr", "khaos-nodemgr": "khaos-nodemgr",
+	} {
+		if got := docker.Repository(ref); got != want {
+			t.Errorf("Repository(%s) = %s, want %s", ref, got, want)
+		}
+	}
+}
+
 func TestLatest(t *testing.T) {
 	for ref, want := range map[string]bool{
 		"ghcr.io/o/khaos-node:latest": true, "ghcr.io/o/khaos-node": true, "localhost:5000/x": true, "x": true,

@@ -186,6 +186,15 @@ func FromRegistry(ref string) bool {
 	return ok && (strings.ContainsAny(host, ".:") || host == "localhost")
 }
 
+// Repository is ref without its tag or digest ("ghcr.io/o/x" of "ghcr.io/o/x:1@sha256:…").
+func Repository(ref string) string {
+	ref, _, _ = strings.Cut(ref, "@")
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		ref = ref[:i]
+	}
+	return ref
+}
+
 // Latest says whether ref names the latest tag ("x:latest", or no tag and no digest
 // "x"), which a registry moves.
 func Latest(ref string) bool {

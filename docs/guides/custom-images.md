@@ -36,7 +36,8 @@ says why when it isn't:
 - an image not built from khaos-node or khaos-base (no label): rebuild it `FROM` one;
 - an image of another interface version: rebuild it `FROM` a current khaos-node, or update
   khaos;
-- the controller's or the node manager's image, under any name: never on khaos.
+- the controller's or the node manager's image, never on khaos: any tag or digest of theirs
+  (refused before a pull), and the image `ctl` or the node manager runs, under any name.
 
 ## Updating
 
