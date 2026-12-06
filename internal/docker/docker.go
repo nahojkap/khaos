@@ -186,15 +186,31 @@ func FromRegistry(ref string) bool {
 	return ok && (strings.ContainsAny(host, ".:") || host == "localhost")
 }
 
+// Latest says whether ref names the latest tag ("x:latest", or no tag and no digest
+// "x"), which a registry moves.
+func Latest(ref string) bool {
+	if strings.Contains(ref, "@") {
+		return false
+	}
+	name := ref[strings.LastIndex(ref, "/")+1:]
+	_, tag, ok := strings.Cut(name, ":")
+	return !ok || tag == "latest"
+}
+
 // Ensure is the image ref, pulled first if it isn't here and FromRegistry; say is told
-// before a pull.
+// before a pull. A registry's latest is pulled every time, so it's the newest; if that
+// pull fails, the copy here is used, and say is told.
 func Ensure(ctx context.Context, e Engine, ref string, say func(format string, args ...any)) (Image, error) {
 	img, err := e.Image(ctx, ref)
-	if !errors.Is(err, ErrNotFound) || !FromRegistry(ref) {
+	here := err == nil
+	if !FromRegistry(ref) || !here && !errors.Is(err, ErrNotFound) || here && !Latest(ref) {
 		return img, err
 	}
 	say("pulling %s", ref)
-	if err := e.Pull(ctx, ref); err != nil {
+	if err := e.Pull(ctx, ref); err != nil && here {
+		say("can't pull %s (%v): using the one here", ref, err)
+		return img, nil
+	} else if err != nil {
 		// not ErrNotFound for the caller: its "build it" doesn't apply to a registry's
 		return Image{}, &errs.Error{
 			What: "can't pull " + ref, Why: err.Error(), Cause: errors.New(err.Error()),

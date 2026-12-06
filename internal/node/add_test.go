@@ -673,7 +673,7 @@ func TestCheckImageInterface(t *testing.T) {
 }
 
 // a node image from a registry that isn't here yet is pulled first (a released khaos's
-// NODE_IMAGE); a local one never is
+// NODE_IMAGE), and latest every time; a local one never is
 func TestAddPulls(t *testing.T) {
 	a := setupAdd(t)
 	ref := "ghcr.io/o/khaos-node:latest"
@@ -685,6 +685,16 @@ func TestAddPulls(t *testing.T) {
 	}
 	if !slices.Equal(a.engine.Pulled, []string{ref}) || a.engine.Ran[0].Image != ref || !slices.Contains(a.ui.Texts(uitest.Log), "pulling "+ref) {
 		t.Errorf("pulled %q, ran %s, log %q", a.engine.Pulled, a.engine.Ran[0].Image, a.ui.Texts(uitest.Log))
+	}
+	// latest is pulled again: the next node gets the registry's newest
+	a.engine.Pullable[ref] = docker.Image{ID: "sha256:newer", Labels: map[string]string{model.LabelNodeInterface: "1"}}
+	s = spec("api")
+	s.Image = ref
+	if err := a.n.Add(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.engine.Pulled) != 2 || a.engine.Images[ref].ID != "sha256:newer" {
+		t.Errorf("pulled %q, have %s", a.engine.Pulled, a.engine.Images[ref].ID)
 	}
 	a = setupAdd(t)
 	s.Image = "local:1"

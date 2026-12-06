@@ -504,4 +504,42 @@ func TestEnsure(t *testing.T) {
 	if _, err := docker.Ensure(ctx, e, "ghcr.io/o/none:1", say); err == nil || !strings.Contains(err.Error(), "can't pull ghcr.io/o/none:1") {
 		t.Errorf("not in the registry: %v", err)
 	}
+	// a tag that's here isn't pulled again; latest is, every time, and a failed pull of
+	// one that's here uses it
+	e.Pulled, said = nil, nil
+	if img, err := docker.Ensure(ctx, e, "ghcr.io/o/x:1", say); err != nil || img.ID != "sha256:x" || e.Pulled != nil {
+		t.Errorf("tag here: %+v %v %q", img, err, e.Pulled)
+	}
+	e.Images["ghcr.io/o/x:latest"] = docker.Image{ID: "sha256:old"}
+	e.Pullable["ghcr.io/o/x:latest"] = docker.Image{ID: "sha256:new"}
+	for range 2 {
+		if img, err := docker.Ensure(ctx, e, "ghcr.io/o/x:latest", say); err != nil || img.ID != "sha256:new" {
+			t.Errorf("latest: %+v %v", img, err)
+		}
+	}
+	if !slices.Equal(e.Pulled, []string{"ghcr.io/o/x:latest", "ghcr.io/o/x:latest"}) {
+		t.Errorf("latest pulled %q", e.Pulled)
+	}
+	e.Images["ghcr.io/o/y"] = docker.Image{ID: "sha256:y"}
+	said = nil
+	if img, err := docker.Ensure(ctx, e, "ghcr.io/o/y", say); err != nil || img.ID != "sha256:y" || len(said) != 2 || !strings.HasPrefix(said[1], "can't pull ghcr.io/o/y (") || !strings.HasSuffix(said[1], "): using the one here") {
+		t.Errorf("latest, offline: %+v %v %q", img, err, said)
+	}
+	e.Images["khaos-node:latest"] = docker.Image{ID: "sha256:local"}
+	e.Pulled = nil
+	if img, err := docker.Ensure(ctx, e, "khaos-node:latest", say); err != nil || img.ID != "sha256:local" || e.Pulled != nil {
+		t.Errorf("local latest: %+v %v %q", img, err, e.Pulled)
+	}
+}
+
+func TestLatest(t *testing.T) {
+	for ref, want := range map[string]bool{
+		"ghcr.io/o/khaos-node:latest": true, "ghcr.io/o/khaos-node": true, "localhost:5000/x": true, "x": true,
+		"reg.example:443/x:latest": true, "reg.example:443/x": true, "reg.example:443/x:1": false,
+		"ghcr.io/o/khaos-node:2026.12.04": false, "ghcr.io/o/x@sha256:aa": false, "ghcr.io/o/x:latest@sha256:aa": false,
+	} {
+		if docker.Latest(ref) != want {
+			t.Errorf("Latest(%s) != %v", ref, want)
+		}
+	}
 }
