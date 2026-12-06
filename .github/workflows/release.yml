@@ -25,7 +25,7 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
-    paths: [".github/workflows/release.yml", "install.sh", "images/khaos-bin/**", "release/**"]
+    paths: [".github/workflows/release.yml", "install.sh", "images/khaos-bin/**", "docker-bake.hcl", "release/**"]
   workflow_dispatch:
 
 permissions:
@@ -86,6 +86,7 @@ jobs:
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           VERSION: ${{ steps.v.outputs.version }}
+          REGISTRY: ${{ steps.v.outputs.registry }}   # in their khaos (docker-bake.hcl)
         with:
           targets: base,controller,nodemgr,proxy,wg
           push: ${{ steps.v.outputs.push }}
@@ -164,6 +165,16 @@ jobs:
               || { echo "::error::khaos doesn't run ${td%%=*} by its digest"; exit 1; }
           done
           file dist/khaos-* | tee /dev/stderr | grep -c 'statically linked\|Mach-O' | grep -qx 4
+
+      - name: the node manager's and the controller's khaos (bake's bin) is this release's
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          REGISTRY: ${{ steps.v.outputs.registry }}
+        run: |
+          docker buildx bake bin --set bin.output=type=local,dest=out/bake-bin
+          [ "$(out/bake-bin/khaos version)" = "khaos $VERSION" ]
+          out/bake-bin/khaos version --images | tee /dev/stderr | grep -qx "node=$REGISTRY/khaos-node:latest" \
+            || { echo "::error::the images' khaos takes itself for a development build"; exit 1; }
 
       - name: SHA256SUMS, signed with minisign (a dry run with a throwaway key)
         env:
