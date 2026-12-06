@@ -237,7 +237,7 @@ func TestSyncLoop(t *testing.T) {
 	}
 	for _, w := range []string{
 		"==> khaos sync: the audit log of the node manager's commands is " + filepath.Join(m.state, "khaos-nodemgr.log"),
-		"!! host 3: can't read its list (node manager at 10.21.3.4 down, or its sync key not exchanged)",
+		"!! host 3: can't read its list from 10.21.3.4: unreachable",
 		"==> synced from 1 host(s): 1 domain(s) in effect",
 	} {
 		if !strings.Contains(m.err.String(), w) {

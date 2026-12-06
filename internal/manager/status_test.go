@@ -204,8 +204,20 @@ func TestStatusSync(t *testing.T) {
 		t.Errorf("a warning only: %v", err)
 	}
 	if !strings.Contains(out, "  ok sync       host 7: proxy domains in sync (every 30s)\n"+
-		"  !! sync       host 12: its node manager unreachable since 2026-01-02 03:04 — is the tunnel up? its sync key exchanged?\n") {
+		"  !! sync       host 12: its node manager unreachable since 2026-01-02 03:04: is the tunnel up? its sync key exchanged?\n") {
 		t.Errorf("each peer once, in order, not this host:\n%s", out)
+	}
+	// with why (khaos sync's): that, instead
+	if err := f.write("sync/.down-12", "it refused your SSH key\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(down, at, at); err != nil {
+		t.Fatal(err)
+	}
+	*f.ui = uitest.Recorder{}
+	out, _ = runStatus(t, f)
+	if !strings.Contains(out, "  !! sync       host 12: its node manager unreachable since 2026-01-02 03:04: it refused your SSH key\n") {
+		t.Errorf("why:\n%s", out)
 	}
 	f.engine.All[0].State = "exited"
 	*f.ui = uitest.Recorder{}

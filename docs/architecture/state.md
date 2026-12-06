@@ -20,7 +20,7 @@ record).
 | `trust/G/` | trust groups' records and other hosts' snapshots | node manager |
 | `proxy/` | the allowed domains: the global list's state, the local list, what the proxy reads | node manager |
 | `khaos-nodemgr.log` | the audit log: every command the node manager ran or refused, secrets redacted (`khaos manager logs`) | node manager |
-| `sync/authorized_keys`, `sync/known_hosts`, `sync/.down-ID` | the other hosts' sync keys (for the proxy-domain sync), their node managers' host keys, and peers it couldn't reach | `khaos-setup.sh`, node manager |
+| `sync/authorized_keys`, `sync/known_hosts`, `sync/.down-ID` | the other hosts' sync keys (for the proxy-domain sync), their node managers' host keys, and peers it couldn't reach (since the file's time, and why) | `khaos-setup.sh`, node manager |
 | `wg.key`, `sync_key`, `peers` | this host's WireGuard key and sync key, and the peers added with `peer add` | `khaos-setup.sh` |
 | `dns/` | CoreDNS's configuration and records | `khaos-setup.sh` |
 | `controller.rules` | which `CONTROLLER_INTERNET` and `CONTROLLER_TS_PORT` the firewall was last applied for | `khaos-setup.sh` |

@@ -65,9 +65,10 @@ In `$STATE_DIR/proxy/` (0755; the proxy has it read-only at `/etc/squid/allow`),
 - **Sync:** pull-only, from the node manager. Each peer (`WG_PEERS`, `$STATE_DIR/peers`)
   at `CTRL_PREFIX.ID.4`, as `nodemgr`, with `$STATE_DIR/sync_key`, host keys in
   `$STATE_DIR/sync/known_hosts` (accepted the first time), 20 s per host. A peer that
-  can't be read is said (quietly: only the first time) and noted in
-  `$STATE_DIR/sync/.down-ID`, whose time is when it was first missed (`manager
-  status` shows it); the file goes when it answers again. No sync key: an error, if there are peers;
+  can't be read is said, with why (quietly: only the first time, and when why changes),
+  and noted in `$STATE_DIR/sync/.down-ID`: its time is when it was first missed, its
+  line why (what ssh or that node manager said: a refused key, another khaos version,
+  no answer) — `manager status` shows both; the file goes when it answers again. No sync key: an error, if there are peers;
   without peers there's nothing to read (before, every round failed).
 - **`khaos sync`:** reads the host's khaos.conf each round (`SYNC_INTERVAL`, default 30,
   1-86400); a failed round is said, and the next one comes anyway. It links

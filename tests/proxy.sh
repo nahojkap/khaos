@@ -131,9 +131,10 @@ fi
 saved_peers=$(keep "$STATE/peers")
 printf '7|x|y|\n' | sudo tee -a "$STATE/peers" >/dev/null
 out=$(kn proxy sync 2>&1) || { echo "$out"; fail "sync with an unreachable peer"; }
-grep -qF "host 7: can't read its list (node manager at 10.21.7.4 down, or its sync key not exchanged)" <<<"$out" || { echo "$out"; fail "no warning"; }
+why=$(sed -n "s/^.*host 7: can't read its list from 10\.21\.7\.4: //p" <<<"$out")
+[ -n "$why" ] || { echo "$out"; fail "no warning, with why"; }
 grep -qF "in sync with 0 host(s), 1 unreachable" <<<"$out" || { echo "$out"; fail "no count"; }
-sudo test -f "$STATE/sync/.down-7" || fail "no .down-7"
+eq "$(sudo cat "$STATE/sync/.down-7")" "$why" ".down-7: why"
 sudo touch -d '2026-01-02 03:04' "$STATE/sync/.down-7"
 kn proxy sync >/dev/null 2>&1
 eq "$(sudo stat -c %y "$STATE/sync/.down-7" | cut -c1-16)" "2026-01-02 03:04" "down since: kept"

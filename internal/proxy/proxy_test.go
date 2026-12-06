@@ -32,12 +32,13 @@ type fixture struct {
 	state    string
 	rejects  bool              // squid -k parse fails
 	peers    map[string]string // address → its 'proxy state'
+	fails    map[string]error  // address → how reading it fails (not in peers: "unreachable")
 	sshCalls []ssh.Call
 }
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{ui: &uitest.Recorder{}, peers: map[string]string{}}
+	f := &fixture{ui: &uitest.Recorder{}, peers: map[string]string{}, fails: map[string]error{}}
 	f.state = filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(f.state, 0o700); err != nil {
 		t.Fatal(err)
@@ -63,6 +64,9 @@ func setup(t *testing.T) *fixture {
 			}
 			f.sshCalls = append(f.sshCalls, c)
 			out, ok := f.peers[c.Target.Addr]
+			if err := f.fails[c.Target.Addr]; err != nil {
+				return err
+			}
 			if !ok {
 				return errors.New("unreachable")
 			}
@@ -429,13 +433,18 @@ func TestSync(t *testing.T) {
 	if l := f.ui.Texts(uitest.Log); !slices.Equal(l, []string{"synced from 1 host(s): 2 domain(s) in effect"}) {
 		t.Errorf("%q", l)
 	}
-	if w := f.ui.Texts(uitest.Warn); !slices.Equal(w, []string{"host 3: can't read its list (node manager at 10.21.3.4 down, or its sync key not exchanged)"}) {
+	if w := f.ui.Texts(uitest.Warn); !slices.Equal(w, []string{"host 3: can't read its list from 10.21.3.4: unreachable"}) {
 		t.Errorf("%q", w)
 	}
+	// why, for 'manager status'
 	down := filepath.Join(f.state, "sync", ".down-3")
-	if _, err := os.Stat(down); err != nil {
-		t.Fatal(err)
+	downIs := func(want string) {
+		t.Helper()
+		if b, err := os.ReadFile(down); err != nil || string(b) != want {
+			t.Errorf("%s: %q %v", down, b, err)
+		}
 	}
+	downIs("unreachable\n")
 	// again, quiet: in sync, nothing said; host 3 still down: not said again, its time kept
 	old := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	if err := os.Chtimes(down, old, old); err != nil {
@@ -449,9 +458,40 @@ func TestSync(t *testing.T) {
 	if c := f.ui.Calls(); c != nil {
 		t.Errorf("quiet: %+v", c)
 	}
-	if st, err := os.Stat(down); err != nil || !st.ModTime().Equal(old) {
-		t.Errorf("down since: %v %v", st.ModTime(), err)
+	since := func() {
+		t.Helper()
+		if st, err := os.Stat(down); err != nil || !st.ModTime().Equal(old) {
+			t.Errorf("down since: %v %v", st.ModTime(), err)
+		}
 	}
+	since()
+	// another reason: said once, even quiet, and recorded; its time still kept
+	f.fails["nodemgr@10.21.3.4"] = &errs.Error{What: "host 3 refused or failed the command", Why: "khaos 9.9.0 can't use this node manager's khaos 1.2.3"}
+	for range 2 {
+		if err := f.p.Sync(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := f.ui.Texts(uitest.Warn); !slices.Equal(w, []string{"host 3: can't read its list from 10.21.3.4: khaos 9.9.0 can't use this node manager's khaos 1.2.3"}) {
+		t.Errorf("%q", w)
+	}
+	downIs("khaos 9.9.0 can't use this node manager's khaos 1.2.3\n")
+	since()
+	delete(f.fails, "nodemgr@10.21.3.4")
+	// a mark without a reason (an older khaos's): the reason is added, the time kept
+	if err := os.WriteFile(down, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(down, old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.ui = &uitest.Recorder{}
+	f.p.UI = f.ui
+	if err := f.p.Sync(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	downIs("unreachable\n")
+	since()
 	// not quiet: said, with the count
 	if err := f.p.Sync(ctx, false); err != nil {
 		t.Fatal(err)
@@ -466,6 +506,27 @@ func TestSync(t *testing.T) {
 	}
 	if _, err := os.Stat(down); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("%v", err)
+	}
+}
+
+// why a host can't be read: what ssh or its node manager said, on one short line
+func TestReason(t *testing.T) {
+	long := strings.Repeat("é", maxReason+5)
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("unreachable"), "unreachable"},
+		{&errs.Error{What: "can't reach the node manager of host 2 (nodemgr@10.21.2.4)", Why: "it refused your SSH key"}, "it refused your SSH key"},
+		{&errs.Error{What: "stopped", Cause: context.DeadlineExceeded}, "no answer within 20s: the tunnel, the tailnet or the host is down"},
+		{&errs.Error{What: "host 2 refused or failed the command"}, "host 2 refused or failed the command"},
+		{errors.New("two\nlines\tand\x1b[31m"), `two lines and\x1b[31m`},
+		{errors.New(long), strings.Repeat("é", maxReason) + "…"},
+		{errors.New(" \n"), "it failed without saying why"},
+	} {
+		if got := Reason(c.err); got != c.want {
+			t.Errorf("%v: %q, want %q", c.err, got, c.want)
+		}
 	}
 }
 

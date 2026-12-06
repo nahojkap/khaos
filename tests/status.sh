@@ -104,10 +104,11 @@ C=$(conf_with 'WG_PEERS=("7|'"$(head -c 32 /dev/urandom | base64)"'|100.64.0.7:5
 st_run out rc manager status
 eq "$rc" 0 "exit status"
 has "$out" '^  ok sync       host 7: proxy domains in sync \(every [0-9]+s\)$'
+echo "it refused your SSH key" | sudo tee "$STATE/sync/.down-7" >/dev/null
 sudo touch -d '2026-01-02 03:04' "$STATE/sync/.down-7"
 st_run out rc manager status
 eq "$rc" 0 "exit status"
-has "$out" '^  !! sync       host 7: its node manager unreachable since 2026-01-02 03:04 — '
+has "$out" '^  !! sync       host 7: its node manager unreachable since 2026-01-02 03:04: it refused your SSH key$'
 sudo mv "$STATE/sync_key" "$STATE/sync_key.status-test"
 st_run out rc manager status
 eq "$rc" 1 "exit status (no sync key)"

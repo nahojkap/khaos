@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nahojkap/khaos/internal/errs"
@@ -75,14 +76,13 @@ func (p *Proxy) Sync(ctx context.Context, quiet bool) (err error) {
 		text, err := p.read1(ctx, id, addr, key, filepath.Join(dir, "known_hosts"))
 		if err != nil {
 			failed++
-			if _, seen := os.Lstat(down); !quiet || errors.Is(seen, fs.ErrNotExist) {
-				p.UI.Warnf("host %s: can't read its list (node manager at %s down, or its sync key not exchanged)", id, addr)
+			why := Reason(err)
+			had, seen := store.Read(down)
+			if !quiet || seen != nil || string(had) != why+"\n" {
+				p.UI.Warnf("host %s: can't read its list from %s: %s", id, addr, why)
 			}
-			// since when: kept from the first failure ('manager status' shows it)
-			if _, seen := os.Lstat(down); errors.Is(seen, fs.ErrNotExist) {
-				if err := store.Write(down, nil, 0o644); err != nil {
-					p.UI.Warnf("%s: %s", down, util.Printable(err.Error()))
-				}
+			if seen != nil || string(had) != why+"\n" {
+				p.markDown(down, why, seen == nil)
 			}
 			continue
 		}
@@ -112,6 +112,50 @@ func (p *Proxy) Sync(ctx context.Context, quiet bool) (err error) {
 	}
 	p.UI.Logf("synced from %d host(s): %d domain(s) in effect", ok, len(now.effective()))
 	return nil
+}
+
+// markDown records why a host can't be read in its .down-ID file ('manager status' shows
+// it); the file's time is since when, kept from the first failure.
+func (p *Proxy) markDown(down, why string, existed bool) {
+	var since time.Time
+	if existed {
+		if st, err := os.Lstat(down); err == nil {
+			since = st.ModTime()
+		}
+	}
+	err := store.Write(down, []byte(why+"\n"), 0o644)
+	if err == nil && !since.IsZero() {
+		err = os.Chtimes(down, since, since)
+	}
+	if err != nil {
+		p.UI.Warnf("%s: %s", down, util.Printable(err.Error()))
+	}
+}
+
+// maxReason is how much of why a host can't be read is kept.
+const maxReason = 300
+
+// Reason is why a host's state couldn't be read, on one printable line: what its node
+// manager or ssh said.
+func Reason(err error) string {
+	var why string
+	var e *errs.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		why = fmt.Sprintf("no answer within %s: the tunnel, the tailnet or the host is down", syncTimeout)
+	case errors.As(err, &e) && e.Why != "":
+		why = e.Why
+	default:
+		why = err.Error()
+	}
+	why = util.Printable(strings.Join(strings.Fields(why), " "))
+	if r := []rune(why); len(r) > maxReason {
+		why = string(r[:maxReason]) + "…"
+	}
+	if why == "" {
+		why = "it failed without saying why"
+	}
+	return why
 }
 
 // read1 is a host's state, read over SSH from its node manager with the sync key.
