@@ -1,11 +1,18 @@
 # A khaos-node release (docs/adr/0002, "Versions, releases, images"): the workload image,
 # released on its own line, not with khaos. It's built FROM the newest khaos release's
 # khaos-base, by digest (its khaos.base label says which; before the first khaos release,
-# this commit's). On a tag node-YYYY.MM.DD: built for amd64 and
-# arm64, pushed to ghcr.io/<owner>/khaos-node as :YYYY.MM.DD and :latest, signed with
-# cosign (keyless: this workflow's identity), checked, and a GitHub release with the tool
-# versions in it. Run by hand (workflow_dispatch), or on a pull request that changes the
-# node image or this workflow, it's a dry run: both built, nothing pushed.
+# this commit's). On a tag node-YYYY.MM.DD (node-YYYY.MM.DD.N: another that day): built
+# for amd64 and arm64, pushed to ghcr.io/<owner>/khaos-node as :YYYY.MM.DD[.N] and
+# :latest, signed with cosign (keyless: this workflow's identity, at the tag), checked,
+# and a GitHub release with the tool versions in it.
+#
+# Made by hand (push the tag), or by job tag, so the image stays current:
+# - after a khaos release (a new khaos-base), and
+# - after a merge to main that changes the node image (the weekly pins).
+# Job tag makes the next free tag on that commit and starts this workflow at it
+# (workflow_dispatch: a tag pushed with the workflow's token starts no workflow).
+# Run by hand on a branch, or on a pull request that changes the node image or this
+# workflow, it's a dry run: both built, nothing pushed.
 #
 # Check a release:
 #   cosign verify ghcr.io/<owner>/khaos-node:YYYY.MM.DD \
@@ -16,6 +23,11 @@ name: khaos-node release
 on:
   push:
     tags: ["node-*"]
+    branches: [main]
+    paths: ["images/khaos-node/**"]
+  workflow_run:
+    workflows: ["khaos release"]
+    types: [completed]
   pull_request:
     branches: [main]
     paths: ["images/khaos-node/**", ".github/workflows/node-release.yml"]
@@ -29,7 +41,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # a release's tag, for a khaos release (a tag's run, not a dry run) or a merge to main
+  tag:
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # the tag
+      actions: write    # start this workflow at it
+    steps:
+      - name: the next free node-YYYY.MM.DD[.N] on the commit, and this workflow at it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a commit: $SHA"; exit 1; }
+          # a commit that has one already (a khaos release of a merge that changed the node)
+          have=$(gh api "repos/$REPO/git/matching-refs/tags/node-" --paginate \
+            --jq ".[] | select(.object.sha == \"$SHA\") | .ref")
+          if [ -n "$have" ]; then echo "$SHA has a khaos-node release already: $have"; exit 0; fi
+          day=node-$(date -u +%Y.%m.%d)
+          for n in "" .1 .2 .3 .4 .5 .6 .7 .8 .9; do
+            # taken: another release that day
+            if gh api "repos/$REPO/git/ref/tags/$day$n" --silent 2>/dev/null; then continue; fi
+            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$day$n" -f sha="$SHA" --silent
+            echo "tagged $SHA: $day$n"
+            gh workflow run node-release.yml --repo "$REPO" --ref "$day$n"
+            exit 0
+          done
+          echo "::error::no free tag left for $day"; exit 1
+
   release:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     # for a tag's run; a dry run uses none of them (every step that would is skipped), and a
@@ -44,14 +91,15 @@ jobs:
       - name: the release's version (from the tag; a dry run without one)
         id: v
         env:
-          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           REF: ${{ github.ref_name }}
           OWNER: ${{ github.repository_owner }}
         run: |
           image="ghcr.io/${OWNER,,}/khaos-node"
-          if [ "$EVENT" = push ]; then
-            [[ $REF =~ ^node-([0-9]{4})\.([0-9]{2})\.([0-9]{2})$ ]] \
-              || { echo "::error::a khaos-node release tag is node-YYYY.MM.DD, not $REF"; exit 1; }
+          # a tag's run (pushed, or started at it by job tag); a branch's is a dry run
+          if [ "$REF_TYPE" = tag ]; then
+            [[ $REF =~ ^node-([0-9]{4})\.([0-9]{2})\.([0-9]{2})(\.[1-9])?$ ]] \
+              || { echo "::error::a khaos-node release tag is node-YYYY.MM.DD[.N], not $REF"; exit 1; }
             d="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}"
             [ "$(date -u -d "$d" +%F 2>/dev/null)" = "$d" ] || { echo "::error::$REF: not a date"; exit 1; }
             v=${REF#node-}; push=true
