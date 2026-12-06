@@ -8,6 +8,10 @@
 
 # the version in the khaos binary and on the infrastructure images (khaos-node isn't one)
 variable "VERSION" { default = "0.0.0-dev" }
+# a release's registry (ghcr.io/OWNER), in the khaos that the node manager and the
+# controller run: without it they'd take themselves for a development build (NODE_IMAGE
+# khaos-node:latest, never pulled). No digests: an image can't hold its own.
+variable "REGISTRY" { default = "" }
 
 target "infra" {
   labels = { "org.opencontainers.image.version" = VERSION }
@@ -21,7 +25,7 @@ target "bin" {
   inherits   = ["infra"]
   context    = "."
   dockerfile = "images/khaos-bin/Dockerfile"
-  args       = { VERSION = VERSION }
+  args       = { VERSION = VERSION, REGISTRY = REGISTRY }
   tags       = ["khaos-bin:latest"]
 }
 
