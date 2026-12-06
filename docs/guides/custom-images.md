@@ -40,9 +40,12 @@ says why when it isn't:
 
 ## Updating
 
-khaos never changes a running node's image, nor pulls a newer one of a tag it has. Get
-the newer khaos-node (`docker pull ghcr.io/nahojkap/khaos-node:latest`, or a dated
-release), rebuild yours `FROM` it if you have one, then
+khaos never changes a running node's image. A node image from a registry tagged
+`latest` (a release's default, `ghcr.io/nahojkap/khaos-node:latest`) is pulled again on
+every `node add`, so a new node gets the newest; if the pull fails, the copy here is used.
+Any other tag is pulled only when it isn't here, and a local image never. To update a
+node, get the newer khaos-node (a dated release, or `docker pull` your own image's base),
+rebuild yours `FROM` it if you have one, then
 `sudo khaos node add NAME --replace`: the node keeps its home, `/workspace`, host key and keys
 ([managing nodes](nodes.md)).
 

@@ -37,7 +37,7 @@ CONF=/path/khaos.conf /opt/khaos/khaos-setup.sh up`). Root-only (it may hold
 | `DNS_IMAGE` / `DNS_CONTAINER` | `coredns/coredns:1.12.0` / `khaos-coredns` | CoreDNS's image and container |
 | `LOG_DROPS` | `1` | log dropped packets (`journalctl -k \| grep khaos-drop`) |
 | `STATE_DIR` | `/etc/khaos` | keys, peers, DNS files, node data |
-| `NODE_IMAGE` / `CONTROLLER_IMAGE` / `NODE_MGR_IMAGE` / `PROXY_IMAGE` | khaos's own (`khaos version --images`) | the images khaos runs. A release runs its own infrastructure images, by digest, pulled when needed, and `ghcr.io/nahojkap/khaos-node:latest`; a development build what `make images` builds. Setting them is for development: `manager status` and `controller status` say when they differ from a release's |
+| `NODE_IMAGE` / `CONTROLLER_IMAGE` / `NODE_MGR_IMAGE` / `PROXY_IMAGE` | khaos's own (`khaos version --images`) | the images khaos runs. A release runs its own infrastructure images, by digest, pulled when needed, and `ghcr.io/nahojkap/khaos-node:latest`, pulled again on every `node add` (any registry image tagged `latest` is); a development build what `make images` builds. Setting them is for development: `manager status` and `controller status` say when they differ from a release's |
 | `WG_IMAGE` | khaos's (`wg=` in `khaos version --images`) | runs `wg` for `khaos-setup.sh` when wireguard-tools isn't installed |
 | `NODE_PROXY` | — | default HTTP(S) proxy for new nodes; `proxy start` sets it |
 | `PROXY_IP` / `PROXY_CONTAINER` | the edge subnet's `.10` / `edge-proxy` | the edge proxy's address (`proxy start --ip`'s default) and container |
