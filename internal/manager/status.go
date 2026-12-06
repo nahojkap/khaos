@@ -124,7 +124,7 @@ func Version(ctx context.Context, d docker.Engine) (string, error) {
 }
 
 // sync is the proxy-domain sync with each peer host (the .down-ID marks are khaos
-// sync's: a peer it couldn't reach).
+// sync's: a peer it couldn't reach, since the file's time, and why).
 func (r *status) sync(up bool) {
 	m := r.m
 	var ids []model.HostID
@@ -151,7 +151,11 @@ func (r *status) sync(up bool) {
 		case !up:
 			r.Line(report.Bad, "sync", "host %s: not syncing (the manager isn't running)", id)
 		case err == nil:
-			r.Line(report.Warn, "sync", "host %s: its node manager unreachable since %s — is the tunnel up? its sync key exchanged?", id, report.Since(down.ModTime()))
+			why := "is the tunnel up? its sync key exchanged?" // a mark without a reason
+			if b, err := store.Read(filepath.Join(m.StateDir, "sync", ".down-"+id.String())); err == nil && strings.TrimSpace(string(b)) != "" {
+				why = util.Printable(strings.TrimSpace(string(b)))
+			}
+			r.Line(report.Warn, "sync", "host %s: its node manager unreachable since %s: %s", id, report.Since(down.ModTime()), why)
 		default:
 			r.Line(report.OK, "sync", "host %s: proxy domains in sync (every %ds)", id, m.Interval)
 		}
