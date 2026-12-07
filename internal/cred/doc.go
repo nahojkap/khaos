@@ -8,7 +8,8 @@
 //
 // A node gets its credentials as ~/.config/khaos/creds.env (export lines, read by login
 // shells), written as its login user with 'docker exec' from stdin, and codex's key
-// through 'codex login --with-api-key', also from stdin.
+// through 'codex login --with-api-key', also from stdin. With claude, Claude Code's
+// first-start questions are answered in ~/.claude.json (no secret in it).
 //
 // Invariants:
 //   - Secrets are never in an argv, a log or output: a value reaches a node only on a

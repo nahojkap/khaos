@@ -91,6 +91,8 @@ eq "$(lbl td khaos.creds)" "claude,gemini" "--creds: sorted"
 eq "$(lbl tb khaos.creds)" "all" "default: all"
 kn node info tc | matches -x 'creds:     none  (credentials it gets: '"'cred list'"')' || { kn node info tc; fail "node info: creds"; }
 kn node info td --machine | matches -x 'creds=claude,gemini' || fail "node info --machine: creds"
+# td has claude settings of its own already: kept
+docker exec -u admin td sh -c 'printf %s "{\"theme\":\"light\",\"numStartups\":3}" >/home/admin/.claude.json'
 out=$(kset "$CLAUDE" claude 2>&1)
 grep -qF "$CLAUDE" <<<"$out" && fail "cred set printed the value"
 grep -q 'claude stored on host 1 (CLAUDE_CODE_OAUTH_TOKEN' <<<"$out" || { echo "$out"; fail "cred set: output"; }
@@ -101,6 +103,12 @@ eq "$(envof tc CLAUDE_CODE_OAUTH_TOKEN)" "" "tc: --creds none"
 has_file tc && fail "tc has an creds.env"
 eq "$(docker exec ta stat -c '%a %U' /home/admin/.config/khaos/creds.env)" "600 admin" "the node's file"
 eq "$(run ta 'printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}"')" "" "not in a non-login shell"
+# claude's first start answered: onboarding, a theme, /workspace trusted; only where it gets claude
+cj() { docker exec -u admin "$1" node -e 'const c = require("/home/admin/.claude.json"); console.log([c.hasCompletedOnboarding, c.theme, c.projects["/workspace"].hasTrustDialogAccepted, c.numStartups ?? "-"].join(" "))'; }
+eq "$(cj ta)" "true dark true -" "ta: ~/.claude.json"
+eq "$(cj td)" "true light true 3" "td: its own theme and settings kept"
+eq "$(docker exec ta stat -c '%a %U' /home/admin/.claude.json)" "600 admin" "ta: ~/.claude.json's mode"
+docker exec tc test -e /home/admin/.claude.json && fail "tc (--creds none) has a ~/.claude.json"
 
 step "6. the value is never shown: not in docker inspect, the audit log or cred list"
 for n in ta tb tc td nodemgr; do

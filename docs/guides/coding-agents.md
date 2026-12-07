@@ -82,7 +82,7 @@ node manager writes them into the khaos nodes:
 
 | Provider | What to store | The node gets |
 |---|---|---|
-| `claude` | a token from `claude setup-token` (Claude subscription, about a year) or an API key | `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` |
+| `claude` | a token from `claude setup-token` (Claude subscription, about a year) or an API key | `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`, and Claude Code's first-start questions answered in `~/.claude.json`: onboarding done, the dark theme (unless it has one), `/workspace` trusted |
 | `copilot` | a fine-grained GitHub token with the "Copilot Requests" permission (classic `ghp_` tokens don't work) | `COPILOT_GITHUB_TOKEN` |
 | `codex` | an OpenAI API key | `OPENAI_API_KEY`, and a `codex login --with-api-key` |
 | `gemini` | a Gemini API key | `GEMINI_API_KEY` (Gemini asks once to use it) |
