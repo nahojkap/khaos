@@ -50,9 +50,9 @@ RUN apt-get update \
 # https://releases.herdr.dev/core/<version>/manifest.json (targets linux-x86_64 / linux-aarch64).
 # The binary is static. It lives in /usr/local/bin, so 'hc update' (as the login user)
 # can't replace it: update by rebuilding the image.
-ARG HC_VERSION=0.1.21
-ARG HC_SHA256_X86_64=78424755c10a40dde38a0bdb55c20ac19706e9ae05ed68fc2acf1fcff0d941c1
-ARG HC_SHA256_AARCH64=e844a2bfab48a226097679d076bc83042fe57fccef5387ef802e5b24e78b529a
+ARG HC_VERSION=0.1.23
+ARG HC_SHA256_X86_64=c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
+ARG HC_SHA256_AARCH64=7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d
 RUN case "$(dpkg --print-architecture)" in \
       amd64) arch=x86_64;  sum=$HC_SHA256_X86_64 ;; \
       arm64) arch=aarch64; sum=$HC_SHA256_AARCH64 ;; \
@@ -105,12 +105,12 @@ FROM ${NODE_BASE}
 #     sha256s from .../<version>/manifest.json (platforms linux-x64 / linux-arm64)
 #   Copilot CLI: version from https://github.com/github/copilot-cli/releases/latest,
 #     sha256s from .../download/v<version>/SHA256SUMS.txt (copilot-linux-x64/-arm64.tar.gz)
-ARG CLAUDE_VERSION=2.1.311
-ARG CLAUDE_SHA256_X64=86dc1fcc69498159eaf15f446613e847010f9036bfbbdffd4c49350be8489ada
-ARG CLAUDE_SHA256_ARM64=2e2496c9a8065df93acb0fca2d341f59a6b8777649b2e025ab8c9bcd5eef61f3
-ARG COPILOT_VERSION=1.0.114
-ARG COPILOT_SHA256_X64=b91a96f2257297cfb67ed6784a2a658609a6b8c2ee2ded18af9c9abe8cc790ae
-ARG COPILOT_SHA256_ARM64=a204154d4522a7c3aa73a65ba598e432f6aafe37d5fa31cf853163a27d98018e
+ARG CLAUDE_VERSION=2.1.332
+ARG CLAUDE_SHA256_X64=a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026
+ARG CLAUDE_SHA256_ARM64=50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0
+ARG COPILOT_VERSION=1.0.122
+ARG COPILOT_SHA256_X64=c9ec5266742fda0c9f0bcdf7c68bb5a8cb85780ebbcbf58108f2070fd1f47de6
+ARG COPILOT_SHA256_ARM64=64cd036c115c1accb2a4bf5225e2c1656b4afe46554d69004d12ab46b7c45db8
 RUN case "$(dpkg --print-architecture)" in \
       amd64) arch=x64;   claude_sum=$CLAUDE_SHA256_X64;   copilot_sum=$COPILOT_SHA256_X64 ;; \
       arm64) arch=arm64; claude_sum=$CLAUDE_SHA256_ARM64; copilot_sum=$COPILOT_SHA256_ARM64 ;; \
@@ -140,11 +140,11 @@ RUN case "$(dpkg --print-architecture)" in \
 #     sha256s are the release assets' digests (codex-<arch>-unknown-linux-musl.tar.gz)
 #   Gemini: version from https://registry.npmjs.org/@google/gemini-cli/latest, its
 #     dist.integrity (sha512, base64) from https://registry.npmjs.org/@google/gemini-cli/<version>
-ARG CODEX_VERSION=0.171.0
-ARG CODEX_SHA256_X64=01baa2e47809f8597be5b2f8abd4e4dfe3fb5bcb6e504c2fbaaad97056c15e8d
-ARG CODEX_SHA256_ARM64=bcf50b836385e51bd2976ab2bbe92b1b08a1cbe37712eb8dbe378aa78d24871c
-ARG GEMINI_VERSION=0.70.0
-ARG GEMINI_SHA512=5gilVH8BI2bjSCf+X6zgGpT75bLWzK9UoZS1akjaaBwgWhm1durzKkNC1M3FamcW40YoqV0PDi4hRCIsY3f9Sg==
+ARG CODEX_VERSION=0.174.0
+ARG CODEX_SHA256_X64=f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1
+ARG CODEX_SHA256_ARM64=0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f
+ARG GEMINI_VERSION=0.72.1
+ARG GEMINI_SHA512=lQMqHXP65wH3XMt1A0DuujKRnEDJ/0QS8kasZZfrr4emwhW68Qglcp8NxFZmUEnLnxzOoYVa9ac7EkNkxb2sGA==
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nodejs \
  && rm -rf /var/lib/apt/lists/* \
@@ -185,12 +185,12 @@ RUN apt-get update \
 #     https://awscli.amazonaws.com/awscli-exe-linux-<x86_64|aarch64>-<version>.zip and its
 #     .sig, check the signature against the AWS CLI key from the AWS CLI install guide
 #     (fingerprint FB5D B77F D5C1 18B8 0511  ADA8 A631 0ACC 4672 475C), then take the sha256s
-ARG GH_VERSION=2.106.0
-ARG GH_SHA256_AMD64=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
-ARG GH_SHA256_ARM64=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
-ARG AWSCLI_VERSION=2.42.4
-ARG AWSCLI_SHA256_X86_64=8998885d7fc32370c50efc2e44746c34b222a03d70015113a5554f98be79165c
-ARG AWSCLI_SHA256_AARCH64=d0203a83caa162118c128ad16bc6c11835e998bd23763a3b195aeb323c78d010
+ARG GH_VERSION=2.106.1
+ARG GH_SHA256_AMD64=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+ARG GH_SHA256_ARM64=b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
+ARG AWSCLI_VERSION=2.43.4
+ARG AWSCLI_SHA256_X86_64=a654850d234fcb8ed2aecd6a659e0304655e91f3a6a2767fdf714a2406ffd0d0
+ARG AWSCLI_SHA256_AARCH64=36d5592b1232af449a4e72c971b3e9bff0b508085d1e8216254b0652c35f1e76
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git unzip \
  && case "$(dpkg --print-architecture)" in \
