@@ -347,6 +347,41 @@ func TestPushCodexFails(t *testing.T) {
 	}
 }
 
+// claude's first-start settings: written in the nodes that get claude, as their user, no
+// secret on stdin; a failure is said, and the node has its credentials all the same
+func TestPushClaudeSetup(t *testing.T) {
+	f := setup(t, ctr("ta"), ctr("tb", model.LabelCreds, "codex"), ctr("tc"))
+	f.engine.OnExec = func(c dockertest.Call) (string, string, int) {
+		if c.Container == "tc" && c.Argv[2] == claudeSetup {
+			return "", "", 1
+		}
+		return "", "", 0
+	}
+	if err := f.c.Set(context.Background(), prov(t, "claude"), model.NewSecret(claudeTok), model.Scope{}); err != nil {
+		t.Fatal(err)
+	}
+	var on []string
+	for _, c := range f.engine.Calls {
+		if c.Argv[2] == claudeSetup {
+			if c.User != "admin" || c.Stdin != "" {
+				t.Errorf("%+v", c)
+			}
+			on = append(on, c.Container)
+		}
+	}
+	if !slices.Equal(on, []string{"ta", "tc"}) {
+		t.Errorf("claude setup on %q", on)
+	}
+	if l := f.lines(); !slices.Equal(l, []string{
+		"  ta: claude",
+		"  tb: none",
+		"  tc: claude's first-start settings (theme, /workspace trusted) not written: is ~/.claude.json JSON?",
+		"  tc: claude",
+	}) || f.record(t, "tc") == "" {
+		t.Errorf("%q, record %q", l, f.record(t, "tc"))
+	}
+}
+
 func TestClear(t *testing.T) {
 	stopped := ctr("tc")
 	stopped.State = "exited"

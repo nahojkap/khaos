@@ -89,7 +89,13 @@ P's scope. For a running node:
    rename to `creds.env`. None: `rm -f` that file.
 2. codex given: the key on stdin to `codex login --with-api-key` (`umask 077`), if the
    node has `codex`. Not given, but the record says it was: `codex logout`.
-3. Write the record (or delete it), print `  <node>: <providers>` / `none` /
+3. claude given: Claude Code's first-start questions answered in `~/.claude.json`, if
+   the node has `node` (no secret: nothing on stdin): `hasCompletedOnboarding`, `theme`
+   `dark` unless one is set, `projects["/workspace"].hasTrustDialogAccepted`; the rest
+   of the file is kept, one that isn't a JSON object left alone. A failure is printed
+   (`  <node>: claude's first-start settings … not written`); the node still counts as
+   given. Taking claude away leaves the file as it is.
+4. Write the record (or delete it), print `  <node>: <providers>` / `none` /
    `none (--creds none)`.
 
 A stopped node: `  <node>: not running — skipped`, and the command exits non-zero (the

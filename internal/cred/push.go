@@ -24,11 +24,31 @@ mkdir -p "$d"; cat >"$d/.creds.env.new"; mv -f "$d/.creds.env.new" "$d/creds.env
 	// environment. Only where there is a codex.
 	codexLogin  = `command -v codex >/dev/null 2>&1 || exit 0; umask 077; codex login --with-api-key >/dev/null 2>&1`
 	codexLogout = `command -v codex >/dev/null 2>&1 || exit 0; codex logout >/dev/null 2>&1 || true`
+	// claudeSetup is what Claude Code would ask on its first start, answered in
+	// ~/.claude.json: onboarding done, a theme (dark, unless one is set) and /workspace
+	// trusted (its folders too). The rest of the file is kept; one that isn't a JSON
+	// object is left alone (exit 1). Only where there is a node (khaos-node has one).
+	claudeSetup = `command -v node >/dev/null 2>&1 || exit 0; umask 077; exec node -e '
+const fs = require("fs"), p = require("os").homedir() + "/.claude.json";
+let c = {};
+try { c = JSON.parse(fs.readFileSync(p, "utf8")); } catch (e) { if (e.code !== "ENOENT") process.exit(1); }
+if (c === null || typeof c !== "object" || Array.isArray(c)) process.exit(1);
+c.hasCompletedOnboarding = true;
+if (typeof c.theme !== "string" || c.theme === "") c.theme = "dark";
+if (c.projects === null || typeof c.projects !== "object" || Array.isArray(c.projects)) c.projects = {};
+const w = c.projects["/workspace"];
+c.projects["/workspace"] = Object.assign(w !== null && typeof w === "object" && !Array.isArray(w) ? w : {}, { hasTrustDialogAccepted: true });
+fs.writeFileSync(p + ".khaos-new", JSON.stringify(c, null, 2) + "\n");
+fs.renameSync(p + ".khaos-new", p);
+'`
 )
 
 const fileHeader = "# khaos: credentials, written by the node manager (cred push) — changes here are overwritten\n"
 
-var codex, _ = model.ParseProvider("codex")
+var (
+	codex, _  = model.ParseProvider("codex")
+	claude, _ = model.ParseProvider("claude")
+)
 
 // Push gives the picked nodes what they should have now.
 func (c *Creds) Push(ctx context.Context, sel model.Scope) (err error) {
@@ -112,6 +132,10 @@ func (c *Creds) pushNode(ctx context.Context, n node, entries []*grant.Entry) bo
 		}
 	} else if _, ok := had[codex.String()]; ok {
 		c.run(ctx, n, codexLogout, "") // only a login khaos made; failing, it stays logged in
+	}
+	// not a credential: a failure is said, and the node has its credentials all the same
+	if slices.ContainsFunc(got, func(e *grant.Entry) bool { return e.Provider == claude }) && !c.run(ctx, n, claudeSetup, "") {
+		c.UI.Printf("  %s: claude's first-start settings (theme, /workspace trusted) not written: is ~/.claude.json JSON?\n", n.name)
 	}
 	if err := c.Store.SetRecord(n.Name, got); err != nil {
 		c.UI.Printf("  %s: given, but its record can't be written (%s)\n", n.name, util.Printable(err.Error()))
