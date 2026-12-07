@@ -12,6 +12,6 @@ On the host itself only (sending to other hosts takes your SSH access to their n
 managers, as -H does): 'cred login claude' signs in with 'claude setup-token' in a
 throwaway container (through the proxy: allow claude.ai platform.claude.com
 api.anthropic.com) and stores the token it shows; 'cred share' sends this host's value
-to other hosts.
+to other hosts, with its scope here (--tag or --nodes: only those instead).
 
 Which host: khaos help hosts

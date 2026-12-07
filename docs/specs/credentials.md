@@ -35,7 +35,7 @@ Tests: `tests/creds.sh`
 | `cred push [--tag T] [--nodes LIST]` | host, `-H` | push to the picked nodes |
 | `cred clear [--tag T] [--nodes LIST]` | host, `-H` | delete the file from the picked nodes |
 | `cred login claude [--to IDS] [--tag T] [--nodes LIST]` | host only | login container, paste, `cred set claude`; then the `--to` hosts |
-| `cred share P --to IDS [--tag T] [--nodes LIST]` | host only | this host's value as `cred set P` on the `--to` hosts |
+| `cred share P --to IDS [--tag T] [--nodes LIST]` | host only | this host's value as `cred set P` on the `--to` hosts, with its scope here (`--tag`/`--nodes`: only those instead) |
 
 `set`, `remove`, `list`, `push` and `clear` run in the node manager as `khaos`
 (`internal/cred`, `internal/grant`), and so do what `node add` gives a new node and the
@@ -169,7 +169,7 @@ had codex.
 15. `node remove --purge` drops the node's record.
 16. `cred login`: other providers, no terminal, `--to` this host or not digits,
     `--value`: refused; `login-create`/`login-done` refused remotely (and by
-    `khaos` in the node manager); `share` refused remotely, without `--to`, to this host, when not stored.
+    `khaos` in the node manager); `share` refused remotely, without `--to`, to this host, when not stored or its scope can't be read; it sends the stored scope unless `--tag`/`--nodes` are given.
 17. The login container's settings (user, entrypoint, command, read-only, capabilities,
     `no-new-privileges`, TTY, label, not privileged, only the khaos network, no binds,
     a 64 MB tmpfs `/tmp`, the working folder, the PID limit, the proxy; created, not

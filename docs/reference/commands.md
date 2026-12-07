@@ -234,7 +234,7 @@ On the host itself only (sending to other hosts takes your SSH access to their n
 managers, as -H does): 'cred login claude' signs in with 'claude setup-token' in a
 throwaway container (through the proxy: allow claude.ai platform.claude.com
 api.anthropic.com) and stores the token it shows; 'cred share' sends this host's value
-to other hosts.
+to other hosts, with its scope here (--tag or --nodes: only those instead).
 
 Which host: khaos help hosts
 ```
@@ -315,7 +315,7 @@ sudo khaos cred login claude --to 2,3
 
 `khaos cred share PROVIDER [OPTIONS]`
 
-Send this host's stored credential to other hosts, as 'cred set' there.
+Send this host's credential, and its scope, to other hosts ('cred set').
 
 | Option | |
 |---|---|
@@ -325,6 +325,7 @@ Send this host's stored credential to other hosts, as 'cred set' there.
 
 ```sh
 sudo khaos cred share github --to 2,3
+sudo khaos cred share claude --to 2 --tag ai
 ```
 
 ### khaos cred login-create

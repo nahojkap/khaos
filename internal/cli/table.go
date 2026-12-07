@@ -245,13 +245,13 @@ func Table() []*Command {
 		},
 		{
 			Path: "cred share", Args: "PROVIDER", MinArgs: 1, MaxArgs: 1, Run: runCredShare,
-			Summary: "Send this host's stored credential to other hosts, as 'cred set' there.",
+			Summary: "Send this host's credential, and its scope, to other hosts ('cred set').",
 			Options: []Option{
 				{"--to", "ID[,ID]", "other hosts to send it to, as 'cred set' there"},
 				{"--tag", "T", "only the nodes with this tag"},
 				{"--nodes", "LIST", "only these nodes: names or globs, comma-separated"},
 			},
-			Examples: []string{"sudo khaos cred share github --to 2,3"},
+			Examples: []string{"sudo khaos cred share github --to 2,3", "sudo khaos cred share claude --to 2 --tag ai"},
 			Topic:    "cred",
 		},
 		{
