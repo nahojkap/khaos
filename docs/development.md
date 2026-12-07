@@ -38,8 +38,11 @@ you as a required reviewer: the run waits for your approval before anything is p
 signed. Don't keep the minisign secrets as repository secrets: every workflow could read
 them.
 
-**Releasing khaos-node** (the workload image, on a release line of its own): push a tag
-`node-YYYY.MM.DD` from `main`. `.github/workflows/node-release.yml` builds it for amd64
+**Releasing khaos-node** (the workload image, on a release line of its own): a tag
+`node-YYYY.MM.DD` (`node-YYYY.MM.DD.N` for another that day) on `main`. It's made for you
+after every khaos release (a new `khaos-base`) and every merge to `main` that changes
+`images/khaos-node/` (the weekly pins), or push one by hand.
+`.github/workflows/node-release.yml` builds it for amd64
 and arm64, pushes `ghcr.io/nahojkap/khaos-node:YYYY.MM.DD` and `:latest`, signs it with
 cosign (keyless) and makes a GitHub release listing the tools' versions (never marked
 "latest": that's khaos's). It's built FROM the newest khaos release's `khaos-base`, by
