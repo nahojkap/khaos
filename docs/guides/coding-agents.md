@@ -100,7 +100,7 @@ sudo khaos cred list                    # fingerprints, scopes, what each node h
 sudo khaos cred push                    # bring nodes up to date (e.g. after a restart)
 sudo khaos cred remove codex            # from the store and every node
 khaos -H 2,3 cred set claude                 # from a controller: asked once, set on hosts 2 and 3
-sudo khaos cred share claude --to 2,3   # this host's stored value to hosts 2 and 3
+sudo khaos cred share claude --to 2,3   # this host's stored value and scope to hosts 2 and 3
 sudo khaos cred login claude --to 2,3   # ...or right after signing in
 ```
 

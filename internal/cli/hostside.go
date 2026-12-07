@@ -18,6 +18,7 @@ import (
 	"github.com/nahojkap/khaos/internal/cred"
 	"github.com/nahojkap/khaos/internal/docker"
 	"github.com/nahojkap/khaos/internal/errs"
+	"github.com/nahojkap/khaos/internal/grant"
 	nodemgr "github.com/nahojkap/khaos/internal/manager"
 	"github.com/nahojkap/khaos/internal/model"
 	"github.com/nahojkap/khaos/internal/store"
@@ -334,7 +335,8 @@ func runCredLogin(ctx context.Context, in *Input) error {
 }
 
 // runCredShare is 'cred share PROVIDER --to ID[,ID]': this host's stored value to other
-// hosts' node managers, as 'cred set' there (their scope from --tag and --nodes).
+// hosts' node managers, as 'cred set' there. Their scope is the one it has here, unless
+// --tag or --nodes is given: then only those.
 func runCredShare(ctx context.Context, in *Input) error {
 	a := in.App
 	p, err := model.ParseProvider(in.Args[0])
@@ -354,13 +356,29 @@ func runCredShare(ctx context.Context, in *Input) error {
 	if err != nil {
 		return err
 	}
-	b, err := store.Read(filepath.Join(h.stateDir, "creds", p.String()))
+	entries, err := grant.Store{Dir: filepath.Join(h.stateDir, "creds")}.Load()
 	if err != nil {
-		return &errs.Error{What: "no " + p.String() + " credentials stored on this host", Cause: err}
+		return &errs.Error{What: "can't read this host's credentials", Why: util.Printable(err.Error()), Cause: err}
 	}
-	line, _, _ := strings.Cut(string(b), "\n")
-	name, val, _ := strings.Cut(line, "=")
-	a.UI.Logf("sending %s (%s, fingerprint %s) to host(s) %s", p, name, model.Fingerprint(model.NewSecret(val)), v)
-	set := append([]string{"cred", "set", p.String(), "--value", val}, scopeArgs(in)...)
+	i := slices.IndexFunc(entries, func(e *grant.Entry) bool { return e.Provider == p })
+	if i < 0 {
+		return &errs.Error{What: "no " + p.String() + " credentials stored on this host"}
+	}
+	e := entries[i]
+	if !e.Usable() {
+		return &errs.Error{What: p.String() + " on this host can't be shared: " + e.Bad, Fix: []string{"cred set " + p.String()}}
+	}
+	scope := scopeArgs(in)
+	if scope == nil {
+		if e.Scope.Tag != (model.Tag{}) {
+			scope = append(scope, "--tag", e.Scope.Tag.String())
+		}
+		if len(e.Scope.Nodes) > 0 {
+			scope = append(scope, "--nodes", e.Scope.NodesList())
+		}
+	}
+	val := e.Value.Reveal()
+	a.UI.Logf("sending %s (%s, fingerprint %s) to host(s) %s", p, e.Var, model.Fingerprint(e.Value), v)
+	set := append([]string{"cred", "set", p.String(), "--value", val}, scope...)
 	return a.toHosts(ctx, in.Global, &where{hosts: to, onHost: true, ctrlPrefix: h.ctrlPrefx, domain: h.domain}, set, []string{val}, outWriter{a.UI})
 }

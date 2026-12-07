@@ -674,9 +674,18 @@ func TestCredShare(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(c.state, "creds", "claude"), []byte("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-MARKER=\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	meta := func(tag, nodes string) {
+		t.Helper()
+		m := "set=2026-12-07T10:00:00+00:00\nby=host:root\ntag=" + tag + "\nnodes=" + nodes + "\n"
+		if err := os.WriteFile(filepath.Join(c.state, "creds", "claude.meta"), []byte(m), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta("ai", "w*,api")
 	if code := c.run("cred", "share", "claude", "--to", "2,3", "--nodes", "w*"); code != 0 || len(c.ssh) != 2 {
 		t.Fatalf("exit %d: %s", code, c.err.String())
 	}
+	// --tag or --nodes given: only those, instead of its scope here
 	x := c.ssh[1]
 	if x.Target.Addr != "nodemgr@10.21.3.4" || !slices.Equal(x.Args, []string{"cred", "set", "claude", "--value", "sk-ant-oat01-MARKER=", "--nodes", "w*"}) ||
 		!slices.Equal(x.Secrets, []string{"sk-ant-oat01-MARKER="}) {
@@ -687,6 +696,29 @@ func TestCredShare(t *testing.T) {
 		strings.Contains(c.out.String()+c.err.String(), "MARKER") {
 		t.Errorf("%s%s", c.out.String(), c.err.String())
 	}
+	// neither: its scope here, and every node for none
+	for _, s := range []struct {
+		tag, nodes string
+		want       []string
+	}{
+		{"ai", "w*,api", []string{"--tag", "ai", "--nodes", "w*,api"}},
+		{"ai", "", []string{"--tag", "ai"}},
+		{"", "w*", []string{"--nodes", "w*"}},
+		{"", "", nil},
+	} {
+		meta(s.tag, s.nodes)
+		c.ssh = nil
+		if code := c.run("cred", "share", "claude", "--to", "2"); code != 0 || len(c.ssh) != 1 ||
+			!slices.Equal(c.ssh[0].Args, append([]string{"cred", "set", "claude", "--value", "sk-ant-oat01-MARKER="}, s.want...)) {
+			t.Errorf("scope %q %q: exit %d, %+v %s", s.tag, s.nodes, code, c.ssh, c.err.String())
+		}
+	}
+	c.ssh = nil
+	if code := c.run("cred", "share", "claude", "--to", "2", "--tag", "web"); code != 0 || len(c.ssh) != 1 ||
+		!slices.Equal(c.ssh[0].Args, []string{"cred", "set", "claude", "--value", "sk-ant-oat01-MARKER=", "--tag", "web"}) {
+		t.Errorf("--tag: %d %+v", code, c.ssh)
+	}
+	meta("ai", "w*,api")
 	for _, x := range []struct {
 		args []string
 		want string
@@ -701,6 +733,15 @@ func TestCredShare(t *testing.T) {
 		if code := c.run(x.args...); code == 0 || !strings.Contains(c.err.String(), x.want) || c.ssh != nil {
 			t.Errorf("%q: %d %s", x.args, code, c.err.String())
 		}
+	}
+	// a value without its scope here: never sent with none (every node)
+	if err := os.Remove(filepath.Join(c.state, "creds", "claude.meta")); err != nil {
+		t.Fatal(err)
+	}
+	c.ssh = nil
+	if code := c.run("cred", "share", "claude", "--to", "2"); code == 0 || c.ssh != nil ||
+		!strings.Contains(c.err.String(), "claude on this host can't be shared: its scope can't be read: set it again") {
+		t.Errorf("no scope: %d %s", code, c.err.String())
 	}
 }
 
